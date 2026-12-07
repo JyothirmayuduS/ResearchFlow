@@ -1,0 +1,19 @@
+# Optional one-click style config for Render (or similar).
+# Set env: RESEARCH_AI_SERVICE_TOKEN, optional OPENAI_API_KEY / ANTHROPIC_API_KEY.
+services:
+  - type: web
+    name: researchflow-research-ai
+    runtime: python
+    rootDir: services/research-ai
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: RESEARCH_AI_SERVICE_TOKEN
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: RESEARCH_AI_CORS_ORIGINS
+        value: https://researchflow-nine.vercel.app,http://localhost:3000

@@ -28,11 +28,18 @@ type QuestionsRequest = {
   brief_body: BriefBody;
 };
 
+type RemoteEnvelope<T> = {
+  result: T;
+  provider: string;
+  model: string;
+  prompt_version: string;
+};
+
 async function callResearchAi<T>(
   path: string,
   body: unknown,
   schema: { parse: (data: unknown) => T },
-): Promise<T | null> {
+): Promise<RemoteEnvelope<T> | null> {
   const base = process.env.RESEARCH_AI_URL?.replace(/\/$/, "");
   if (!base) return null;
 
@@ -50,8 +57,15 @@ async function callResearchAi<T>(
   if (!res.ok) {
     throw new Error(`research-ai ${path} failed: ${res.status}`);
   }
-  const json = await res.json();
-  return schema.parse(json);
+  const json = (await res.json()) as Record<string, unknown>;
+  const meta = (json._meta as Record<string, string> | undefined) || {};
+  const { _meta: _ignored, ...rest } = json;
+  return {
+    result: schema.parse(rest),
+    provider: meta.provider || "research-ai",
+    model: meta.model || "remote",
+    prompt_version: meta.prompt_version || "idea-analyst-v1",
+  };
 }
 
 export async function runClarify(input: ClarifyRequest): Promise<{
@@ -66,14 +80,7 @@ export async function runClarify(input: ClarifyRequest): Promise<{
       input,
       ClarifyOutputSchema,
     );
-    if (remote) {
-      return {
-        result: remote,
-        provider: "research-ai",
-        model: "remote",
-        prompt_version: "idea-clarify-v1",
-      };
-    }
+    if (remote) return remote;
   } catch (err) {
     console.warn("research-ai clarify fallback:", err);
   }
@@ -94,14 +101,7 @@ export async function runBrief(input: BriefRequest): Promise<{
 }> {
   try {
     const remote = await callResearchAi("/v1/idea/brief", input, BriefOutputSchema);
-    if (remote) {
-      return {
-        result: remote,
-        provider: "research-ai",
-        model: "remote",
-        prompt_version: "idea-brief-v1",
-      };
-    }
+    if (remote) return remote;
   } catch (err) {
     console.warn("research-ai brief fallback:", err);
   }
@@ -126,14 +126,7 @@ export async function runQuestions(input: QuestionsRequest): Promise<{
       input,
       QuestionsOutputSchema,
     );
-    if (remote) {
-      return {
-        result: remote,
-        provider: "research-ai",
-        model: "remote",
-        prompt_version: "idea-questions-v1",
-      };
-    }
+    if (remote) return remote;
   } catch (err) {
     console.warn("research-ai questions fallback:", err);
   }

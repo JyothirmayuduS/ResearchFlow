@@ -1,30 +1,55 @@
-# research-ai (Stage 2)
+# research-ai (Stage 2 Idea Analyst)
 
-FastAPI service hosting **one** Idea Analyst module:
+FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 
-- `POST /v1/idea/clarify`
-- `POST /v1/idea/brief`
-- `POST /v1/idea/questions`
-- `GET /health`
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Liveness + active provider/model |
+| `POST` | `/v1/idea/clarify` | Idea → clarification questions |
+| `POST` | `/v1/idea/brief` | Idea + answers → structured brief |
+| `POST` | `/v1/idea/questions` | Approved brief → research questions |
+
+## Provider selection
+
+| Env | Behavior |
+| --- | --- |
+| `OPENAI_API_KEY` set | OpenAI chat completions (`OPENAI_MODEL`, default `gpt-4o-mini`) |
+| else `ANTHROPIC_API_KEY` set | Anthropic messages API |
+| neither | Deterministic **fixture** Idea Analyst (same contracts) |
+
+Invalid LLM JSON falls back to fixture. Never invent citations.
+
+## Auth
+
+If `RESEARCH_AI_SERVICE_TOKEN` is set, callers must send `Authorization: Bearer <token>`.  
+Next.js uses `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` (server-only).
 
 ## Local run
 
 ```bash
 cd services/research-ai
-python -m venv .venv
-source .venv/bin/activate
 pip install -r requirements.txt
 export RESEARCH_AI_SERVICE_TOKEN=dev-token
 uvicorn app.main:app --reload --port 8000
 ```
 
-Point the Next.js app at it:
+Point the Next.js app:
 
 ```bash
-RESEARCH_AI_URL=http://localhost:8000
+RESEARCH_AI_URL=http://127.0.0.1:8000
 RESEARCH_AI_SERVICE_TOKEN=dev-token
 ```
 
-If `RESEARCH_AI_URL` is unset, the Next.js orchestrator uses a deterministic fixture Idea Analyst so UI can be developed offline.
+Or `docker compose up research-ai` from the repo root (Docker required).
 
-v1 returns structured fixture-quality outputs (same contracts as the Next fixture). Wire a real LLM provider behind `idea_analyst.py` without changing the HTTP contracts.
+## Hosting
+
+- `Dockerfile` — any container host (Fly, Railway, Render, Cloud Run)
+- `render.yaml` — Render blueprint
+
+After deploy, set Vercel:
+
+- `RESEARCH_AI_URL=https://<your-host>`
+- `RESEARCH_AI_SERVICE_TOKEN=<same token>`
+
+CORS defaults allow localhost + `researchflow-nine.vercel.app` (`RESEARCH_AI_CORS_ORIGINS`).

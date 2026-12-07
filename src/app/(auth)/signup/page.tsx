@@ -9,6 +9,7 @@ export default function SignupPage() {
       subtitle="Start as a student. Faculty is a role on your profile — no separate dashboard yet."
       action={signUp}
       submitLabel="Sign up"
+      showOAuth
       fields={[
         {
           name: "full_name",

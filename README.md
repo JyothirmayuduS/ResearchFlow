@@ -29,7 +29,7 @@ Stage 1 ships auth + student dashboard + research project CRUD. It is **not** an
    | --- | --- |
    | `NEXT_PUBLIC_SUPABASE_URL` | `https://guczobgfibksxgwjtwjn.supabase.co` |
    | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Project anon (public) key |
-   | `NEXT_PUBLIC_SITE_URL` | e.g. `http://localhost:3000` (password-reset redirect) |
+   | `NEXT_PUBLIC_SITE_URL` | e.g. `http://localhost:3000` (password-reset / OAuth redirect base) |
 
 3. Apply the Stage 1 SQL migration in the Supabase SQL Editor (or CLI):
 
@@ -45,11 +45,67 @@ Stage 1 ships auth + student dashboard + research project CRUD. It is **not** an
 
 Open [http://localhost:3000](http://localhost:3000).
 
+## Social OAuth (Google, Apple, GitHub)
+
+Login and signup show **Continue with Google / Apple / GitHub** buttons. The app calls `supabase.auth.signInWithOAuth`; `/auth/callback` exchanges the PKCE `code` for a session. Email/password auth is unchanged.
+
+Provider **Client ID / Secret are configured in the Supabase dashboard**, not as Next.js runtime env. Optional `GOOGLE_*` / `GITHUB_*` / `APPLE_*` placeholders in `.env.example` are notes only — never commit secrets.
+
+### 1. Supabase URL configuration
+
+Dashboard → [Authentication → URL configuration](https://supabase.com/dashboard/project/guczobgfibksxgwjtwjn/auth/url-configuration):
+
+| Setting | Value |
+| --- | --- |
+| Site URL | `https://researchflow-nine.vercel.app` (prod) or `http://localhost:3000` (local) |
+| Redirect URLs | `https://researchflow-nine.vercel.app/auth/callback` |
+| | `http://localhost:3000/auth/callback` |
+
+Callback path used by the app: `/auth/callback` (PKCE code exchange).
+
+### 2. Enable each provider
+
+Dashboard → [Authentication → Providers](https://supabase.com/dashboard/project/guczobgfibksxgwjtwjn/auth/providers).
+
+**Google**
+
+1. [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → Credentials → Create **OAuth client ID** (Web application).
+2. Authorized JavaScript origins: `https://guczobgfibksxgwjtwjn.supabase.co`, `http://localhost:3000`, `https://researchflow-nine.vercel.app`.
+3. Authorized redirect URI (exact): `https://guczobgfibksxgwjtwjn.supabase.co/auth/v1/callback`
+4. Copy **Client ID** + **Client secret** into Supabase → Providers → Google → Enable.
+
+**GitHub**
+
+1. GitHub → Settings → Developer settings → [OAuth Apps](https://github.com/settings/developers) → New OAuth App.
+2. Homepage URL: `https://researchflow-nine.vercel.app`
+3. Authorization callback URL (exact): `https://guczobgfibksxgwjtwjn.supabase.co/auth/v1/callback`
+4. Copy **Client ID** + generate **Client secret** into Supabase → Providers → GitHub → Enable.
+
+**Apple**
+
+1. [Apple Developer](https://developer.apple.com/account/resources/identifiers/list) → Identifiers → create an **App ID** (Sign in with Apple) and a **Services ID**.
+2. Configure the Services ID: domains `guczobgfibksxgwjtwjn.supabase.co` and `researchflow-nine.vercel.app`; return URL `https://guczobgfibksxgwjtwjn.supabase.co/auth/v1/callback`.
+3. Create a **Key** with Sign in with Apple; note **Key ID**, **Team ID**, and download the `.p8`.
+4. In Supabase → Providers → Apple → Enable: paste **Services ID** as Client ID and a **client secret JWT** generated from the `.p8` (Team ID + Key ID). Rotate the JWT before it expires (Apple secrets are time-limited).
+
+Until a provider’s Client ID/Secret are saved in Supabase, that button will redirect then fail at the provider/Supabase step. UI remains wired for all three.
+
+### Values needed to go live
+
+| Provider | Paste into Supabase Providers | From |
+| --- | --- | --- |
+| Google | Client ID, Client secret | Google Cloud OAuth Web client |
+| GitHub | Client ID, Client secret | GitHub OAuth App |
+| Apple | Client ID (Services ID), Secret (JWT) | Apple Developer |
+
+A laptop session with Supabase dashboard access can enable providers once the OAuth apps exist. No database password is required for OAuth.
+
 ## Stage 1 routes
 
 | Route | Purpose |
 | --- | --- |
-| `/signup` `/login` `/forgot-password` | Auth |
+| `/signup` `/login` `/forgot-password` | Auth (email + Google / Apple / GitHub OAuth) |
+| `/auth/callback` | PKCE / OAuth code exchange |
 | `/home` | Student dashboard (Ask box saves a draft project — no AI) |
 | `/projects` `/projects/new` `/projects/[id]` | Project list / create / workspace |
 | `/projects/[id]/edit` | Edit metadata |
@@ -60,8 +116,8 @@ Faculty is a **profile role** only in Stage 1. Project access for faculty is via
 ## Deploy (Vercel)
 
 1. Import `JyothirmayuduS/ResearchFlow` in Vercel (Framework: Next.js).
-2. Set the same env vars as `.env.example` in the Vercel project settings.
-3. Set Auth redirect URLs in Supabase to your Vercel domain (`/auth/callback`).
+2. Set the same env vars as `.env.example` in the Vercel project settings (`NEXT_PUBLIC_*` only for the app).
+3. Confirm Auth redirect URLs include production + local `/auth/callback` (see Social OAuth above).
 
 `NEXT_PUBLIC_*` values cannot be bound via Cursor `bind-app-secrets` (reserved). Configure them in Vercel / `.env.local` only.
 
@@ -74,6 +130,7 @@ Faculty is a **profile role** only in Stage 1. Project access for faculty is via
 - [ ] Reopen + edit project
 - [ ] Unauthorized project access denied (RLS)
 - [ ] Deployed to a test environment (Vercel)
+- [ ] Google / Apple / GitHub OAuth enabled in Supabase with console Client IDs
 
 ## License
 

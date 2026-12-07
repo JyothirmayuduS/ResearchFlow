@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import Link from "next/link";
 import { LogoMark } from "@/components/logo-mark";
+import { OAuthButtons } from "@/components/oauth-buttons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,6 +26,8 @@ export function AuthForm({
   submitLabel,
   footer,
   hiddenFields,
+  showOAuth = false,
+  oauthNext = "/home",
 }: {
   title: string;
   subtitle?: string;
@@ -33,6 +36,8 @@ export function AuthForm({
   submitLabel: string;
   footer?: React.ReactNode;
   hiddenFields?: Record<string, string>;
+  showOAuth?: boolean;
+  oauthNext?: string;
 }) {
   const [state, formAction, pending] = useActionState(action, {} as AuthState);
 
@@ -49,45 +54,46 @@ export function AuthForm({
         ) : null}
       </div>
 
-      <form
-        action={formAction}
-        className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-6 shadow-sm"
-      >
-        {hiddenFields
-          ? Object.entries(hiddenFields).map(([name, value]) => (
-              <input key={name} type="hidden" name={name} value={value} />
-            ))
-          : null}
+      <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-6 shadow-sm">
+        <form action={formAction} className="space-y-4">
+          {hiddenFields
+            ? Object.entries(hiddenFields).map(([name, value]) => (
+                <input key={name} type="hidden" name={name} value={value} />
+              ))
+            : null}
 
-        {fields.map((field) => (
-          <div key={field.name} className="space-y-2">
-            <Label htmlFor={field.name}>{field.label}</Label>
-            <Input
-              id={field.name}
-              name={field.name}
-              type={field.type || "text"}
-              placeholder={field.placeholder}
-              required={field.required}
-              autoComplete={field.autoComplete}
-            />
-          </div>
-        ))}
+          {fields.map((field) => (
+            <div key={field.name} className="space-y-2">
+              <Label htmlFor={field.name}>{field.label}</Label>
+              <Input
+                id={field.name}
+                name={field.name}
+                type={field.type || "text"}
+                placeholder={field.placeholder}
+                required={field.required}
+                autoComplete={field.autoComplete}
+              />
+            </div>
+          ))}
 
-        {state.error ? (
-          <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
-            {state.error}
-          </p>
-        ) : null}
-        {state.success ? (
-          <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
-            {state.success}
-          </p>
-        ) : null}
+          {state.error ? (
+            <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+              {state.error}
+            </p>
+          ) : null}
+          {state.success ? (
+            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+              {state.success}
+            </p>
+          ) : null}
 
-        <Button type="submit" className="w-full" disabled={pending}>
-          {pending ? "Please wait…" : submitLabel}
-        </Button>
-      </form>
+          <Button type="submit" className="w-full" disabled={pending}>
+            {pending ? "Please wait…" : submitLabel}
+          </Button>
+        </form>
+
+        {showOAuth ? <OAuthButtons next={oauthNext} /> : null}
+      </div>
 
       {footer ? (
         <div className="mt-6 text-center text-sm text-neutral-600">{footer}</div>

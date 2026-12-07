@@ -20,8 +20,17 @@ supabase db push
 In Authentication → URL configuration, allow:
 
 - `http://localhost:3000/auth/callback`
-- Your Vercel production `/auth/callback` URL
+- `https://researchflow-nine.vercel.app/auth/callback`
+
+### Social providers (Google, Apple, GitHub)
+
+1. Create OAuth apps in Google Cloud / GitHub / Apple Developer.
+2. Provider callback URL for all three: `https://guczobgfibksxgwjtwjn.supabase.co/auth/v1/callback`
+3. Paste Client ID + Secret into Authentication → Providers and enable each.
+4. App redirect after OAuth: `/auth/callback` (PKCE) on localhost and Vercel.
+
+Full step-by-step: repo root [`README.md`](../README.md#social-oauth-google-apple-github).
 
 ## Env vars (app)
 
-See repo root `.env.example`. Never commit `.env.local`.
+See repo root `.env.example`. OAuth client secrets live in the Supabase dashboard, not Next.js. Never commit `.env.local`.

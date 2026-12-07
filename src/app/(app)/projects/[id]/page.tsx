@@ -1,10 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Lock } from "lucide-react";
 import { getProject } from "@/lib/data";
 import { Badge } from "@/components/ui/badge";
 import { ProjectActions } from "@/components/project-actions";
-import { WORKFLOW_STEPS } from "@/lib/types";
+import { ProjectWorkflowNav } from "@/components/project-workflow";
 
 export default async function ProjectWorkspacePage({
   params,
@@ -32,6 +31,7 @@ export default async function ProjectWorkspacePage({
         <div>
           <div className="mb-2 flex flex-wrap items-center gap-2">
             <Badge className="capitalize">{project.status}</Badge>
+            <Badge>{project.workflow_status || "overview"}</Badge>
             {project.domain ? <Badge>{project.domain}</Badge> : null}
             {project.project_type ? (
               <Badge>{project.project_type}</Badge>
@@ -49,6 +49,12 @@ export default async function ProjectWorkspacePage({
         </div>
         <div className="flex flex-wrap gap-2">
           <Link
+            href={`/projects/${project.id}/idea`}
+            className="inline-flex h-10 items-center rounded-full bg-neutral-950 px-5 text-sm font-semibold text-white hover:bg-neutral-800"
+          >
+            Open Idea Analyst
+          </Link>
+          <Link
             href={`/projects/${project.id}/edit`}
             className="inline-flex h-10 items-center rounded-full border border-neutral-300 bg-white px-5 text-sm font-semibold hover:bg-neutral-50"
           >
@@ -58,40 +64,11 @@ export default async function ProjectWorkspacePage({
         </div>
       </div>
 
-      <section className="mb-10">
-        <h2 className="mb-3 text-sm font-semibold">Research workflow</h2>
-        <p className="mb-4 text-sm text-neutral-600">
-          Later stages unlock Idea Analyst, literature search, and evidence tools.
-          Stage 1 keeps these steps locked.
-        </p>
-        <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <li className="rounded-2xl border border-neutral-950 bg-neutral-950 px-4 py-4 text-white">
-            <div className="text-xs font-medium uppercase tracking-wide text-neutral-300">
-              Current
-            </div>
-            <div className="mt-1 font-semibold">Overview</div>
-            <p className="mt-1 text-xs text-neutral-300">
-              Project metadata &amp; ownership
-            </p>
-          </li>
-          {WORKFLOW_STEPS.map((step) => (
-            <li
-              key={step.id}
-              className="rounded-2xl border border-neutral-200 bg-neutral-50 px-4 py-4 text-neutral-400"
-              title={`Unlocks in Stage ${step.stage}`}
-            >
-              <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide">
-                <Lock className="size-3.5" />
-                Locked
-              </div>
-              <div className="mt-1 font-semibold text-neutral-500">
-                {step.label}
-              </div>
-              <p className="mt-1 text-xs">Stage {step.stage}+</p>
-            </li>
-          ))}
-        </ol>
-      </section>
+      <ProjectWorkflowNav
+        projectId={project.id}
+        workflowStatus={project.workflow_status}
+        current="overview"
+      />
 
       <section className="rounded-2xl border border-neutral-200 bg-white p-6">
         <h2 className="text-sm font-semibold">Workspace overview</h2>
@@ -103,6 +80,12 @@ export default async function ProjectWorkspacePage({
           <div>
             <dt className="text-xs text-neutral-500">Status</dt>
             <dd className="text-sm font-medium capitalize">{project.status}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-neutral-500">Workflow</dt>
+            <dd className="text-sm font-medium">
+              {project.workflow_status || "overview"}
+            </dd>
           </div>
           <div>
             <dt className="text-xs text-neutral-500">Domain</dt>

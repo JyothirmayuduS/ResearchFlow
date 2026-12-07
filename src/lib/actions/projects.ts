@@ -75,7 +75,7 @@ export async function createProject(
   redirect(`/projects/${data.id}`);
 }
 
-/** Stage 1 Ask box: save idea as a draft project (no AI). */
+/** Home Ask box: create draft project + project_input, open Idea Analyst. */
 export async function createProjectFromAsk(
   _prev: ProjectActionState,
   formData: FormData,
@@ -98,6 +98,7 @@ export async function createProjectFromAsk(
       domain: null,
       project_type: "idea",
       status: "draft",
+      workflow_status: "idea_draft",
     })
     .select("id")
     .single();
@@ -106,10 +107,18 @@ export async function createProjectFromAsk(
     return { error: error?.message || "Could not save idea." };
   }
 
+  await supabase.from("project_inputs").insert({
+    project_id: data.id,
+    source: "ask_box",
+    raw_idea: idea,
+    created_by: user.id,
+  });
+
   await writeAudit(supabase, user.id, data.id, "project.created_from_ask");
+  await writeAudit(supabase, user.id, data.id, "idea.input_saved");
   revalidatePath("/home");
   revalidatePath("/projects");
-  redirect(`/projects/${data.id}`);
+  redirect(`/projects/${data.id}/idea`);
 }
 
 export async function updateProject(

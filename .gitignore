@@ -41,3 +41,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# python (research-ai)
+services/**/.venv/
+services/**/__pycache__/
+**/__pycache__/
+*.py[cod]

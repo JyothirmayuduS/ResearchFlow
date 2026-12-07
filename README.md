@@ -31,10 +31,10 @@ Stage 1 ships auth + student dashboard + research project CRUD. It is **not** an
    | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Project anon (public) key |
    | `NEXT_PUBLIC_SITE_URL` | e.g. `http://localhost:3000` (password-reset / OAuth redirect base) |
 
-3. Apply the Stage 1 SQL migration in the Supabase SQL Editor (or CLI):
+3. Apply SQL migrations in the Supabase SQL Editor (or CLI), in order:
 
-   - File: [`supabase/migrations/20260308000001_stage1_foundation.sql`](supabase/migrations/20260308000001_stage1_foundation.sql)
-   - Creates: `profiles`, `research_projects`, `project_members`, `audit_logs`, auth→profile trigger, RLS
+   - [`supabase/migrations/20260308000001_stage1_foundation.sql`](supabase/migrations/20260308000001_stage1_foundation.sql) — profiles, projects, members, audit_logs, RLS
+   - [`supabase/migrations/20260308000002_stage2_idea_analyst.sql`](supabase/migrations/20260308000002_stage2_idea_analyst.sql) — Idea Analyst tables + `workflow_status`
 
 4. Install and run:
 
@@ -94,18 +94,34 @@ Until a provider’s Client ID/Secret are saved in Supabase, that button will re
 
 A laptop session with Supabase dashboard access can enable providers once the OAuth apps exist. No database password is required for OAuth.
 
-## Stage 1 routes
+## Stage 2 — Idea Analyst
+
+Transforms the project workspace into an intelligent research workspace with **one** Idea Analyst module (not a multi-agent swarm):
+
+1. Capture idea → clarification questions  
+2. Structured research brief (edit / approve / reject + versions)  
+3. Research questions (edit / approve / reject)  
+
+Literature search and later workflow steps remain locked.
+
+Optional FastAPI service: [`services/research-ai`](services/research-ai). If `RESEARCH_AI_URL` is unset, the Next.js app uses a deterministic fixture Idea Analyst so local UI works offline. Provider API keys stay on the FastAPI service only.
+
+## App routes
 
 | Route | Purpose |
 | --- | --- |
 | `/signup` `/login` `/forgot-password` | Auth (email + Google / GitHub OAuth) |
 | `/auth/callback` | PKCE / OAuth code exchange |
-| `/home` | Student dashboard (Ask box saves a draft project — no AI) |
+| `/home` | Student dashboard (Ask box creates a project and opens Idea Analyst) |
 | `/projects` `/projects/new` `/projects/[id]` | Project list / create / workspace |
+| `/projects/[id]/idea` | Idea capture + clarification |
+| `/projects/[id]/brief` | Research brief review / approval |
+| `/projects/[id]/questions` | Research questions review / approval |
+| `/projects/[id]/history` | Brief / question / approval history |
 | `/projects/[id]/edit` | Edit metadata |
 | `/settings/profile` | Profile + role (`student` \| `faculty`) + logout |
 
-Faculty is a **profile role** only in Stage 1. Project access for faculty is via `project_members` membership — never “all faculty see all projects”.
+Faculty is a **profile role** only. Project access for faculty is via `project_members` membership — never “all faculty see all projects”.
 
 ## Deploy (Vercel)
 
@@ -115,8 +131,9 @@ Faculty is a **profile role** only in Stage 1. Project access for faculty is via
 
 `NEXT_PUBLIC_*` values cannot be bound via Cursor `bind-app-secrets` (reserved). Configure them in Vercel / `.env.local` only.
 
-## Completion checklist (Stage 1)
+## Completion checklist
 
+### Stage 1
 - [ ] New student can register
 - [ ] Login / logout / session work
 - [ ] Dashboard renders (monochrome shell)
@@ -125,6 +142,14 @@ Faculty is a **profile role** only in Stage 1. Project access for faculty is via
 - [ ] Unauthorized project access denied (RLS)
 - [ ] Deployed to a test environment (Vercel)
 - [ ] Google / GitHub OAuth enabled in Supabase with console Client IDs (Apple deferred / not offered)
+
+### Stage 2
+- [ ] Stage 2 migration applied
+- [ ] Idea → clarifications → brief draft
+- [ ] Approve brief creates immutable version
+- [ ] Questions require approved brief
+- [ ] Approve questions; Literature UI still locked
+- [ ] Optional `research-ai` reachable, or fixture fallback works
 
 ## License
 

@@ -6,8 +6,10 @@
 ## Apply migrations
 
 1. Open [Supabase SQL Editor](https://supabase.com/dashboard/project/guczobgfibksxgwjtwjn/sql/new).
-2. Paste and run the contents of `migrations/20260308000001_stage1_foundation.sql`.
-3. Confirm tables exist under Table Editor: `profiles`, `research_projects`, `project_members`, `audit_logs`.
+2. Paste and run migrations in order:
+   - `migrations/20260308000001_stage1_foundation.sql`
+   - `migrations/20260308000002_stage2_idea_analyst.sql`
+3. Confirm tables exist under Table Editor: Stage 1 tables plus `project_inputs`, `idea_runs`, `clarification_items`, `research_briefs`, `research_brief_versions`, `research_question_sets`, `research_question_set_versions`, `research_questions`, `ai_runs`, `approvals`.
 
 Or with the Supabase CLI (after `supabase link --project-ref guczobgfibksxgwjtwjn`):
 

@@ -117,7 +117,7 @@ export function HomeDashboard({
           name="ask"
           value={ask}
           onChange={(e) => setAsk(e.target.value)}
-          placeholder="Ask anything... (Stage 1 saves this as a project idea — no AI yet)"
+          placeholder="Describe a research idea… (opens Idea Analyst)"
           rows={3}
           aria-label="Research idea"
           className="min-h-[72px] w-full resize-none bg-transparent text-[15px] leading-relaxed outline-none placeholder:text-neutral-400"
@@ -144,7 +144,7 @@ export function HomeDashboard({
             className="flex size-9 items-center justify-center rounded-full border border-neutral-200"
             aria-label="Enhance"
             disabled
-            title="AI features arrive in later stages"
+            title="Use Idea Analyst from the project workspace"
           >
             <Sparkles className="size-4 stroke-[1.75]" />
           </button>

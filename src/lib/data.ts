@@ -1,6 +1,16 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import type { AuditLog, Profile, ResearchProject } from "@/lib/types";
+import type {
+  AuditLog,
+  ClarificationItem,
+  Profile,
+  ProjectInput,
+  ResearchBrief,
+  ResearchBriefVersion,
+  ResearchProject,
+  ResearchQuestion,
+  ResearchQuestionSet,
+} from "@/lib/types";
 
 export async function requireUser() {
   const supabase = await createClient();
@@ -79,4 +89,119 @@ export async function listActivity(limit = 8): Promise<AuditLog[]> {
     return [];
   }
   return (data || []) as AuditLog[];
+}
+
+export async function getLatestProjectInput(
+  projectId: string,
+): Promise<ProjectInput | null> {
+  const { supabase } = await requireUser();
+  const { data } = await supabase
+    .from("project_inputs")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return (data as ProjectInput | null) ?? null;
+}
+
+export async function listClarifications(
+  projectId: string,
+): Promise<ClarificationItem[]> {
+  const { supabase } = await requireUser();
+  const { data, error } = await supabase
+    .from("clarification_items")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("sort_order", { ascending: true });
+  if (error) {
+    console.error(error);
+    return [];
+  }
+  return (data || []) as ClarificationItem[];
+}
+
+export async function getLatestBrief(
+  projectId: string,
+): Promise<ResearchBrief | null> {
+  const { supabase } = await requireUser();
+  const { data } = await supabase
+    .from("research_briefs")
+    .select("*")
+    .eq("project_id", projectId)
+    .not("status", "eq", "superseded")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return (data as ResearchBrief | null) ?? null;
+}
+
+export async function listBriefVersions(
+  briefId: string,
+): Promise<ResearchBriefVersion[]> {
+  const { supabase } = await requireUser();
+  const { data, error } = await supabase
+    .from("research_brief_versions")
+    .select("*")
+    .eq("brief_id", briefId)
+    .order("version", { ascending: false });
+  if (error) {
+    console.error(error);
+    return [];
+  }
+  return (data || []) as ResearchBriefVersion[];
+}
+
+export async function getLatestQuestionSet(
+  projectId: string,
+): Promise<ResearchQuestionSet | null> {
+  const { supabase } = await requireUser();
+  const { data } = await supabase
+    .from("research_question_sets")
+    .select("*")
+    .eq("project_id", projectId)
+    .not("status", "eq", "superseded")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return (data as ResearchQuestionSet | null) ?? null;
+}
+
+export async function listQuestionsForLatestSetVersion(
+  questionSetId: string,
+): Promise<ResearchQuestion[]> {
+  const { supabase } = await requireUser();
+  const { data: version } = await supabase
+    .from("research_question_set_versions")
+    .select("id")
+    .eq("question_set_id", questionSetId)
+    .order("version", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!version) return [];
+
+  const { data, error } = await supabase
+    .from("research_questions")
+    .select("*")
+    .eq("set_version_id", version.id)
+    .order("sort_order", { ascending: true });
+  if (error) {
+    console.error(error);
+    return [];
+  }
+  return (data || []) as ResearchQuestion[];
+}
+
+export async function listProjectApprovals(projectId: string) {
+  const { supabase } = await requireUser();
+  const { data, error } = await supabase
+    .from("approvals")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: false });
+  if (error) {
+    console.error(error);
+    return [];
+  }
+  return data || [];
 }

@@ -22,14 +22,16 @@ In Authentication → URL configuration, allow:
 - `http://localhost:3000/auth/callback`
 - `https://researchflow-nine.vercel.app/auth/callback`
 
-### Social providers (Google, Apple, GitHub)
+### Social providers (Google, GitHub)
 
-1. Create OAuth apps in Google Cloud / GitHub / Apple Developer.
-2. Provider callback URL for all three: `https://guczobgfibksxgwjtwjn.supabase.co/auth/v1/callback`
+1. Create OAuth apps in Google Cloud / GitHub.
+2. Provider callback URL for both: `https://guczobgfibksxgwjtwjn.supabase.co/auth/v1/callback`
 3. Paste Client ID + Secret into Authentication → Providers and enable each.
 4. App redirect after OAuth: `/auth/callback` (PKCE) on localhost and Vercel.
 
-Full step-by-step: repo root [`README.md`](../README.md#social-oauth-google-apple-github).
+Apple Sign In is deferred / not offered — do not enable Apple in Supabase.
+
+Full step-by-step: repo root [`README.md`](../README.md#social-oauth-google-github).
 
 ## Env vars (app)
 

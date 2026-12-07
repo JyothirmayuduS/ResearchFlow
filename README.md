@@ -45,11 +45,13 @@ Stage 1 ships auth + student dashboard + research project CRUD. It is **not** an
 
 Open [http://localhost:3000](http://localhost:3000).
 
-## Social OAuth (Google, Apple, GitHub)
+## Social OAuth (Google, GitHub)
 
-Login and signup show **Continue with Google / Apple / GitHub** buttons. The app calls `supabase.auth.signInWithOAuth`; `/auth/callback` exchanges the PKCE `code` for a session. Email/password auth is unchanged.
+Login and signup show **Continue with Google / GitHub** buttons (plus email/password). The app calls `supabase.auth.signInWithOAuth`; `/auth/callback` exchanges the PKCE `code` for a session. Email/password auth is unchanged.
 
-Provider **Client ID / Secret are configured in the Supabase dashboard**, not as Next.js runtime env. Optional `GOOGLE_*` / `GITHUB_*` / `APPLE_*` placeholders in `.env.example` are notes only — never commit secrets.
+**Apple Sign In is deferred / not offered** — do not enable Apple in the Supabase dashboard.
+
+Provider **Client ID / Secret are configured in the Supabase dashboard**, not as Next.js runtime env. Optional `GOOGLE_*` / `GITHUB_*` placeholders in `.env.example` are notes only — never commit secrets.
 
 ### 1. Supabase URL configuration
 
@@ -81,14 +83,7 @@ Dashboard → [Authentication → Providers](https://supabase.com/dashboard/proj
 3. Authorization callback URL (exact): `https://guczobgfibksxgwjtwjn.supabase.co/auth/v1/callback`
 4. Copy **Client ID** + generate **Client secret** into Supabase → Providers → GitHub → Enable.
 
-**Apple**
-
-1. [Apple Developer](https://developer.apple.com/account/resources/identifiers/list) → Identifiers → create an **App ID** (Sign in with Apple) and a **Services ID**.
-2. Configure the Services ID: domains `guczobgfibksxgwjtwjn.supabase.co` and `researchflow-nine.vercel.app`; return URL `https://guczobgfibksxgwjtwjn.supabase.co/auth/v1/callback`.
-3. Create a **Key** with Sign in with Apple; note **Key ID**, **Team ID**, and download the `.p8`.
-4. In Supabase → Providers → Apple → Enable: paste **Services ID** as Client ID and a **client secret JWT** generated from the `.p8` (Team ID + Key ID). Rotate the JWT before it expires (Apple secrets are time-limited).
-
-Until a provider’s Client ID/Secret are saved in Supabase, that button will redirect then fail at the provider/Supabase step. UI remains wired for all three.
+Until a provider’s Client ID/Secret are saved in Supabase, that button will redirect then fail at the provider/Supabase step. UI remains wired for Google and GitHub only.
 
 ### Values needed to go live
 
@@ -96,7 +91,6 @@ Until a provider’s Client ID/Secret are saved in Supabase, that button will re
 | --- | --- | --- |
 | Google | Client ID, Client secret | Google Cloud OAuth Web client |
 | GitHub | Client ID, Client secret | GitHub OAuth App |
-| Apple | Client ID (Services ID), Secret (JWT) | Apple Developer |
 
 A laptop session with Supabase dashboard access can enable providers once the OAuth apps exist. No database password is required for OAuth.
 
@@ -104,7 +98,7 @@ A laptop session with Supabase dashboard access can enable providers once the OA
 
 | Route | Purpose |
 | --- | --- |
-| `/signup` `/login` `/forgot-password` | Auth (email + Google / Apple / GitHub OAuth) |
+| `/signup` `/login` `/forgot-password` | Auth (email + Google / GitHub OAuth) |
 | `/auth/callback` | PKCE / OAuth code exchange |
 | `/home` | Student dashboard (Ask box saves a draft project — no AI) |
 | `/projects` `/projects/new` `/projects/[id]` | Project list / create / workspace |
@@ -130,7 +124,7 @@ Faculty is a **profile role** only in Stage 1. Project access for faculty is via
 - [ ] Reopen + edit project
 - [ ] Unauthorized project access denied (RLS)
 - [ ] Deployed to a test environment (Vercel)
-- [ ] Google / Apple / GitHub OAuth enabled in Supabase with console Client IDs
+- [ ] Google / GitHub OAuth enabled in Supabase with console Client IDs (Apple deferred / not offered)
 
 ## License
 

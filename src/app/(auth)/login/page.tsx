@@ -15,6 +15,8 @@ export default async function LoginPage({
       subtitle="Sign in to continue your research."
       action={signIn}
       submitLabel="Log in"
+      showOAuth
+      oauthNext={params.next || "/home"}
       hiddenFields={{ next: params.next || "/home" }}
       fields={[
         {

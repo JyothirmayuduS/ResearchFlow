@@ -18,6 +18,7 @@ export async function requireUser() {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) {
+    // Layout-level gate: never render authenticated chrome without a session.
     redirect("/login");
   }
   return { supabase, user };

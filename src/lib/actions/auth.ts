@@ -66,7 +66,8 @@ export async function signOut() {
   const supabase = await createClient();
   await supabase.auth.signOut();
   revalidatePath("/", "layout");
-  redirect("/login");
+  // Public entry (login today; Juice marketing landing once PR #6 merges).
+  redirect("/");
 }
 
 export async function forgotPassword(

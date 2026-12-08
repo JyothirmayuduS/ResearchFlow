@@ -4,6 +4,11 @@ import { getSupabaseEnv } from "@/lib/supabase/env";
 import Link from "next/link";
 import { LogoMark } from "@/components/logo-mark";
 
+/**
+ * Public entry: signed-in users go to /home; everyone else stays on marketing/login.
+ * Never render the authenticated sidebar shell here.
+ * (Juice marketing landing in PR #6 replaces this signed-out surface when merged.)
+ */
 export default async function RootPage() {
   const env = getSupabaseEnv();
   if (!env.isConfigured) {
@@ -34,5 +39,10 @@ export default async function RootPage() {
     data: { user },
   } = await supabase.auth.getUser();
 
-  redirect(user ? "/home" : "/login");
+  if (user) {
+    redirect("/home");
+  }
+
+  // Signed-out: login only (no app chrome). Juice landing PR #6 can replace this redirect.
+  redirect("/login");
 }

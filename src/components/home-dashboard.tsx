@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import {
   ArrowRight,
   BarChart3,
@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { LogoMark } from "@/components/logo-mark";
 import { createProjectFromAsk, type ProjectActionState } from "@/lib/actions/projects";
-import { cn, greetingForHour } from "@/lib/utils";
+import { clientLocalHour, cn, greetingForHour } from "@/lib/utils";
 import type { AuditLog, ResearchProject } from "@/lib/types";
 import Link from "next/link";
 
@@ -61,11 +61,16 @@ export function HomeDashboard({
 }) {
   const [activeTab, setActiveTab] = useState<string>("search");
   const [ask, setAsk] = useState("");
+  // Compute after mount so SSR UTC cannot force the wrong band (e.g. Afternoon → Evening).
+  const [greeting, setGreeting] = useState<string | null>(null);
   const [state, formAction, pending] = useActionState(
     createProjectFromAsk,
     {} as ProjectActionState,
   );
-  const greeting = greetingForHour(new Date().getHours());
+
+  useEffect(() => {
+    setGreeting(greetingForHour(clientLocalHour()));
+  }, []);
 
   return (
     <div className="mx-auto flex w-full max-w-[820px] flex-col items-center px-5 pb-12 pt-6 sm:px-10">
@@ -74,7 +79,7 @@ export function HomeDashboard({
           <LogoMark size={40} />
         </div>
         <h1 className="mb-1.5 text-[34px] font-bold leading-tight tracking-tight">
-          {greeting}, {firstName}.
+          {greeting ? `${greeting}, ${firstName}.` : `Hello, ${firstName}.`}
         </h1>
         <h2 className="mb-2 text-xl font-semibold tracking-tight">
           What would you like to explore today?

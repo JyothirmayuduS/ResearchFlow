@@ -1,5 +1,5 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ProjectStageShell } from "@/components/project-stage-shell";
 import { ProjectWorkflowNav } from "@/components/project-workflow";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -29,48 +29,40 @@ export default async function ProjectHistoryPage({
   const approvals = await listProjectApprovals(id);
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-6 py-8">
-      <div className="mb-2">
-        <Link
-          href={`/projects/${project.id}`}
-          className="text-sm text-neutral-600 hover:text-neutral-950"
-        >
-          ← {project.title}
-        </Link>
-      </div>
-
-      <h1 className="mb-2 text-3xl font-bold tracking-tight">Version history</h1>
-      <p className="mb-8 max-w-2xl text-sm text-neutral-600">
-        Approved artifacts are preserved as snapshots. Restoring creates a new draft —
-        approved history is never silently overwritten.
-      </p>
-
+    <ProjectStageShell
+      projectId={project.id}
+      projectTitle={project.title}
+      title="Version history"
+      workflowStatus={project.workflow_status}
+      description="Approved artifacts are preserved as snapshots. Restoring creates a new draft."
+      integrityNote="Approved history is never silently overwritten — every change is auditable."
+    >
       <ProjectWorkflowNav
         projectId={project.id}
         workflowStatus={project.workflow_status}
         current="history"
       />
 
-      <div className="grid gap-8 lg:grid-cols-2">
-        <section className="rounded-2xl border border-neutral-200 bg-white p-6">
-          <h2 className="mb-4 text-sm font-semibold">Brief versions</h2>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rf-doc-panel p-5 md:p-6">
+          <h2 className="rf-doc-section-title mb-4">Brief versions</h2>
           {!briefVersions.length ? (
-            <p className="text-sm text-neutral-500">No brief versions yet.</p>
+            <p className="text-[13px] text-[var(--grey-888)]">No brief versions yet.</p>
           ) : (
             <ul className="space-y-3">
               {briefVersions.map((v) => (
                 <li
                   key={v.id}
-                  className="rounded-xl border border-neutral-200 px-4 py-3"
+                  className="rounded-xl border border-[var(--line-eee)] px-4 py-3"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold">v{v.version}</span>
                     <Badge className="capitalize">{v.status}</Badge>
                   </div>
-                  <p className="mt-1 text-sm text-neutral-700">
+                  <p className="mt-1 text-sm text-[var(--ink-ui)]">
                     {v.title || "Untitled brief"}
                   </p>
-                  <p className="mt-1 text-xs text-neutral-400">
+                  <p className="mt-1 text-xs text-[var(--grey-aaa)]">
                     {v.change_note || "—"} ·{" "}
                     {new Date(v.created_at).toLocaleString()}
                   </p>
@@ -80,21 +72,21 @@ export default async function ProjectHistoryPage({
           )}
         </section>
 
-        <section className="rounded-2xl border border-neutral-200 bg-white p-6">
-          <h2 className="mb-4 text-sm font-semibold">Question set</h2>
+        <section className="rf-doc-panel p-5 md:p-6">
+          <h2 className="rf-doc-section-title mb-4">Question set</h2>
           {!questionSet ? (
-            <p className="text-sm text-neutral-500">No question set yet.</p>
+            <p className="text-[13px] text-[var(--grey-888)]">No question set yet.</p>
           ) : (
             <div>
               <div className="mb-3 flex items-center gap-2">
                 <Badge className="capitalize">{questionSet.status}</Badge>
-                <span className="text-xs text-neutral-400">
+                <span className="text-xs text-[var(--grey-aaa)]">
                   {questions.length} questions in latest version
                 </span>
               </div>
               <ul className="space-y-2">
                 {questions.map((q, i) => (
-                  <li key={q.id} className="text-sm text-neutral-700">
+                  <li key={q.id} className="text-sm text-[var(--ink-ui)]">
                     <span className="font-medium">{i + 1}.</span> {q.question}
                   </li>
                 ))}
@@ -104,10 +96,10 @@ export default async function ProjectHistoryPage({
         </section>
       </div>
 
-      <section className="mt-8 rounded-2xl border border-neutral-200 bg-white p-6">
-        <h2 className="mb-4 text-sm font-semibold">Approvals</h2>
+      <section className="rf-doc-panel mt-6 p-5 md:p-6">
+        <h2 className="rf-doc-section-title mb-4">Approvals</h2>
         {!approvals.length ? (
-          <p className="text-sm text-neutral-500">No approval decisions yet.</p>
+          <p className="text-[13px] text-[var(--grey-888)]">No approval decisions yet.</p>
         ) : (
           <ul className="space-y-2">
             {approvals.map((a) => (
@@ -117,17 +109,17 @@ export default async function ProjectHistoryPage({
               >
                 <Badge className="capitalize">{String(a.decision)}</Badge>
                 <span className="font-medium">{String(a.artifact_type)}</span>
-                <span className="text-neutral-400">
+                <span className="text-[var(--grey-aaa)]">
                   {new Date(String(a.created_at)).toLocaleString()}
                 </span>
                 {a.comment ? (
-                  <span className="text-neutral-600">— {String(a.comment)}</span>
+                  <span className="text-[var(--grey-666)]">— {String(a.comment)}</span>
                 ) : null}
               </li>
             ))}
           </ul>
         )}
       </section>
-    </div>
+    </ProjectStageShell>
   );
 }

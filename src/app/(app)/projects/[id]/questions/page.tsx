@@ -4,8 +4,8 @@ import {
   GenerateQuestionsForm,
   QuestionsEditorForm,
 } from "@/components/idea-forms";
+import { ProjectStageShell } from "@/components/project-stage-shell";
 import { ProjectWorkflowNav } from "@/components/project-workflow";
-import { Badge } from "@/components/ui/badge";
 import {
   getLatestQuestionSet,
   getProject,
@@ -27,27 +27,14 @@ export default async function ProjectQuestionsPage({
     : [];
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-6 py-8">
-      <div className="mb-2">
-        <Link
-          href={`/projects/${project.id}`}
-          className="text-sm text-neutral-600 hover:text-neutral-950"
-        >
-          ← {project.title}
-        </Link>
-      </div>
-
-      <div className="mb-6 flex flex-wrap items-center gap-2">
-        <h1 className="text-3xl font-bold tracking-tight">Research questions</h1>
-        {questionSet ? (
-          <Badge className="capitalize">{questionSet.status}</Badge>
-        ) : null}
-      </div>
-      <p className="mb-8 max-w-2xl text-sm text-neutral-600">
-        Edit and approve research questions. Literature search remains locked until a
-        later stage.
-      </p>
-
+    <ProjectStageShell
+      projectId={project.id}
+      projectTitle={project.title}
+      title="Research questions"
+      workflowStatus={project.workflow_status}
+      description="Edit and approve research questions derived from your brief."
+      integrityNote="Literature search and gap analysis stay locked until a later stage — questions here are still provisional until evidence-backed."
+    >
       <ProjectWorkflowNav
         projectId={project.id}
         workflowStatus={project.workflow_status}
@@ -55,8 +42,8 @@ export default async function ProjectQuestionsPage({
       />
 
       {!questionSet || !questions.length ? (
-        <section className="rounded-2xl border border-neutral-200 bg-white p-6 space-y-4">
-          <p className="text-sm text-neutral-600">
+        <section className="rf-doc-panel max-w-2xl space-y-4 p-6">
+          <p className="text-[14px] text-[var(--grey-666)]">
             {project.workflow_status === "brief_approved" ||
             project.workflow_status === "questions_draft" ||
             project.workflow_status === "questions_approved"
@@ -69,21 +56,23 @@ export default async function ProjectQuestionsPage({
           ) : (
             <Link
               href={`/projects/${project.id}/brief`}
-              className="inline-flex text-sm font-semibold underline-offset-4 hover:underline"
+              className="inline-flex text-[13px] font-semibold text-[var(--accent-ai)] underline-offset-4 hover:underline"
             >
               Go to research brief →
             </Link>
           )}
         </section>
       ) : (
-        <section className="rounded-2xl border border-neutral-200 bg-white p-6">
-          <QuestionsEditorForm
-            projectId={project.id}
-            questionSet={questionSet}
-            questions={questions}
-          />
+        <section className="rf-doc-panel p-5 md:p-6">
+          <div className="rf-editor-field">
+            <QuestionsEditorForm
+              projectId={project.id}
+              questionSet={questionSet}
+              questions={questions}
+            />
+          </div>
         </section>
       )}
-    </div>
+    </ProjectStageShell>
   );
 }

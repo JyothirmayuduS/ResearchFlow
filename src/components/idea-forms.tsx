@@ -29,14 +29,14 @@ import type { BriefBody } from "@/lib/idea-contracts";
 function Feedback({ state }: { state: IdeaActionState }) {
   if (state.error) {
     return (
-      <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+      <p className="rounded-lg border border-red-200/80 bg-red-50 px-3 py-2.5 text-[13px] text-red-800">
         {state.error}
       </p>
     );
   }
   if (state.success) {
     return (
-      <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+      <p className="rounded-lg border border-emerald-200/80 bg-emerald-50 px-3 py-2.5 text-[13px] text-emerald-900">
         {state.success}
       </p>
     );
@@ -79,7 +79,13 @@ export function SaveIdeaForm({
   );
 }
 
-export function StartClarificationForm({ projectId }: { projectId: string }) {
+export function StartClarificationForm({
+  projectId,
+  hasClarifications = false,
+}: {
+  projectId: string;
+  hasClarifications?: boolean;
+}) {
   const [state, action, pending] = useActionState(
     startClarification,
     {} as IdeaActionState,
@@ -87,9 +93,18 @@ export function StartClarificationForm({ projectId }: { projectId: string }) {
   return (
     <form action={action} className="space-y-3">
       <input type="hidden" name="project_id" value={projectId} />
+      {hasClarifications && !state.error ? (
+        <p className="rounded-lg border border-emerald-200/80 bg-emerald-50/90 px-3 py-2.5 text-[13px] font-medium text-emerald-900">
+          Clarification questions are ready — answer below to continue.
+        </p>
+      ) : null}
       <Feedback state={state} />
-      <Button type="submit" disabled={pending}>
-        {pending ? "Running Idea Analyst…" : "Run Idea Analyst (clarifications)"}
+      <Button type="submit" variant={hasClarifications ? "outline" : "default"} disabled={pending}>
+        {pending
+          ? "Running Idea Analyst…"
+          : hasClarifications
+            ? "Regenerate clarifications"
+            : "Run Idea Analyst"}
       </Button>
     </form>
   );

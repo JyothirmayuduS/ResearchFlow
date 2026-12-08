@@ -1,8 +1,8 @@
 import { redirect } from "next/navigation";
-import { AppSidebar } from "@/components/app-sidebar";
-import { Topbar } from "@/components/topbar";
+import { JuiceAppShell } from "@/components/juice-workspace/juice-app-shell";
 import { getProfile, listProjects, requireUser } from "@/lib/data";
 import { getSupabaseEnv } from "@/lib/supabase/env";
+import "@/components/juice-workspace/juice-idea-analyst-chat.css";
 
 export default async function AppLayout({
   children,
@@ -23,14 +23,14 @@ export default async function AppLayout({
   const recent = projects.slice(0, 5).map((p) => ({ id: p.id, title: p.title }));
 
   return (
-    <div className="flex min-h-screen bg-[var(--bg-page)]">
-      <div className="sticky top-0 hidden h-screen md:block">
-        <AppSidebar recentProjects={recent} />
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar fullName={profile?.full_name} email={profile?.email} />
-        <main className="flex-1 overflow-y-auto">{children}</main>
-      </div>
+    <div className="juice-workspace min-h-screen">
+      <JuiceAppShell
+        recentProjects={recent}
+        fullName={profile?.full_name}
+        email={profile?.email}
+      >
+        {children}
+      </JuiceAppShell>
     </div>
   );
 }

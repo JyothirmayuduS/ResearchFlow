@@ -5,6 +5,15 @@ services:
       - "8000:8000"
     environment:
       RESEARCH_AI_SERVICE_TOKEN: ${RESEARCH_AI_SERVICE_TOKEN:-dev-token}
+      AI_MODE: ${AI_MODE:-fixture}
+      AI_PROVIDER: ${AI_PROVIDER:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       RESEARCH_AI_CORS_ORIGINS: ${RESEARCH_AI_CORS_ORIGINS:-http://localhost:3000,https://researchflow-nine.vercel.app}

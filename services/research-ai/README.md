@@ -4,25 +4,48 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/health` | Liveness + active provider/model |
+| `GET` | `/health` | Liveness + `ai_mode` / cascade / model |
 | `POST` | `/v1/idea/clarify` | Idea → clarification questions |
 | `POST` | `/v1/idea/brief` | Idea + answers → structured brief |
 | `POST` | `/v1/idea/questions` | Approved brief → research questions |
 
-## Provider selection
+## `AI_MODE` (fixture vs live)
 
-| Env | Behavior |
+| `AI_MODE` | Behavior |
 | --- | --- |
-| `OPENAI_API_KEY` set | OpenAI chat completions (`OPENAI_MODEL`, default `gpt-4o-mini`) |
-| else `ANTHROPIC_API_KEY` set | Anthropic messages API |
-| neither | Deterministic **fixture** Idea Analyst (same contracts) |
+| `fixture` (default when no LLM keys) | Deterministic Idea Analyst; same HTTP contracts |
+| `live` | Tries the **provider cascade** (see below); **fails loud** if all configured providers fail — **no silent fixture fallback** |
 
-Invalid LLM JSON falls back to fixture. Never invent citations.
+If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
+
+Optional `AI_PROVIDER=groq|gemini|google|openrouter|openai|anthropic` pins a single provider (no cascade).
+
+## Live provider cascade (free-first)
+
+Default order when `AI_PROVIDER` is unset — only providers with API keys are attempted:
+
+1. **Groq** (free tier) — `GROQ_API_KEY`, model `GROQ_MODEL` or `llama-3.3-70b-versatile`  
+   Sign up: [Groq console](https://console.groq.com)  
+   OpenAI-compatible base: `https://api.groq.com/openai/v1`
+
+2. **Google Gemini** (free tier) — `GEMINI_API_KEY` or `GOOGLE_API_KEY`, model `GEMINI_MODEL` or `gemini-2.0-flash`  
+   Sign up: [Google AI Studio](https://aistudio.google.com/apikey)
+
+3. **OpenRouter** (optional free models) — `OPENROUTER_API_KEY`, model `OPENROUTER_MODEL` or `meta-llama/llama-3.3-70b-instruct:free`  
+   Sign up: [OpenRouter](https://openrouter.ai)
+
+4. **OpenAI** (paid optional) — `OPENAI_API_KEY`
+
+5. **Anthropic** (paid optional) — `ANTHROPIC_API_KEY`
+
+Responses include `_meta.provider` / `_meta.model` from the **winning** provider. `/health` shows `cascade` (comma-separated configured order).
+
+Never invent citations. JSON must validate against existing Pydantic schemas.
 
 ## Auth
 
 If `RESEARCH_AI_SERVICE_TOKEN` is set, callers must send `Authorization: Bearer <token>`.  
-Next.js uses `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` (server-only).
+Next.js uses `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` (server-only). When `RESEARCH_AI_URL` is set, Next **does not** silently fall back to in-process fixtures.
 
 ## Local run
 
@@ -30,7 +53,15 @@ Next.js uses `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` (server-only).
 cd services/research-ai
 pip install -r requirements.txt
 export RESEARCH_AI_SERVICE_TOKEN=dev-token
+export AI_MODE=fixture
 uvicorn app.main:app --reload --port 8000
+```
+
+Smoke:
+
+```bash
+./scripts/smoke_fixture.sh          # AI_MODE=fixture
+./scripts/smoke_live.sh             # AI_MODE=live — needs GROQ_API_KEY and/or GEMINI_API_KEY
 ```
 
 Point the Next.js app:
@@ -47,9 +78,6 @@ Or `docker compose up research-ai` from the repo root (Docker required).
 - `Dockerfile` — any container host (Fly, Railway, Render, Cloud Run)
 - `render.yaml` — Render blueprint
 
-After deploy, set Vercel:
+Store **free API keys as host secrets** (Render/Fly env), not on Vercel. Vercel only needs `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN`.
 
-- `RESEARCH_AI_URL=https://<your-host>`
-- `RESEARCH_AI_SERVICE_TOKEN=<same token>`
-
-CORS defaults allow localhost + `researchflow-nine.vercel.app` (`RESEARCH_AI_CORS_ORIGINS`).
+See [`docs/research-ai-hosting.md`](../../docs/research-ai-hosting.md).

@@ -1,0 +1,93 @@
+# research-ai hosting & Phase A env
+
+Phase A completes the Idea Analyst live path. This doc covers deploy + env; Stage 3 is out of scope.
+
+## Status
+
+| Item | Status |
+| --- | --- |
+| Code + `AI_MODE` + free cascade | Shipped on PR #9 branch |
+| Local fixture smoke | `services/research-ai/scripts/smoke_fixture.sh` |
+| Live smoke | `services/research-ai/scripts/smoke_live.sh` when free keys on host |
+| Public host | **Blocked** without Render/Fly/Docker credentials in agent VM |
+| Vercel wire | Set after host URL exists |
+
+Cursor app vault (Dec 2025): Supabase only — add **free** LLM keys on the **FastAPI host**, not Vercel.
+
+## Free LLM keys (recommended for live)
+
+| Provider | Env | Signup |
+| --- | --- | --- |
+| Groq (primary) | `GROQ_API_KEY` | [console.groq.com](https://console.groq.com) |
+| Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| OpenRouter (optional) | `OPENROUTER_API_KEY` | [openrouter.ai](https://openrouter.ai) |
+
+Paid optional (cascade last): `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
+
+Default live cascade: **Groq → Gemini → OpenRouter → OpenAI → Anthropic** (skip providers without keys). Pin with `AI_PROVIDER=groq` etc.
+
+## FastAPI host env
+
+| Variable | Example | Notes |
+| --- | --- | --- |
+| `RESEARCH_AI_SERVICE_TOKEN` | long random string | Required for non-open endpoints |
+| `AI_MODE` | `live` | Use `live` + at least one free key |
+| `AI_PROVIDER` | `groq` | Optional pin |
+| `GROQ_API_KEY` | gsk_… | Free tier primary |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Optional |
+| `GEMINI_API_KEY` | AI… | Free tier fallback |
+| `GEMINI_MODEL` | `gemini-2.0-flash` | Optional |
+| `OPENROUTER_API_KEY` | sk-or-… | Optional free `:free` models |
+| `OPENROUTER_MODEL` | `meta-llama/llama-3.3-70b-instruct:free` | Optional |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | — | Paid optional |
+| `RESEARCH_AI_CORS_ORIGINS` | prod + localhost | Optional |
+
+## Vercel (Next.js) env — production
+
+Project: [researchflow-nine.vercel.app](https://researchflow-nine.vercel.app)  
+Settings → Environment Variables → **Production**:
+
+| Variable | Example | Required when |
+| --- | --- | --- |
+| `RESEARCH_AI_URL` | `https://researchflow-research-ai.onrender.com` | Remote FastAPI |
+| `RESEARCH_AI_SERVICE_TOKEN` | same secret as FastAPI host | Whenever URL is set |
+
+Do **not** put `GROQ_API_KEY`, `GEMINI_API_KEY`, `AI_MODE`, or other LLM keys on Vercel — **FastAPI host only**. Redeploy Vercel after env changes.
+
+When `RESEARCH_AI_URL` is set, Next fails loud on FastAPI errors (no silent fixture).
+
+## Deploy options
+
+### Render (blueprint)
+
+1. Connect GitHub repo; use `services/research-ai/render.yaml`.
+2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `GROQ_API_KEY` (and/or `GEMINI_API_KEY`).
+3. `GET /health` → `cascade` includes configured providers.
+4. Set Vercel `RESEARCH_AI_URL` to the Render URL.
+
+### Fly.io
+
+```bash
+cd services/research-ai
+fly launch --name researchflow-research-ai --region ord --no-deploy
+fly secrets set RESEARCH_AI_SERVICE_TOKEN=… AI_MODE=live GROQ_API_KEY=…
+fly deploy
+```
+
+### Docker
+
+```bash
+docker build -t researchflow-research-ai ./services/research-ai
+docker run -p 8000:8000 \
+  -e RESEARCH_AI_SERVICE_TOKEN=… \
+  -e AI_MODE=live \
+  -e GROQ_API_KEY=… \
+  researchflow-research-ai
+```
+
+## Acceptance checklist
+
+1. Hosted `/health` green; `cascade` non-empty when keys set.
+2. Vercel `RESEARCH_AI_URL` + matching token.
+3. Idea Analyst clarify → brief → questions; `ai_runs` reflect `_meta` provider/model.
+4. Live e2e with free keys on host (`AI_MODE=live`).

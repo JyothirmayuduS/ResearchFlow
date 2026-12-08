@@ -31,10 +31,10 @@ export function AppSidebar({
   const pathname = usePathname();
 
   return (
-    <aside className="flex h-full w-[252px] min-w-[252px] flex-col bg-[#ececed] px-3.5 pb-4 pt-5">
+    <aside className="flex h-full w-[252px] min-w-[252px] flex-col border-r border-[var(--line-eee)] bg-[var(--bg-sidebar)] px-3.5 pb-4 pt-5">
       <Link href="/home" className="mb-5 flex items-center gap-2.5 px-2">
         <LogoMark size={28} />
-        <span className="text-[16px] font-bold tracking-tight text-neutral-950">
+        <span className="text-[16px] font-bold tracking-tight text-[var(--ink-primary)]">
           ResearchFlow
         </span>
       </Link>
@@ -61,7 +61,7 @@ export function AppSidebar({
               href={href}
               className={cn(
                 "flex items-center gap-3 rounded-[10px] px-3 py-2.5 text-sm font-medium text-neutral-950 transition-colors hover:bg-black/5",
-                active && "bg-[#e4e4e6] font-semibold",
+                active && "bg-[var(--bg-f1f1f1)] font-semibold",
               )}
             >
               <Icon className="size-[18px] stroke-[1.75]" />
@@ -71,7 +71,7 @@ export function AppSidebar({
         })}
       </nav>
 
-      <div className="mx-2 my-4 h-px bg-neutral-300/80" />
+      <div className="mx-2 my-4 h-px bg-[var(--line-eee)]" />
 
       <div className="mb-2 flex items-center justify-between px-3 text-[13px] font-semibold text-neutral-950">
         <span>Recent Projects</span>
@@ -97,16 +97,16 @@ export function AppSidebar({
 
       <div className="min-h-6 flex-1" />
 
-      <div className="mx-0.5 mb-3 rounded-2xl bg-[#f2f2f3] p-3.5">
+      <div className="mx-0.5 mb-3 rounded-2xl bg-[var(--bg-f2f2f2)] p-3.5">
         <Sparkles className="mb-2 size-[18px] stroke-[1.75]" />
-        <div className="mb-1 text-sm font-bold">Upgrade to Pro</div>
-        <p className="mb-3.5 text-xs leading-snug text-neutral-600">
+        <div className="mb-1 text-sm font-bold text-[var(--ink-primary)]">Upgrade to Pro</div>
+        <p className="mb-3.5 text-xs leading-snug text-[var(--grey-666)]">
           Unlock advanced research features and AI insights.
         </p>
         <button
           type="button"
           disabled
-          className="block w-full cursor-not-allowed rounded-full bg-neutral-950 px-4 py-2.5 text-center text-[13px] font-semibold text-white opacity-70"
+          className="block w-full cursor-not-allowed rounded-full bg-[var(--ink-black)] px-4 py-2.5 text-center text-[13px] font-semibold text-white opacity-70"
         >
           Upgrade
         </button>

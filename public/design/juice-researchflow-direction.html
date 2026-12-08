@@ -1,0 +1,2456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ResearchFlow — End-to-End Research Development &amp; Evidence Verification</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-page: #ffffff;
+      --bg-fafafa: #fafafa;
+      --bg-fcfcfc: #fcfcfc;
+      --bg-f1f1f1: #f1f1f1;
+      --bg-f2f2f2: #f2f2f2;
+      --bg-f8f8f8: #f8f8f8;
+      --bg-f5f5f5: #f5f5f5;
+
+      --ink-primary: #080808;
+      --ink-black: #050505;
+      --ink-ui: #111111;
+      --ink-active: #555555;
+
+      --grey-666: #666666;
+      --grey-777: #777777;
+      --grey-888: #888888;
+      --grey-999: #999999;
+      --grey-aaa: #aaaaaa;
+      --grey-bbb: #bbbbbb;
+      --grey-ccc: #cccccc;
+      --grey-ddd: #dddddd;
+
+      --line-eee: #eeeeee;
+      --line-e5e5e5: #e5e5e5;
+
+      --accent-ai: #2f6df6;
+      --accent-new: #3b82f6;
+      --accent-publish: #4f86f6;
+      --accent-ready: #6366f6;
+
+      --shadow-workspace: 0 24px 60px rgba(8, 8, 8, 0.08);
+      --shadow-window: 0 16px 40px rgba(8, 8, 8, 0.06);
+      --shadow-quote: 0 10px 28px rgba(8, 8, 8, 0.05);
+      --shadow-card: 0 2px 10px rgba(8, 8, 8, 0.03);
+
+      --font-serif: 'Instrument Serif', Georgia, serif;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      background-color: var(--bg-page);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-weight: 400;
+      overflow-x: hidden;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font-family: inherit;
+      border: none;
+      background: none;
+      cursor: pointer;
+      color: inherit;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1440px;
+      margin: 0 auto;
+      padding-left: clamp(20px, 4.236vw, 61px);
+      padding-right: clamp(20px, 4.236vw, 61px);
+    }
+
+    /* Announcement Bar */
+    .announcement-bar {
+      width: 100%;
+      height: 35px;
+      background: var(--bg-fafafa);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--ink-primary);
+      border-bottom: 1px solid var(--line-eee);
+      padding: 0 16px;
+    }
+
+    .announcement-bar svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    .announcement-text {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Navigation */
+    .nav-header {
+      height: 65px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: relative;
+    }
+
+    .brand-lockup {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      color: var(--ink-primary);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: clamp(20px, 2.5vw, 36px);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    .nav-link {
+      position: relative;
+      color: var(--ink-primary);
+      padding: 4px 0;
+    }
+
+    .nav-link.active {
+      color: var(--ink-active);
+    }
+
+    .nav-link::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      width: 100%;
+      height: 1px;
+      background: var(--ink-primary);
+      transform: scaleX(0);
+      transform-origin: left;
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .nav-link:hover::after {
+      transform: scaleX(1);
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .btn-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 11px 17px;
+      border-radius: 24px;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1;
+      transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease;
+    }
+
+    .btn-pill:active {
+      transform: scale(0.98);
+    }
+
+    .btn-pill .arrow-icon {
+      width: 13px;
+      height: 13px;
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .btn-pill:hover .arrow-icon {
+      transform: translateX(3px);
+    }
+
+    .btn-outline {
+      background: var(--bg-page);
+      border: 1px solid var(--line-eee);
+      color: var(--ink-primary);
+    }
+
+    .btn-outline:hover {
+      border-color: var(--grey-ccc);
+    }
+
+    .btn-black {
+      background: var(--ink-black);
+      color: #ffffff;
+    }
+
+    .btn-black:hover {
+      background: #1a1a1a;
+    }
+
+    .btn-ghost {
+      background: var(--bg-f5f5f5);
+      color: var(--grey-999);
+    }
+
+    .btn-ghost:hover {
+      color: var(--grey-666);
+    }
+
+    .menu-toggle {
+      display: none;
+      padding: 9px 15px;
+      border-radius: 24px;
+      border: 1px solid var(--line-e5e5e5);
+      font-size: 12.5px;
+      font-weight: 500;
+      background: var(--bg-page);
+    }
+
+    .mobile-dropdown {
+      display: none;
+      position: absolute;
+      top: 60px;
+      right: 0;
+      width: 210px;
+      background: var(--bg-page);
+      border: 1px solid var(--line-eee);
+      border-radius: 14px;
+      box-shadow: var(--shadow-window);
+      padding: 10px;
+      z-index: 50;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .mobile-dropdown.open {
+      display: flex;
+    }
+
+    .mobile-dropdown a {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .mobile-dropdown a:hover {
+      background: var(--bg-fafafa);
+    }
+
+    /* Hero Section */
+    .hero {
+      padding-top: clamp(44px, 5vw, 72px);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .hero-headline {
+      font-family: var(--font-serif);
+      font-weight: 400;
+      font-size: clamp(46px, 5.07vw, 73px);
+      line-height: 1.014;
+      letter-spacing: clamp(-2px, -0.25vw, -3.6px);
+      color: var(--ink-primary);
+      max-width: 900px;
+    }
+
+    .hero-line-wrap {
+      display: block;
+      overflow: hidden;
+    }
+
+    .hero-line {
+      display: block;
+      transform: translateY(20px);
+      opacity: 0;
+      animation: heroLineReveal 700ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .hero-line-2 {
+      animation-delay: 120ms;
+    }
+
+    @keyframes heroLineReveal {
+      to {
+        transform: translateY(0);
+        opacity: 1;
+      }
+    }
+
+    .hero-subtitle {
+      margin-top: clamp(18px, 1.8vw, 26px);
+      font-size: clamp(16px, 1.25vw, 18px);
+      line-height: 1.44;
+      color: var(--ink-primary);
+      max-width: 560px;
+      opacity: 0;
+      animation: fadeInSimple 400ms ease 300ms forwards;
+    }
+
+    .hero-cta-group {
+      margin-top: clamp(24px, 2.64vw, 38px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      opacity: 0;
+      animation: fadeInSimple 400ms ease 300ms forwards;
+    }
+
+    @keyframes fadeInSimple {
+      to { opacity: 1; }
+    }
+
+    /* Hero Workspace + Dot Grid */
+    .hero-workspace-stage {
+      position: relative;
+      margin-top: clamp(44px, 5.28vw, 76px);
+      width: 100%;
+      max-width: 1246px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      opacity: 0;
+      transform: translateY(24px) scale(0.98);
+      animation: workspaceReveal 800ms cubic-bezier(0.22, 1, 0.36, 1) 450ms forwards;
+    }
+
+    @keyframes workspaceReveal {
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    .hero-dot-grid {
+      position: absolute;
+      top: -40px;
+      left: -60px;
+      right: -60px;
+      bottom: -60px;
+      background-image: radial-gradient(rgba(230, 230, 230, 0.33) 1.5px, transparent 1.5px);
+      background-size: 16px 16px;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .workspace-window {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: clamp(540px, 51.5vw, 742px);
+      background: var(--bg-page);
+      border: 1px solid var(--line-eee);
+      border-radius: 18px;
+      box-shadow: var(--shadow-workspace);
+      display: grid;
+      grid-template-columns: 225px 1fr 262px;
+      overflow: hidden;
+      text-align: left;
+    }
+
+    .ws-sidebar {
+      background: var(--bg-fafafa);
+      border-right: 1px solid var(--line-eee);
+      padding: 18px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .ws-sidebar-top {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .ws-search {
+      background: var(--bg-f1f1f1);
+      border-radius: 6px;
+      padding: 7px 10px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      color: var(--grey-aaa);
+    }
+
+    .ws-search svg {
+      width: 12px;
+      height: 12px;
+      color: var(--grey-999);
+    }
+
+    .ws-group-title {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--grey-888);
+      padding: 0 6px;
+      margin-bottom: 6px;
+    }
+
+    .ws-nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .ws-nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      color: var(--ink-ui);
+    }
+
+    .ws-nav-item.active {
+      background: var(--bg-f1f1f1);
+      font-weight: 500;
+    }
+
+    .ws-nav-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ws-nav-left svg {
+      width: 13px;
+      height: 13px;
+      color: var(--grey-666);
+    }
+
+    .ws-count {
+      font-size: 10.5px;
+      color: var(--grey-666);
+    }
+
+    .ws-user {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 12px;
+      border-top: 1px solid var(--line-eee);
+    }
+
+    .ws-user-info {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .ws-avatar {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--ink-black);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .ws-user-name {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-ui);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ws-user-email {
+      font-size: 9.5px;
+      color: var(--grey-888);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ws-main {
+      background: var(--bg-page);
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .ws-main-header {
+      height: 46px;
+      border-bottom: 1px solid var(--line-eee);
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-ui);
+    }
+
+    .ws-main-header svg {
+      width: 14px;
+      height: 14px;
+      color: var(--grey-666);
+    }
+
+    .ws-main-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .ws-dark-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 10px;
+      border: 1px solid var(--line-eee);
+      border-radius: 20px;
+      font-size: 10.5px;
+      color: var(--grey-666);
+      margin-bottom: 28px;
+    }
+
+    .ws-toggle-pill {
+      width: 24px;
+      height: 13px;
+      background: var(--line-e5e5e5);
+      border-radius: 10px;
+      position: relative;
+    }
+
+    .ws-toggle-pill::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #ffffff;
+    }
+
+    .ws-empty-title {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ink-ui);
+      margin-bottom: 6px;
+      position: relative;
+      z-index: 2;
+    }
+
+    .ws-empty-sub {
+      font-size: 10px;
+      color: var(--grey-999);
+      position: relative;
+      z-index: 2;
+    }
+
+    .ws-empty-ring {
+      position: absolute;
+      bottom: -48px;
+      width: 120px;
+      height: 120px;
+      border-radius: 50%;
+      border: 1px solid var(--line-e5e5e5);
+      pointer-events: none;
+    }
+
+    .ws-right {
+      background: var(--bg-fafafa);
+      border-left: 1px solid var(--line-eee);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .ws-tabs {
+      display: flex;
+      gap: 4px;
+      background: var(--bg-f1f1f1);
+      padding: 3px;
+      border-radius: 8px;
+    }
+
+    .ws-tab {
+      flex: 1;
+      text-align: center;
+      padding: 5px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      border-radius: 6px;
+      color: var(--grey-666);
+    }
+
+    .ws-tab.active {
+      background: var(--bg-page);
+      color: var(--ink-ui);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    }
+
+    .ws-chat-bottom {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .ws-sources-chip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      background: var(--bg-page);
+      border: 1px solid var(--line-eee);
+      border-radius: 8px;
+      font-size: 10.5px;
+      color: var(--ink-ui);
+    }
+
+    .ws-sources-chip span:last-child {
+      color: var(--grey-888);
+      font-size: 10px;
+    }
+
+    .ws-chat-input {
+      background: var(--bg-page);
+      border: 1px solid var(--line-e5e5e5);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--grey-aaa);
+    }
+
+    .ws-chat-input svg {
+      width: 13px;
+      height: 13px;
+      color: var(--ink-ui);
+    }
+
+    .ws-disclaimer {
+      font-size: 9.5px;
+      color: var(--grey-999);
+      text-align: center;
+    }
+
+    .hero-caption {
+      margin-top: 24px;
+      font-size: 13px;
+      color: var(--grey-888);
+      position: relative;
+      z-index: 1;
+    }
+
+    /* Trust Strip */
+    .trust-strip {
+      margin-top: clamp(54px, 5.97vw, 86px);
+      text-align: center;
+    }
+
+    .trust-label {
+      font-size: 13px;
+      color: var(--grey-888);
+    }
+
+    .university-row {
+      margin-top: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+
+    .uni-mark {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--ink-primary);
+      letter-spacing: -0.3px;
+      opacity: 0;
+      transition: opacity 400ms ease;
+    }
+
+    .uni-mark.is-visible {
+      opacity: 1;
+    }
+
+    .uni-serif {
+      font-family: var(--font-serif);
+      font-weight: 400;
+      font-size: 22px;
+      letter-spacing: -0.2px;
+    }
+
+    .uni-condensed {
+      font-size: 15px;
+      letter-spacing: 0.8px;
+    }
+
+    /* Intro Section */
+    .intro-section {
+      margin-top: clamp(80px, 9.03vw, 130px);
+      margin-bottom: clamp(56px, 6.53vw, 94px);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .section-headline {
+      font-family: var(--font-serif);
+      font-weight: 400;
+      font-size: clamp(34px, 3.4vw, 49px);
+      line-height: 1.08;
+      letter-spacing: clamp(-1.2px, -0.14vw, -2px);
+      color: var(--ink-primary);
+      max-width: 780px;
+    }
+
+    .intro-copy {
+      margin-top: 24px;
+      font-size: clamp(15px, 1.18vw, 17px);
+      line-height: 1.53;
+      color: var(--ink-primary);
+      max-width: 680px;
+    }
+
+    /* Product Grid */
+    .product-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 22px;
+      margin-bottom: clamp(80px, 9.3vw, 134px);
+    }
+
+    .product-card {
+      background: var(--bg-fafafa);
+      border: 1px solid var(--line-eee);
+      border-radius: 20px;
+      height: 392px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow-card);
+    }
+
+    .product-card.wide {
+      grid-column: span 2;
+    }
+
+    .product-tile {
+      height: 194px;
+      border-radius: 16px;
+      position: relative;
+      overflow: hidden;
+      padding: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .tile-bg {
+      position: absolute;
+      inset: 0;
+      clip-path: inset(100% 0 0 0);
+      transition: clip-path 600ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .product-card.is-visible .tile-bg {
+      clip-path: inset(0 0 0 0);
+    }
+
+    .tile-indigo { background: linear-gradient(135deg, #6366f6, #22d3ee); }
+    .tile-violet { background: linear-gradient(135deg, #8b5cf6, #6366f6); }
+    .tile-rose { background: linear-gradient(135deg, #f43f5e, #fb923c); }
+    .tile-emerald { background: linear-gradient(135deg, #10b981, #0ea5e9); }
+    .tile-amber { background: linear-gradient(135deg, #f59e0b, #f43f5e); }
+
+    .tile-windows {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      transform: translateY(-8px);
+      transition: opacity 450ms ease 150ms, transform 450ms cubic-bezier(0.22, 1, 0.36, 1) 150ms;
+    }
+
+    .product-card.is-visible .tile-windows {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .product-card:hover .mini-win {
+      transform: translateY(-4px);
+      box-shadow: 0 20px 44px rgba(8, 8, 8, 0.12);
+    }
+
+    .mini-win {
+      background: #ffffff;
+      border-radius: 12px;
+      box-shadow: var(--shadow-window);
+      border: 1px solid rgba(255, 255, 255, 0.8);
+      padding: 10px 12px;
+      font-size: 9px;
+      color: var(--ink-ui);
+      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+    }
+
+    .mini-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-bottom: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--line-eee);
+    }
+
+    .mini-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--grey-ccc);
+    }
+
+    .mini-title {
+      font-weight: 600;
+      font-size: 9.5px;
+      margin-left: 4px;
+      color: var(--ink-ui);
+    }
+
+    .mini-row {
+      padding: 3px 6px;
+      border-radius: 4px;
+      background: var(--bg-fafafa);
+      margin-bottom: 3px;
+      font-size: 8.5px;
+      color: var(--grey-666);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .mini-overlap-pair {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    .mini-win-back {
+      position: absolute;
+      top: 4px;
+      left: 8px;
+      width: 62%;
+    }
+
+    .mini-win-front {
+      position: absolute;
+      bottom: 2px;
+      right: 8px;
+      width: 56%;
+    }
+
+    .product-title {
+      margin-top: 14px;
+      font-family: var(--font-serif);
+      font-weight: 400;
+      font-size: 20px;
+      line-height: 1.3;
+      letter-spacing: -0.5px;
+      color: var(--ink-primary);
+    }
+
+    .product-copy {
+      margin-top: 8px;
+      font-size: 13px;
+      line-height: 1.54;
+      color: var(--grey-777);
+    }
+
+    /* Source Verification Signature SVG */
+    .verify-diagram {
+      width: 100%;
+      height: 100%;
+      display: grid;
+      grid-template-columns: 1fr 44px 1fr;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .verify-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .verify-node {
+      background: #ffffff;
+      border-radius: 8px;
+      padding: 7px 9px;
+      box-shadow: var(--shadow-window);
+      font-size: 8.5px;
+    }
+
+    .verify-node strong {
+      display: block;
+      font-size: 9px;
+      color: var(--ink-ui);
+      margin-bottom: 2px;
+    }
+
+    .verify-badge {
+      display: inline-block;
+      font-size: 7.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-f8f8f8);
+      color: var(--grey-666);
+      margin-top: 3px;
+    }
+
+    .verify-check-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 600;
+      color: var(--ink-ui);
+    }
+
+    .verify-circle {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1.5px solid #10b981;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      transition: background-color 250ms ease;
+    }
+
+    .verify-circle svg {
+      width: 8px;
+      height: 8px;
+      stroke: #ffffff;
+      opacity: 0;
+      transition: opacity 200ms ease;
+    }
+
+    .product-card.verified-done .verify-circle {
+      background: #10b981;
+    }
+
+    .product-card.verified-done .verify-circle svg {
+      opacity: 1;
+    }
+
+    .verify-lines-svg {
+      width: 44px;
+      height: 120px;
+      overflow: visible;
+    }
+
+    .verify-path {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.9);
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-dasharray: 80;
+      stroke-dashoffset: 80;
+      transition: stroke-dashoffset 900ms cubic-bezier(0.22, 1, 0.36, 1) 350ms;
+    }
+
+    .product-card.is-visible .verify-path {
+      stroke-dashoffset: 0;
+    }
+
+    /* Integrations */
+    .integrations-section {
+      margin-bottom: clamp(72px, 7.64vw, 110px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .integrations-grid {
+      margin-top: 64px;
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 22px;
+    }
+
+    .integration-card {
+      background: var(--bg-page);
+      border: 1px solid var(--line-eee);
+      border-radius: 16px;
+      padding: 36px 32px;
+      display: flex;
+      align-items: flex-start;
+      gap: 24px;
+    }
+
+    .integration-disc {
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      background: var(--bg-page);
+      border: 1px solid var(--line-eee);
+      box-shadow: var(--shadow-card);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .integration-title {
+      font-family: var(--font-serif);
+      font-weight: 400;
+      font-size: 21px;
+      line-height: 1.24;
+      color: var(--ink-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .integration-title svg {
+      width: 14px;
+      height: 14px;
+      color: var(--grey-999);
+    }
+
+    .integration-copy {
+      margin-top: 8px;
+      font-size: 12.5px;
+      line-height: 1.52;
+      color: var(--grey-777);
+    }
+
+    .quote-box {
+      margin-top: 58px;
+      width: 100%;
+      max-width: 680px;
+      background: var(--bg-fafafa);
+      border: 1px solid var(--line-eee);
+      border-radius: 10px;
+      box-shadow: var(--shadow-quote);
+      padding: 34px 38px;
+    }
+
+    .quote-text {
+      font-family: var(--font-serif);
+      font-weight: 400;
+      font-size: clamp(24px, 2.22vw, 32px);
+      line-height: 1.19;
+      color: var(--ink-primary);
+    }
+
+    .quote-author {
+      margin-top: 18px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .quote-initial {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: var(--bg-f1f1f1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .quote-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .quote-role {
+      font-size: 12px;
+      color: var(--grey-888);
+    }
+
+    /* Disciplines */
+    .disciplines-section {
+      margin-bottom: clamp(80px, 9.03vw, 130px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .disciplines-grid {
+      margin-top: 64px;
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 22px;
+    }
+
+    .discipline-card {
+      background: var(--bg-fcfcfc);
+      border: 1px solid var(--line-eee);
+      border-radius: 16px;
+      height: 346px;
+      padding: 30px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      opacity: 0;
+      transform: translateY(12px);
+      transition: opacity 500ms ease, transform 500ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .discipline-card.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .discipline-icon {
+      width: 28px;
+      height: 28px;
+      color: var(--ink-primary);
+    }
+
+    .discipline-title {
+      margin-top: 14px;
+      font-family: var(--font-serif);
+      font-weight: 400;
+      font-size: 23px;
+      line-height: 1.22;
+      letter-spacing: -0.7px;
+      color: var(--ink-primary);
+    }
+
+    .discipline-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tag-pill {
+      background: var(--bg-f8f8f8);
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 11px;
+      color: var(--ink-primary);
+    }
+
+    /* FAQ */
+    .faq-section {
+      margin-bottom: clamp(72px, 8.33vw, 120px);
+    }
+
+    .faq-panel {
+      background: var(--bg-fafafa);
+      border: 1px solid var(--line-eee);
+      border-radius: 14px;
+      padding: clamp(28px, 3.33vw, 48px) clamp(24px, 4.03vw, 58px);
+      display: grid;
+      grid-template-columns: 1fr 1.35fr;
+      gap: clamp(32px, 5vw, 72px);
+      align-items: start;
+    }
+
+    .faq-subtitle {
+      margin-top: 20px;
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: var(--grey-888);
+      max-width: 340px;
+    }
+
+    .faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .faq-item {
+      background: var(--bg-fcfcfc);
+      border: 1px solid var(--line-eee);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .faq-trigger {
+      width: 100%;
+      padding: 18px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      text-align: left;
+      font-size: 15px;
+      color: var(--ink-primary);
+    }
+
+    .faq-chevron {
+      width: 16px;
+      height: 16px;
+      color: var(--grey-777);
+      flex-shrink: 0;
+      transition: transform 200ms ease;
+    }
+
+    .faq-item.open .faq-chevron {
+      transform: rotate(180deg);
+    }
+
+    .faq-answer {
+      max-height: 0;
+      overflow: hidden;
+      transition: max-height 250ms ease;
+    }
+
+    .faq-answer-inner {
+      padding: 0 24px 18px;
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: var(--grey-777);
+    }
+
+    /* Closing Band */
+    .closing-band {
+      background: var(--bg-f1f1f1);
+      padding-top: clamp(56px, 6.53vw, 94px);
+      padding-bottom: clamp(64px, 7.99vw, 115px);
+      overflow: hidden;
+    }
+
+    .closing-grid {
+      display: grid;
+      grid-template-columns: 1fr 720px;
+      gap: 48px;
+      align-items: center;
+    }
+
+    .closing-headline {
+      font-family: var(--font-serif);
+      font-weight: 400;
+      font-size: clamp(32px, 3.19vw, 46px);
+      line-height: 1.09;
+      letter-spacing: -1.6px;
+      color: var(--ink-primary);
+    }
+
+    .closing-copy {
+      margin-top: 22px;
+      font-size: 14px;
+      line-height: 1.57;
+      color: var(--grey-888);
+      max-width: 400px;
+    }
+
+    .closing-cta {
+      margin-top: 32px;
+    }
+
+    .closing-panel {
+      width: 100%;
+      height: 475px;
+      background: var(--bg-page);
+      border-top-left-radius: 18px;
+      border: 1px solid var(--line-eee);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .closing-ws-crop {
+      width: 1120px;
+      height: 620px;
+      transform-origin: top left;
+      transform: scale(0.8) translateX(40px);
+      display: grid;
+      grid-template-columns: 200px 1fr 240px;
+      background: var(--bg-page);
+      will-change: transform;
+    }
+
+    /* Footer */
+    .site-footer {
+      padding-top: 72px;
+      padding-bottom: 40px;
+    }
+
+    .footer-columns {
+      display: grid;
+      grid-template-columns: 1.6fr 1fr 1fr 1fr 1fr;
+      gap: 40px;
+    }
+
+    .footer-brand-desc {
+      margin-top: 16px;
+      font-size: 12.5px;
+      line-height: 1.52;
+      color: var(--grey-888);
+      max-width: 240px;
+    }
+
+    .footer-socials {
+      margin-top: 24px;
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      color: var(--ink-primary);
+    }
+
+    .footer-socials svg {
+      width: 16px;
+      height: 16px;
+    }
+
+    .footer-col-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--grey-888);
+      margin-bottom: 22px;
+    }
+
+    .footer-link-list {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      font-size: 12.5px;
+      color: var(--ink-primary);
+    }
+
+    .footer-wordmark {
+      margin-top: 72px;
+      font-size: 14vw;
+      font-weight: 700;
+      letter-spacing: -0.055em;
+      line-height: 0.88;
+      color: var(--grey-aaa);
+      user-select: none;
+      text-align: center;
+    }
+
+    .footer-legal {
+      margin-top: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--grey-aaa);
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .footer-legal-right {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .ph-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--ink-black);
+      color: #ffffff;
+      padding: 6px 12px;
+      border-radius: 8px;
+    }
+
+    .ph-disc {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #ffffff;
+      color: var(--ink-black);
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .ph-text {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.1;
+    }
+
+    .ph-small {
+      font-size: 8px;
+      color: var(--grey-999);
+    }
+
+    .ph-main {
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    /* Responsive <= 1000px */
+    @media (max-width: 1000px) {
+      .nav-links,
+      .nav-actions {
+        display: none;
+      }
+
+      .menu-toggle {
+        display: inline-flex;
+      }
+
+      .hero-headline {
+        font-size: 42px;
+        letter-spacing: -1.8px;
+      }
+
+      .section-headline {
+        font-size: 34px;
+        letter-spacing: -1.2px;
+      }
+
+      .hero-subtitle {
+        font-size: 16px;
+      }
+
+      .workspace-window {
+        grid-template-columns: 18% 56% 26%;
+        height: auto;
+        min-height: 360px;
+      }
+
+      .ws-sidebar {
+        padding: 10px 8px;
+      }
+
+      .ws-nav-item span,
+      .ws-count,
+      .ws-user-email {
+        display: none;
+      }
+
+      .university-row {
+        justify-content: center;
+      }
+
+      .product-grid,
+      .integrations-grid,
+      .disciplines-grid,
+      .faq-panel,
+      .closing-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .product-card.wide {
+        grid-column: span 1;
+      }
+
+      .product-tile {
+        height: 170px;
+      }
+
+      .closing-panel {
+        height: 320px;
+      }
+
+      .footer-columns {
+        grid-template-columns: 1fr 1fr;
+      }
+
+      .footer-brand-col {
+        grid-column: span 2;
+      }
+    }
+
+    /* Reduced Motion */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 150ms !important;
+      }
+
+      .hero-line,
+      .hero-subtitle,
+      .hero-cta-group,
+      .hero-workspace-stage,
+      .uni-mark,
+      .discipline-card,
+      .tile-windows {
+        opacity: 1 !important;
+        transform: none !important;
+      }
+
+      .tile-bg {
+        clip-path: inset(0 0 0 0) !important;
+      }
+
+      .verify-path {
+        stroke-dashoffset: 0 !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Announcement Bar -->
+  <div class="announcement-bar">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M5.8 11.3 2 22l10.7-3.79" />
+      <path d="M4 3h.01" />
+      <path d="M22 8h.01" />
+      <path d="M15 2h.01" />
+      <path d="M22 20h.01" />
+      <path d="m22 2-2.24.75a2.9 2.9 0 0 0-1.96 3.12v0c.1.86-.57 1.63-1.45 1.63h-.38c-.86 0-1.6.6-1.76 1.44L14 10" />
+      <path d="m22 13-.82-.33c-.86-.34-1.82.2-1.98 1.11v0c-.11.7-.72 1.22-1.43 1.22H17" />
+      <path d="m11 2 .33.82c.34.86-.2 1.82-1.11 1.98v0C9.52 4.9 9 5.52 9 6.23V7" />
+      <path d="M11 13c1.93 1.93 2.83 4.17 2 5-.83.83-3.07-.07-5-2-1.93-1.93-2.83-4.17-2-5 .83-.83 3.07.07 5 2Z" />
+    </svg>
+    <span class="announcement-text">ResearchFlow is now in public launch — join 10,000+ researchers already using it</span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <line x1="5" y1="12" x2="19" y2="12" />
+      <polyline points="12 5 19 12 12 19" />
+    </svg>
+  </div>
+
+  <!-- Navigation -->
+  <header class="container">
+    <nav class="nav-header" aria-label="Primary">
+      <a href="#" class="brand-lockup">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+          <polygon points="3,3 17,3 21,7 21,21 7,21 3,17" fill="#080808" />
+          <path d="M8 15h4v-3h4V9" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="square" />
+        </svg>
+        <span>ResearchFlow</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="#" class="nav-link active">Home</a>
+        <a href="#pricing" class="nav-link">Pricing</a>
+        <a href="#blog" class="nav-link">Blog</a>
+        <a href="#faq" class="nav-link">FAQ</a>
+        <a href="#contact" class="nav-link">Contact</a>
+      </div>
+
+      <div class="nav-actions">
+        <a href="#login" class="btn-pill btn-outline">Login</a>
+        <a href="#start" class="btn-pill btn-black">Get Started</a>
+      </div>
+
+      <button class="menu-toggle" id="menuToggle" aria-expanded="false" aria-controls="mobileDropdown">Menu</button>
+      <div class="mobile-dropdown" id="mobileDropdown">
+        <a href="#">Home</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#blog">Blog</a>
+        <a href="#faq">FAQ</a>
+        <a href="#contact">Contact</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="container hero">
+      <h1 class="hero-headline">
+        <span class="hero-line-wrap"><span class="hero-line">Everything you need to take</span></span>
+        <span class="hero-line-wrap"><span class="hero-line hero-line-2">research from idea to impact</span></span>
+      </h1>
+      <p class="hero-subtitle">
+        ResearchFlow brings literature review, writing, citations, and collaboration into one AI-powered platform built for real academic work.
+      </p>
+      <div class="hero-cta-group">
+        <a href="#start" class="btn-pill btn-black">
+          <span>Start for Free</span>
+          <svg class="arrow-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="5" y1="12" x2="19" y2="12" />
+            <polyline points="12 5 19 12 12 19" />
+          </svg>
+        </a>
+        <a href="#demo" class="btn-pill btn-ghost">Watch Demo</a>
+      </div>
+
+      <!-- Hero Workspace -->
+      <div class="hero-workspace-stage">
+        <div class="hero-dot-grid" aria-hidden="true"></div>
+        <div class="workspace-window" role="region" aria-label="ResearchFlow workspace preview">
+          <!-- Sidebar -->
+          <aside class="ws-sidebar">
+            <div class="ws-sidebar-top">
+              <svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true">
+                <polygon points="3,3 17,3 21,7 21,21 7,21 3,17" fill="#080808" />
+                <path d="M8 15h4v-3h4V9" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="square" />
+              </svg>
+
+              <div class="ws-search">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <span>Search anything...</span>
+              </div>
+
+              <div>
+                <div class="ws-group-title">Papers</div>
+                <div class="ws-nav-list">
+                  <div class="ws-nav-item active">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" /></svg>
+                      <span>All Papers</span>
+                    </div>
+                    <span class="ws-count">128</span>
+                  </div>
+                  <div class="ws-nav-item">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" /></svg>
+                      <span>Favorites</span>
+                    </div>
+                    <span class="ws-count">12</span>
+                  </div>
+                  <div class="ws-nav-item">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" /></svg>
+                      <span>Archived</span>
+                    </div>
+                    <span class="ws-count">8</span>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="ws-group-title">Collections</div>
+                <div class="ws-nav-list">
+                  <div class="ws-nav-item">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>
+                      <span>AI Research</span>
+                    </div>
+                    <span class="ws-count">24</span>
+                  </div>
+                  <div class="ws-nav-item">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>
+                      <span>Neuroscience</span>
+                    </div>
+                    <span class="ws-count">18</span>
+                  </div>
+                  <div class="ws-nav-item">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>
+                      <span>Literature Review</span>
+                    </div>
+                    <span class="ws-count">32</span>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="ws-group-title">Quick Actions</div>
+                <div class="ws-nav-list">
+                  <div class="ws-nav-item">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="12" y1="18" x2="12" y2="12" /><line x1="9" y1="15" x2="15" y2="15" /></svg>
+                      <span>Add Paper</span>
+                    </div>
+                  </div>
+                  <div class="ws-nav-item">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" /></svg>
+                      <span>Create Note</span>
+                    </div>
+                  </div>
+                  <div class="ws-nav-item">
+                    <div class="ws-nav-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
+                      <span>Export BibTeX</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ws-user">
+              <div class="ws-user-info">
+                <div class="ws-avatar">A</div>
+                <div style="min-width: 0;">
+                  <div class="ws-user-name">Alex Johnson</div>
+                  <div class="ws-user-email">ajohnson@university.edu</div>
+                </div>
+              </div>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#666666" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+            </div>
+          </aside>
+
+          <!-- Middle Column -->
+          <div class="ws-main">
+            <div class="ws-main-header">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                <polyline points="9 22 9 12 15 12 15 22" />
+              </svg>
+              <span>Home</span>
+            </div>
+            <div class="ws-main-body">
+              <div class="ws-dark-toggle">
+                <div class="ws-toggle-pill"></div>
+                <span>Dark mode</span>
+              </div>
+              <div class="ws-empty-title">No projects yet</div>
+              <div class="ws-empty-sub">Create your first project to start organizing your research.</div>
+              <div class="ws-empty-ring" aria-hidden="true"></div>
+            </div>
+          </div>
+
+          <!-- Right Column -->
+          <aside class="ws-right">
+            <div class="ws-tabs">
+              <div class="ws-tab active">Chat</div>
+              <div class="ws-tab">Summary</div>
+            </div>
+            <div class="ws-chat-bottom">
+              <div class="ws-sources-chip">
+                <span>Sources</span>
+                <span>12 papers selected</span>
+              </div>
+              <div class="ws-chat-input">
+                <span>Ask anything about your papers...</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="22" y1="2" x2="11" y2="13" />
+                  <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                </svg>
+              </div>
+              <div class="ws-disclaimer">AI can make mistakes. Please double-check responses.</div>
+            </div>
+          </aside>
+        </div>
+        <p class="hero-caption">Your complete research workspace — from discovery to publication</p>
+      </div>
+    </section>
+
+    <!-- Trust Strip -->
+    <section class="container trust-strip">
+      <p class="trust-label">Trusted by researchers at leading universities</p>
+      <div class="university-row" id="universityRow">
+        <span class="uni-mark">STANFORD</span>
+        <span class="uni-mark">HARVARD</span>
+        <span class="uni-mark uni-serif">Princeton</span>
+        <span class="uni-mark uni-serif">Yale</span>
+        <span class="uni-mark uni-condensed">MIT</span>
+        <span class="uni-mark uni-serif">Oxford</span>
+        <span class="uni-mark uni-condensed">COLUMBIA</span>
+      </div>
+    </section>
+
+    <!-- Intro -->
+    <section class="container intro-section">
+      <h2 class="section-headline">One platform for the entire research lifecycle</h2>
+      <p class="intro-copy">
+        ResearchFlow connects every stage of your work — from finding sources and taking notes to writing, citing, and publishing — in a single, seamless workflow.
+      </p>
+    </section>
+
+    <!-- Product Grid -->
+    <section class="container product-grid" id="productGrid">
+      <!-- Card 1 -->
+      <article class="product-card">
+        <div class="product-tile">
+          <div class="tile-bg tile-indigo"></div>
+          <div class="tile-windows">
+            <div class="mini-overlap-pair">
+              <div class="mini-win mini-win-back">
+                <div class="mini-bar"><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-title">Evidence</span></div>
+                <div class="mini-row" style="font-weight:600;color:#111111;">Neural Networks in Computer Vision</div>
+                <div class="mini-row">Attention Is All You Need</div>
+                <div class="mini-row">Deep Residual Learning</div>
+                <div class="mini-row">Vision Transformer</div>
+                <div class="mini-row">Convolutional Neural Networks</div>
+                <div class="mini-row">ImageNet Classification</div>
+              </div>
+              <div class="mini-win mini-win-front">
+                <div class="mini-bar"><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-title">Writing</span></div>
+                <div style="font-weight:600;font-size:9px;margin-bottom:4px;">Introduction</div>
+                <div style="font-size:8.5px;color:#555;line-height:1.4;">Deep learning has transformed computer vision.<span style="display:inline-block;width:1px;height:9px;background:#bbbbbb;margin-left:2px;vertical-align:middle;"></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <h3 class="product-title">Evidence-based writing</h3>
+        <p class="product-copy">Write with confidence knowing every claim is connected to your verified sources.</p>
+      </article>
+
+      <!-- Card 2 -->
+      <article class="product-card">
+        <div class="product-tile">
+          <div class="tile-bg tile-violet"></div>
+          <div class="tile-windows">
+            <div class="mini-win" style="width:92%;">
+              <div class="mini-bar"><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-title">Evidence Map</span></div>
+              <div style="font-size:8px;color:#666;margin-bottom:6px;">Research paper about deep learning applications in healthcare diagnostics</div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                <div>
+                  <div style="font-weight:600;font-size:8px;margin-bottom:3px;">Table of Contents</div>
+                  <div class="mini-row">Introduction</div>
+                  <div class="mini-row">Literature Review</div>
+                  <div class="mini-row">Methodology</div>
+                </div>
+                <div>
+                  <div class="mini-row">Results</div>
+                  <div class="mini-row">Discussion</div>
+                  <div style="margin-top:6px;font-size:8px;color:#6366f6;font-weight:600;">3 sources mapped</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <h3 class="product-title">Evidence mapping</h3>
+        <p class="product-copy">See exactly which parts of your draft are supported — and where gaps remain.</p>
+      </article>
+
+      <!-- Card 3: Source verification (Signature) -->
+      <article class="product-card" id="verifyCard">
+        <div class="product-tile">
+          <div class="tile-bg tile-rose"></div>
+          <div class="tile-windows">
+            <div class="verify-diagram">
+              <div class="verify-col">
+                <div class="verify-node">
+                  <strong>Source 1</strong>
+                  <div>Attention Is All You Need</div>
+                  <span class="verify-badge">arXiv preprint</span>
+                </div>
+                <div class="verify-node">
+                  <strong>Source 2</strong>
+                  <div>Deep Residual Learning for...</div>
+                  <span class="verify-badge">Peer-reviewed</span>
+                </div>
+              </div>
+              <svg class="verify-lines-svg" viewBox="0 0 44 120" aria-hidden="true">
+                <path class="verify-path" d="M 0 30 C 20 30, 24 22, 44 22" />
+                <path class="verify-path" d="M 0 90 C 20 90, 24 62, 44 62" />
+                <path class="verify-path" d="M 0 90 C 20 90, 24 102, 44 102" />
+              </svg>
+              <div class="verify-col">
+                <div class="verify-node">
+                  <strong>Claim 1</strong>
+                  <div>Transformers outperform RNNs on long sequences.</div>
+                </div>
+                <div class="verify-node">
+                  <strong>Claim 2</strong>
+                  <div>Residual connections enable deeper networks.</div>
+                </div>
+                <div class="verify-node verify-check-row">
+                  <span class="verify-circle">
+                    <svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                  </span>
+                  <span>Verified</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <h3 class="product-title">Source verification</h3>
+        <p class="product-copy">AI cross-checks your citations against the actual content of your sources.</p>
+      </article>
+
+      <!-- Card 4 -->
+      <article class="product-card">
+        <div class="product-tile">
+          <div class="tile-bg tile-emerald"></div>
+          <div class="tile-windows">
+            <div class="mini-overlap-pair">
+              <div class="mini-win mini-win-back" style="width:66%;">
+                <div class="mini-bar"><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-title">Writing</span></div>
+                <div style="display:flex;gap:8px;font-size:8px;color:#888;margin-bottom:6px;">
+                  <span>Draft</span>
+                  <span style="color:#111;font-weight:600;">Review</span>
+                  <span>Finalize</span>
+                </div>
+                <div style="font-size:8.5px;line-height:1.4;color:#333;">Deep learning models achieve human-level performance on visual recognition tasks [Smith et al., 2023].</div>
+              </div>
+              <div class="mini-win mini-win-front" style="width:46%;">
+                <div class="mini-bar"><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-title">Export</span></div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
+                  <div class="mini-row" style="text-align:center;">PDF</div>
+                  <div class="mini-row" style="text-align:center;">LaTeX</div>
+                  <div class="mini-row" style="text-align:center;">Word</div>
+                  <div class="mini-row" style="text-align:center;">BibTeX</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <h3 class="product-title">Write, review, export</h3>
+        <p class="product-copy">Move from rough draft to polished manuscript with AI-assisted editing and formatting.</p>
+      </article>
+
+      <!-- Card 5: Wide -->
+      <article class="product-card wide">
+        <div class="product-tile">
+          <div class="tile-bg tile-amber"></div>
+          <div class="tile-windows">
+            <div class="mini-overlap-pair" style="max-width:740px;">
+              <div class="mini-win mini-win-back" style="width:52%;">
+                <div class="mini-bar"><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-title">Reports</span></div>
+                <div style="font-weight:600;font-size:9px;">Weekly Research Summary</div>
+                <div style="font-size:7.5px;color:#888;margin-bottom:6px;">Generated May 20, 2026</div>
+                <div style="font-weight:600;font-size:8px;margin-bottom:2px;">Key Findings</div>
+                <div class="mini-row">3 new papers added to your collection</div>
+              </div>
+              <div class="mini-win mini-win-front" style="width:52%;">
+                <div class="mini-bar"><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-dot"></span><span class="mini-title">Chat</span></div>
+                <div class="mini-row" style="background:#f1f1f1;color:#111;">Summarize the key themes across my AI papers</div>
+                <div style="font-size:8px;color:#555;line-height:1.35;margin:4px 0;">Based on your 12 papers, the dominant themes are: 1. Transformer architectures 2. Self-supervised learning 3. Multimodal models</div>
+                <div style="font-size:7.5px;color:#aaa;border-top:1px solid #eee;padding-top:4px;">Ask a follow-up...</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <h3 class="product-title">Smart reports</h3>
+        <p class="product-copy">Generate literature reviews, summaries, and reports from your entire library in seconds.</p>
+      </article>
+    </section>
+
+    <!-- Integrations -->
+    <section class="container integrations-section">
+      <h2 class="section-headline" style="text-align:center;">Intelligent tools that work together</h2>
+      <div class="integrations-grid">
+        <div class="integration-card">
+          <div class="integration-disc">
+            <svg width="32" height="32" viewBox="0 0 24 24" aria-hidden="true">
+              <polygon points="3,3 17,3 21,7 21,21 7,21 3,17" fill="#080808" />
+              <path d="M8 15h4v-3h4V9" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="square" />
+            </svg>
+          </div>
+          <div>
+            <h3 class="integration-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
+              <span>Connected to your tools</span>
+            </h3>
+            <p class="integration-copy">Import from Zotero, Google Scholar, and PDFs. Export to LaTeX, Word, and BibTeX.</p>
+          </div>
+        </div>
+
+        <div class="integration-card">
+          <div class="integration-disc">
+            <svg width="32" height="32" viewBox="0 0 24 24" aria-hidden="true">
+              <polygon points="3,3 17,3 21,7 21,21 7,21 3,17" fill="#080808" />
+              <path d="M8 15h4v-3h4V9" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="square" />
+            </svg>
+          </div>
+          <div>
+            <h3 class="integration-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
+              <span>Fits into your process</span>
+            </h3>
+            <p class="integration-copy">Whether you work solo or with a team, ResearchFlow adapts to the way you research.</p>
+          </div>
+        </div>
+
+        <div class="integration-card">
+          <div class="integration-disc">
+            <svg width="32" height="32" viewBox="0 0 24 24" aria-hidden="true">
+              <polygon points="3,3 17,3 21,7 21,21 7,21 3,17" fill="#080808" />
+              <path d="M8 15h4v-3h4V9" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="square" />
+            </svg>
+          </div>
+          <div>
+            <h3 class="integration-title"><span>Built for real research</span></h3>
+            <p class="integration-copy">Every feature is designed with researchers, for researchers — no distractions, no bloat.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="quote-box">
+        <blockquote class="quote-text">“I cut my literature review time in half.”</blockquote>
+        <div class="quote-author">
+          <div class="quote-initial">S</div>
+          <div>
+            <div class="quote-name">Sarah M.</div>
+            <div class="quote-role">PhD Candidate, Computational Biology</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Disciplines -->
+    <section class="container disciplines-section">
+      <h2 class="section-headline" style="text-align:center;">Built for every discipline</h2>
+      <div class="disciplines-grid" id="disciplinesGrid">
+        <article class="discipline-card">
+          <div>
+            <svg class="discipline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="3" x2="12" y2="21" />
+              <path d="M5 7c3-2 11-2 14 0" />
+              <path d="M8 11c2.5 1.5 5.5 1.5 8 0" />
+              <path d="M9 15c2 1.2 4 1.2 6 0" />
+            </svg>
+            <h3 class="discipline-title">Medical Research</h3>
+          </div>
+          <div class="discipline-tags">
+            <span class="tag-pill">Clinical Trials</span>
+            <span class="tag-pill">Patient Data</span>
+            <span class="tag-pill">HIPAA</span>
+            <span class="tag-pill">Case Studies</span>
+            <span class="tag-pill">Diagnosis</span>
+          </div>
+        </article>
+
+        <article class="discipline-card">
+          <div>
+            <svg class="discipline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 3 3 8 21 8 12 3" />
+              <line x1="6" y1="10" x2="6" y2="18" />
+              <line x1="10" y1="10" x2="10" y2="18" />
+              <line x1="14" y1="10" x2="14" y2="18" />
+              <line x1="18" y1="10" x2="18" y2="18" />
+              <line x1="3" y1="20" x2="21" y2="20" />
+            </svg>
+            <h3 class="discipline-title">University Research</h3>
+          </div>
+          <div class="discipline-tags">
+            <span class="tag-pill">Thesis</span>
+            <span class="tag-pill">Dissertation</span>
+            <span class="tag-pill">Peer Review</span>
+            <span class="tag-pill">Academic Writing</span>
+            <span class="tag-pill">Citations</span>
+          </div>
+        </article>
+
+        <article class="discipline-card">
+          <div>
+            <svg class="discipline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 3h6" />
+              <path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3" />
+              <line x1="7" y1="15" x2="17" y2="15" />
+            </svg>
+            <h3 class="discipline-title">Chemistry Research</h3>
+          </div>
+          <div class="discipline-tags">
+            <span class="tag-pill">Molecular</span>
+            <span class="tag-pill">Compounds</span>
+            <span class="tag-pill">Lab Notes</span>
+            <span class="tag-pill">Reactions</span>
+            <span class="tag-pill">Synthesis</span>
+          </div>
+        </article>
+
+        <article class="discipline-card">
+          <div>
+            <svg class="discipline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 3c0 5 12 5 12 10s-12 5-12 10" />
+              <path d="M18 3c0 5-12 5-12 10s12 5 12 10" />
+              <line x1="8" y1="6" x2="16" y2="6" />
+              <line x1="8" y1="18" x2="16" y2="18" />
+            </svg>
+            <h3 class="discipline-title">Biology Research</h3>
+          </div>
+          <div class="discipline-tags">
+            <span class="tag-pill">Genomics</span>
+            <span class="tag-pill">Specimens</span>
+            <span class="tag-pill">Field Data</span>
+            <span class="tag-pill">Taxonomy</span>
+            <span class="tag-pill">Ecology</span>
+          </div>
+        </article>
+
+        <article class="discipline-card">
+          <div>
+            <svg class="discipline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9.5 3a4.5 4.5 0 0 0-4.5 4.5c0 1.2.5 2.3 1.2 3.1A4 4 0 0 0 5 14a4 4 0 0 0 4 4h1v3" />
+              <path d="M14.5 3a4.5 4.5 0 0 1 4.5 4.5c0 1.2-.5 2.3-1.2 3.1A4 4 0 0 1 19 14a4 4 0 0 1-4 4h-1v3" />
+            </svg>
+            <h3 class="discipline-title">Neuroscience Research</h3>
+          </div>
+          <div class="discipline-tags">
+            <span class="tag-pill">Brain Imaging</span>
+            <span class="tag-pill">fMRI</span>
+            <span class="tag-pill">Cognition</span>
+            <span class="tag-pill">Neural Pathways</span>
+            <span class="tag-pill">Stimuli</span>
+          </div>
+        </article>
+
+        <article class="discipline-card">
+          <div>
+            <svg class="discipline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7" cy="8" r="3" />
+              <circle cx="17" cy="8" r="3" />
+              <circle cx="12" cy="17" r="3" />
+              <line x1="9.5" y1="9.5" x2="14.5" y2="9.5" />
+              <line x1="8.5" y1="10.5" x2="10.5" y2="14.5" />
+              <line x1="15.5" y1="10.5" x2="13.5" y2="14.5" />
+            </svg>
+            <h3 class="discipline-title">Social Sciences Research</h3>
+          </div>
+          <div class="discipline-tags">
+            <span class="tag-pill">Surveys</span>
+            <span class="tag-pill">Demographics</span>
+            <span class="tag-pill">Interviews</span>
+            <span class="tag-pill">Sociology</span>
+            <span class="tag-pill">Behavior</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="container faq-section" id="faq">
+      <div class="faq-panel">
+        <div>
+          <h2 class="section-headline">Frequently asked<br />questions</h2>
+          <p class="faq-subtitle">
+            Find answers to common questions about ResearchFlow, or reach out to our team if you need help.
+          </p>
+        </div>
+
+        <div class="faq-list">
+          <div class="faq-item">
+            <button class="faq-trigger" aria-expanded="false">
+              <span>What is ResearchFlow and who is it for?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+            </button>
+            <div class="faq-answer">
+              <div class="faq-answer-inner">
+                ResearchFlow is an end-to-end research workspace built for students, PhD candidates, and academic researchers. It unifies literature management, evidence mapping, citation verification, and manuscript drafting in one calm interface.
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button class="faq-trigger" aria-expanded="false">
+              <span>How does the AI assist with my research?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+            </button>
+            <div class="faq-answer">
+              <div class="faq-answer-inner">
+                ResearchFlow's AI cross-checks your claims against your uploaded PDFs and references, highlights unsupported statements, and summarizes themes across your library—without generating fabricated citations.
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button class="faq-trigger" aria-expanded="false">
+              <span>Can I import my existing references and notes?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+            </button>
+            <div class="faq-answer">
+              <div class="faq-answer-inner">
+                Yes. You can import libraries from Zotero, BibTeX, RIS, and bulk PDFs, and export your finished work to LaTeX, Word, PDF, or BibTeX at any time.
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button class="faq-trigger" aria-expanded="false">
+              <span>Is my research data secure and private?</span>
+              <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+            </button>
+            <div class="faq-answer">
+              <div class="faq-answer-inner">
+                Your papers, notes, and drafts are encrypted in transit and at rest. We never train public models on your private research data.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Closing Band -->
+    <section class="closing-band" id="start">
+      <div class="container closing-grid">
+        <div>
+          <h2 class="closing-headline">Start your next research<br />project with ResearchFlow</h2>
+          <p class="closing-copy">
+            Join thousands of researchers who have simplified their workflow. Free to start, no credit card required.
+          </p>
+          <div class="closing-cta">
+            <a href="#start" class="btn-pill btn-black">
+              <span>Start for Free</span>
+              <svg class="arrow-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="5" y1="12" x2="19" y2="12" />
+                <polyline points="12 5 19 12 12 19" />
+              </svg>
+            </a>
+          </div>
+        </div>
+
+        <div class="closing-panel">
+          <div class="closing-ws-crop" id="closingWsCrop">
+            <div class="ws-sidebar" style="padding:14px;">
+              <div class="ws-group-title">Evidence Map</div>
+              <div class="ws-nav-list">
+                <div class="ws-nav-item active"><span>Introduction</span><span class="ws-count">4</span></div>
+                <div class="ws-nav-item"><span>Literature Review</span><span class="ws-count">12</span></div>
+                <div class="ws-nav-item"><span>Methodology</span><span class="ws-count">6</span></div>
+                <div class="ws-nav-item"><span>Results</span><span class="ws-count">8</span></div>
+              </div>
+            </div>
+            <div class="ws-main">
+              <div class="ws-main-header"><span>Workspace</span></div>
+              <div class="ws-main-body">
+                <div class="ws-empty-title">No projects yet</div>
+                <div class="ws-empty-sub">Create your first project to start organizing your research.</div>
+                <div class="ws-empty-ring"></div>
+              </div>
+            </div>
+            <div class="ws-right">
+              <div class="ws-tabs">
+                <div class="ws-tab">Chat</div>
+                <div class="ws-tab active">Summary</div>
+              </div>
+              <div style="font-size:10.5px;color:#666;line-height:1.5;margin-top:16px;">
+                12 sources verified across 4 sections. Ready for export to LaTeX or Word.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="container site-footer">
+    <div class="footer-columns">
+      <div class="footer-brand-col">
+        <a href="#" class="brand-lockup">
+          <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+            <polygon points="3,3 17,3 21,7 21,21 7,21 3,17" fill="#080808" />
+            <path d="M8 15h4v-3h4V9" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="square" />
+          </svg>
+          <span>ResearchFlow</span>
+        </a>
+        <p class="footer-brand-desc">The complete research platform — from discovery to publication.</p>
+        <div class="footer-socials">
+          <a href="#" aria-label="LinkedIn">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" /><rect x="2" y="9" width="4" height="12" /><circle cx="4" cy="4" r="2" /></svg>
+          </a>
+          <a href="#" aria-label="X">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" /></svg>
+          </a>
+          <a href="#" aria-label="YouTube">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" /></svg>
+          </a>
+        </div>
+      </div>
+
+      <div>
+        <div class="footer-col-title">Pages</div>
+        <div class="footer-link-list">
+          <a href="#">Home</a>
+          <a href="#pricing">Pricing</a>
+          <a href="#blog">Blog</a>
+          <a href="#faq">FAQ</a>
+          <a href="#contact">Contact</a>
+        </div>
+      </div>
+
+      <div>
+        <div class="footer-col-title">Contact</div>
+        <div class="footer-link-list">
+          <a href="mailto:hello@researchflow.ai">Mail us</a>
+          <a href="tel:+10000000000">Call us</a>
+        </div>
+      </div>
+
+      <div>
+        <div class="footer-col-title">Company</div>
+        <div class="footer-link-list">
+          <a href="#">About</a>
+          <a href="#">Careers</a>
+          <a href="#">Privacy Policy</a>
+          <a href="#">Terms of Service</a>
+        </div>
+      </div>
+
+      <div>
+        <div class="footer-col-title">Resources</div>
+        <div class="footer-link-list">
+          <a href="#">Blog</a>
+          <a href="#">Help Center</a>
+          <a href="#">API Documentation</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer-wordmark" aria-hidden="true">ResearchFlow</div>
+
+    <div class="footer-legal">
+      <span>© 2026 ResearchFlow. All rights reserved.</span>
+      <div class="footer-legal-right">
+        <a href="#">Status</a>
+        <a href="#">Sitemap</a>
+        <a href="#" class="ph-badge">
+          <span class="ph-disc">P</span>
+          <span class="ph-text">
+            <span class="ph-small">Available on</span>
+            <span class="ph-main">Product Hunt</span>
+          </span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      // Mobile menu toggle
+      const menuToggle = document.getElementById('menuToggle');
+      const mobileDropdown = document.getElementById('mobileDropdown');
+      if (menuToggle && mobileDropdown) {
+        menuToggle.addEventListener('click', function () {
+          const isOpen = mobileDropdown.classList.toggle('open');
+          menuToggle.setAttribute('aria-expanded', String(isOpen));
+        });
+      }
+
+      // FAQ accordion
+      document.querySelectorAll('.faq-trigger').forEach(function (trigger) {
+        trigger.addEventListener('click', function () {
+          const item = trigger.closest('.faq-item');
+          const answer = item.querySelector('.faq-answer');
+          const isOpen = item.classList.contains('open');
+
+          document.querySelectorAll('.faq-item.open').forEach(function (openItem) {
+            openItem.classList.remove('open');
+            openItem.querySelector('.faq-trigger').setAttribute('aria-expanded', 'false');
+            openItem.querySelector('.faq-answer').style.maxHeight = null;
+          });
+
+          if (!isOpen) {
+            item.classList.add('open');
+            trigger.setAttribute('aria-expanded', 'true');
+            answer.style.maxHeight = answer.scrollHeight + 'px';
+          }
+        });
+      });
+
+      const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (prefersReduced) {
+        const verifyCard = document.getElementById('verifyCard');
+        if (verifyCard) verifyCard.classList.add('verified-done');
+        return;
+      }
+
+      // Scroll reveals
+      const observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          const el = entry.target;
+
+          if (el.id === 'universityRow') {
+            const marks = el.querySelectorAll('.uni-mark');
+            marks.forEach(function (m, i) {
+              setTimeout(function () { m.classList.add('is-visible'); }, i * 60);
+            });
+          } else if (el.classList.contains('product-card')) {
+            const cards = Array.from(document.querySelectorAll('.product-card'));
+            const idx = cards.indexOf(el);
+            const delay = (idx % 2 === 1) ? 100 : 0;
+            setTimeout(function () {
+              el.classList.add('is-visible');
+              if (el.id === 'verifyCard') {
+                setTimeout(function () { el.classList.add('verified-done'); }, 1250);
+              }
+            }, delay);
+          } else if (el.id === 'disciplinesGrid') {
+            const cards = el.querySelectorAll('.discipline-card');
+            cards.forEach(function (c, i) {
+              setTimeout(function () { c.classList.add('is-visible'); }, i * 70);
+            });
+          }
+
+          observer.unobserve(el);
+        });
+      }, { threshold: 0.15 });
+
+      const uniRow = document.getElementById('universityRow');
+      if (uniRow) observer.observe(uniRow);
+
+      document.querySelectorAll('.product-card').forEach(function (card) {
+        observer.observe(card);
+      });
+
+      const discGrid = document.getElementById('disciplinesGrid');
+      if (discGrid) observer.observe(discGrid);
+
+      // Closing call scroll-linked slide
+      const closingCrop = document.getElementById('closingWsCrop');
+      const closingBand = document.querySelector('.closing-band');
+      if (closingCrop && closingBand) {
+        let ticking = false;
+        window.addEventListener('scroll', function () {
+          if (!ticking) {
+            window.requestAnimationFrame(function () {
+              const rect = closingBand.getBoundingClientRect();
+              const vh = window.innerHeight;
+              if (rect.top < vh && rect.bottom > 0) {
+                const progress = Math.min(1, Math.max(0, (vh - rect.top) / (vh + rect.height * 0.5)));
+                const tx = 40 * (1 - progress);
+                closingCrop.style.transform = 'scale(0.8) translateX(' + tx.toFixed(1) + 'px)';
+              }
+              ticking = false;
+            });
+            ticking = true;
+          }
+        }, { passive: true });
+      }
+    })();
+  </script>
+</body>
+</html>

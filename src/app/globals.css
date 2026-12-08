@@ -1,16 +1,27 @@
 @import "tailwindcss";
+@import "../components/landing/juice-root-tokens.css";
 
 :root {
-  --bg-main: #fefefe;
-  --bg-sidebar: #ececed;
-  --background: #fefefe;
-  --foreground: #0a0a0a;
+  /* App shell aliases mapped to Juice :root system */
+  --bg-main: var(--bg-page);
+  --bg-sidebar: var(--bg-fafafa);
+  --background: var(--bg-page);
+  --foreground: var(--ink-primary);
+  --border-subtle: var(--line-eee);
+  --border-muted: var(--line-e5e5e5);
+  --accent: var(--accent-ai);
+  --accent-soft: var(--accent-new);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
+  --color-accent: var(--accent-ai);
+  --color-accent-new: var(--accent-new);
+  --color-accent-publish: var(--accent-publish);
+  --color-accent-ready: var(--accent-ready);
+  --font-sans: var(--font-inter), "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
   --font-mono: var(--font-geist-mono);
 }
 
@@ -24,9 +35,13 @@ body {
 }
 
 body {
+  /* Prefer next/font variables when present (set on <body>). */
+  --font-serif: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
+  --font-sans: var(--font-inter), "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
   background: var(--bg-main);
   color: var(--foreground);
-  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
+  font-weight: 400;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

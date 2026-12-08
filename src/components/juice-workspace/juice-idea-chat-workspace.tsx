@@ -32,9 +32,9 @@ import type { ClarificationItem, ResearchProject } from "@/lib/types";
 import { LogoMark } from "@/components/logo-mark";
 
 const emptyState: IdeaActionState = {};
-/** Minimum visible thinking time so replies never feel instant. */
-const THINK_MS_MIN = 1400;
-const THINK_MS_MAX = 2400;
+/** Brief visible thinking beat — short so the chat stays snappy. */
+const THINK_MS_MIN = 350;
+const THINK_MS_MAX = 700;
 
 const STARTERS = [
   "I want to study small-object detection on edge devices for real-time video.",

@@ -7,7 +7,7 @@ TOKEN="${RESEARCH_AI_SERVICE_TOKEN:-dev-token}"
 AUTH=(-H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json")
 
 if [[ -z "${GROQ_API_KEY:-}" && -z "${GEMINI_API_KEY:-}" && -z "${GOOGLE_API_KEY:-}" && -z "${OPENROUTER_API_KEY:-}" && -z "${OPENAI_API_KEY:-}" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
-  echo "SKIP: no LLM API keys in environment (set GROQ_API_KEY and/or GEMINI_API_KEY for free-tier live smoke)."
+  echo "SKIP: no LLM API keys (GROQ_API_KEY, GEMINI_API_KEY, and/or OPENROUTER_API_KEY for panel live smoke)."
   exit 0
 fi
 

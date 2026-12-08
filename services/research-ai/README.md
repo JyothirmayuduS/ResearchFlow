@@ -4,7 +4,7 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/health` | Liveness + `ai_mode` / cascade / model |
+| `GET` | `/health` | Liveness + `ai_mode` / orchestration / cascade |
 | `POST` | `/v1/idea/clarify` | Idea → clarification questions |
 | `POST` | `/v1/idea/brief` | Idea + answers → structured brief |
 | `POST` | `/v1/idea/questions` | Approved brief → research questions |
@@ -14,13 +14,25 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 | `AI_MODE` | Behavior |
 | --- | --- |
 | `fixture` (default when no LLM keys) | Deterministic Idea Analyst; same HTTP contracts |
-| `live` | Tries the **provider cascade** (see below); **fails loud** if all configured providers fail — **no silent fixture fallback** |
+| `live` | Multi-model **panel** when `OPENROUTER_API_KEY` is set; otherwise **provider cascade**; fails loud if all paths fail — **no silent fixture fallback** |
 
 If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
-Optional `AI_PROVIDER=groq|gemini|google|openrouter|openai|anthropic` pins a single provider (no cascade).
+## Multi-model panel (preferred live path)
 
-## Live provider cascade (free-first)
+When `OPENROUTER_API_KEY` is configured (default `ORCHESTRATION_MODE` auto):
+
+1. **Parallel role panel** — Qwen (main), DeepSeek distill (alt reasoning), Gemma (creative), Llama (critic), Nemotron (research), Gemma 3 (alt ideas), Qwen 3 (technical critique). Per-phase subsets; see Project doc `docs/multi-model-orchestration.md`.
+2. **Synthesis** — main reasoning model merges role JSON into the student-facing schema.
+3. **`_meta`** — `orchestration=panel`, `roles_contributed=role:model;...;synthesis:model`.
+
+Override models via `ROLE_*_MODEL` env vars (see [`.env.example`](.env.example)).
+
+Optional `ORCHESTRATION_MODE=cascade` or omit OpenRouter to use the legacy single-model cascade below.
+
+Panel failures can fall back to cascade when `ORCHESTRATION_FALLBACK_CASCADE=true` (default).
+
+## Live provider cascade (fallback / no OpenRouter)
 
 Default order when `AI_PROVIDER` is unset — only providers with API keys are attempted:
 
@@ -38,7 +50,7 @@ Default order when `AI_PROVIDER` is unset — only providers with API keys are a
 
 5. **Anthropic** (paid optional) — `ANTHROPIC_API_KEY`
 
-Responses include `_meta.provider` / `_meta.model` from the **winning** provider. `/health` shows `cascade` (comma-separated configured order).
+Responses include `_meta.provider` / `_meta.model` from the **winning** provider or panel synthesis. `/health` shows `orchestration`, `cascade`, and model snapshot.
 
 Never invent citations. JSON must validate against existing Pydantic schemas.
 
@@ -61,7 +73,7 @@ Smoke:
 
 ```bash
 ./scripts/smoke_fixture.sh          # AI_MODE=fixture
-./scripts/smoke_live.sh             # AI_MODE=live — needs GROQ_API_KEY and/or GEMINI_API_KEY
+./scripts/smoke_live.sh             # AI_MODE=live — GROQ/GEMINI and/or OPENROUTER for panel
 ```
 
 Point the Next.js app:
@@ -80,4 +92,4 @@ Or `docker compose up research-ai` from the repo root (Docker required).
 
 Store **free API keys as host secrets** (Render/Fly env), not on Vercel. Vercel only needs `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN`.
 
-See [`docs/research-ai-hosting.md`](../../docs/research-ai-hosting.md).
+See [`docs/research-ai-hosting.md`](../../docs/research-ai-hosting.md) and [`services/research-ai/.env.example`](.env.example).

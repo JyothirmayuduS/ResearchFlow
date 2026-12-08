@@ -66,7 +66,7 @@ export async function signOut() {
   const supabase = await createClient();
   await supabase.auth.signOut();
   revalidatePath("/", "layout");
-  // Public entry (login today; Juice marketing landing once PR #6 merges).
+  // Signed-out users land on Juice marketing (`/`); login remains linked from CTAs.
   redirect("/");
 }
 

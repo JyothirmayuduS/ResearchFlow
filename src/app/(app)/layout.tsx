@@ -23,7 +23,7 @@ export default async function AppLayout({
   const recent = projects.slice(0, 5).map((p) => ({ id: p.id, title: p.title }));
 
   return (
-    <div className="flex min-h-screen bg-[#fefefe]">
+    <div className="flex min-h-screen bg-[var(--bg-page)]">
       <div className="sticky top-0 hidden h-screen md:block">
         <AppSidebar recentProjects={recent} />
       </div>

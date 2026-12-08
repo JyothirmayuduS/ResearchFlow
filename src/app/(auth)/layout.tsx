@@ -4,7 +4,7 @@ export default function AuthLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#f7f7f8] px-4 py-12">
+    <div className="flex min-h-screen items-center justify-center bg-[var(--bg-fafafa)] px-4 py-12">
       {children}
     </div>
   );

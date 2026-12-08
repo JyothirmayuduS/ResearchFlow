@@ -11,6 +11,8 @@ from .provider import (
     active_model,
     active_provider,
     ai_mode,
+    live_cascade_order,
+    response_meta,
     run_brief,
     run_clarify,
     run_questions,
@@ -19,7 +21,7 @@ from .schemas import BriefRequest, ClarifyRequest, QuestionsRequest
 
 app = FastAPI(
     title="ResearchFlow research-ai",
-    version="0.3.0",
+    version="0.4.0",
     description="Stage 2 Idea Analyst module — structured clarify/brief/questions endpoints.",
 )
 
@@ -49,22 +51,19 @@ def verify_token(authorization: Annotated[str | None, Header()] = None) -> None:
 
 
 def _meta() -> dict[str, str]:
-    return {
-        "ai_mode": ai_mode(),
-        "provider": active_provider(),
-        "model": active_model(),
-        "prompt_version": PROMPT_VERSION,
-    }
+    return response_meta()
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    cascade = live_cascade_order()
     return {
         "status": "ok",
         "module": "idea_analyst",
         "ai_mode": ai_mode(),
         "provider": active_provider(),
         "model": active_model(),
+        "cascade": ",".join(cascade) if cascade else "",
         "prompt_version": PROMPT_VERSION,
     }
 

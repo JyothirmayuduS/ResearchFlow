@@ -4,7 +4,7 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/health` | Liveness + `ai_mode` / provider / model |
+| `GET` | `/health` | Liveness + `ai_mode` / cascade / model |
 | `POST` | `/v1/idea/clarify` | Idea → clarification questions |
 | `POST` | `/v1/idea/brief` | Idea + answers → structured brief |
 | `POST` | `/v1/idea/questions` | Approved brief → research questions |
@@ -13,14 +13,34 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 
 | `AI_MODE` | Behavior |
 | --- | --- |
-| `fixture` (default when no LLM key) | Deterministic Idea Analyst; same HTTP contracts |
-| `live` | Requires a working LLM (`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`); **fails loud** (HTTP 502/503) on missing keys, provider errors, or invalid JSON — **no silent fixture fallback** |
+| `fixture` (default when no LLM keys) | Deterministic Idea Analyst; same HTTP contracts |
+| `live` | Tries the **provider cascade** (see below); **fails loud** if all configured providers fail — **no silent fixture fallback** |
 
-Optional `AI_PROVIDER=openai|anthropic|fixture` overrides OpenAI-then-Anthropic selection.
+If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
-If `AI_MODE` is unset: presence of an LLM key implies live; otherwise fixture (backward compatible).
+Optional `AI_PROVIDER=groq|gemini|google|openrouter|openai|anthropic` pins a single provider (no cascade).
 
-Invalid LLM JSON in **fixture** mode (or when keys absent with default) falls back to fixture. Never invent citations.
+## Live provider cascade (free-first)
+
+Default order when `AI_PROVIDER` is unset — only providers with API keys are attempted:
+
+1. **Groq** (free tier) — `GROQ_API_KEY`, model `GROQ_MODEL` or `llama-3.3-70b-versatile`  
+   Sign up: [Groq console](https://console.groq.com)  
+   OpenAI-compatible base: `https://api.groq.com/openai/v1`
+
+2. **Google Gemini** (free tier) — `GEMINI_API_KEY` or `GOOGLE_API_KEY`, model `GEMINI_MODEL` or `gemini-2.0-flash`  
+   Sign up: [Google AI Studio](https://aistudio.google.com/apikey)
+
+3. **OpenRouter** (optional free models) — `OPENROUTER_API_KEY`, model `OPENROUTER_MODEL` or `meta-llama/llama-3.3-70b-instruct:free`  
+   Sign up: [OpenRouter](https://openrouter.ai)
+
+4. **OpenAI** (paid optional) — `OPENAI_API_KEY`
+
+5. **Anthropic** (paid optional) — `ANTHROPIC_API_KEY`
+
+Responses include `_meta.provider` / `_meta.model` from the **winning** provider. `/health` shows `cascade` (comma-separated configured order).
+
+Never invent citations. JSON must validate against existing Pydantic schemas.
 
 ## Auth
 
@@ -37,10 +57,11 @@ export AI_MODE=fixture
 uvicorn app.main:app --reload --port 8000
 ```
 
-Smoke (fixture):
+Smoke:
 
 ```bash
-./scripts/smoke_fixture.sh   # from services/research-ai, with uvicorn already up
+./scripts/smoke_fixture.sh          # AI_MODE=fixture
+./scripts/smoke_live.sh             # AI_MODE=live — needs GROQ_API_KEY and/or GEMINI_API_KEY
 ```
 
 Point the Next.js app:
@@ -55,25 +76,8 @@ Or `docker compose up research-ai` from the repo root (Docker required).
 ## Hosting
 
 - `Dockerfile` — any container host (Fly, Railway, Render, Cloud Run)
-- `render.yaml` — Render blueprint (`AI_MODE=fixture` by default)
+- `render.yaml` — Render blueprint
 
-### Env vars on the FastAPI host
+Store **free API keys as host secrets** (Render/Fly env), not on Vercel. Vercel only needs `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN`.
 
-| Variable | Required | Notes |
-| --- | --- | --- |
-| `RESEARCH_AI_SERVICE_TOKEN` | Strongly recommended | Shared secret with Vercel |
-| `AI_MODE` | Recommended | `fixture` or `live` |
-| `AI_PROVIDER` | Optional | `openai` / `anthropic` / `fixture` |
-| `OPENAI_API_KEY` | For live OpenAI | Never `NEXT_PUBLIC_*` |
-| `ANTHROPIC_API_KEY` | For live Anthropic | Never `NEXT_PUBLIC_*` |
-| `OPENAI_MODEL` / `ANTHROPIC_MODEL` | Optional | Defaults documented in `.env.example` |
-| `RESEARCH_AI_CORS_ORIGINS` | Optional | Comma-separated; server-to-server Next calls do not need CORS |
-
-### After deploy — Vercel
-
-- `RESEARCH_AI_URL=https://<your-host>`
-- `RESEARCH_AI_SERVICE_TOKEN=<same token>`
-
-CORS defaults allow localhost + `researchflow-nine.vercel.app` (`RESEARCH_AI_CORS_ORIGINS`).
-
-See also: repo `docs/research-ai-hosting.md` for exact Render/Fly/Docker steps and remaining blockers.
+See [`docs/research-ai-hosting.md`](../../docs/research-ai-hosting.md).

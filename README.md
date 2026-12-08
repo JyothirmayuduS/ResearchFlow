@@ -104,7 +104,7 @@ Transforms the project workspace into an intelligent research workspace with **o
 
 Literature search and later workflow steps remain locked.
 
-FastAPI service: [`services/research-ai`](services/research-ai) exposes `/v1/idea/clarify|brief|questions` (+ `/health`). Set `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` on Next.js to connect. Use explicit `AI_MODE=fixture|live` on the FastAPI host (`live` fails loud without a working LLM). LLM keys (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) live **only** on the FastAPI host. When `RESEARCH_AI_URL` is unset, Next uses an in-process fixture; when set, Next does **not** silently fall back. See [`docs/research-ai-hosting.md`](docs/research-ai-hosting.md), `Dockerfile` / `render.yaml` / root `docker-compose.yml`.
+FastAPI service: [`services/research-ai`](services/research-ai) exposes `/v1/idea/clarify|brief|questions` (+ `/health`). Set `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` on Next.js to connect. Use `AI_MODE=fixture|live` on the FastAPI host; **live** uses a free-first cascade (Groq → Gemini → OpenRouter → optional paid) and fails loud if all providers fail. Free keys (`GROQ_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`) live **only** on the FastAPI host — see [Groq](https://console.groq.com) and [Google AI Studio](https://aistudio.google.com/apikey). When `RESEARCH_AI_URL` is unset, Next uses an in-process fixture; when set, Next does **not** silently fall back. See [`docs/research-ai-hosting.md`](docs/research-ai-hosting.md), `Dockerfile` / `render.yaml` / root `docker-compose.yml`.
 
 ## App routes
 

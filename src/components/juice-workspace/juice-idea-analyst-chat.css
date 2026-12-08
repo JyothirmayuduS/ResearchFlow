@@ -1387,8 +1387,8 @@
 .juice-workspace .send-spinner {
   width: 14px;
   height: 14px;
-  border: 2px solid rgba(255, 255, 255, 0.35);
-  border-top-color: #ffffff;
+  border: 2px solid var(--grey-ccc);
+  border-top-color: var(--ink-primary);
   border-radius: 50%;
   animation: sendSpin 0.7s linear infinite;
 }
@@ -1453,6 +1453,12 @@
   line-height: 1.2;
 }
 
+.juice-workspace .gpt-model-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .juice-workspace .gpt-model-name {
   font-size: 14px;
   font-weight: 600;
@@ -1488,9 +1494,9 @@
 .juice-workspace .gpt-analyze-btn {
   font-size: 13px;
   font-weight: 600;
-  color: #fff;
-  background: var(--ink-black);
-  border: none;
+  color: var(--ink-primary);
+  background: var(--bg-page);
+  border: 1px solid var(--line-e5e5e5);
   border-radius: 999px;
   padding: 8px 14px;
   cursor: pointer;
@@ -1502,7 +1508,8 @@
 }
 
 .juice-workspace .gpt-analyze-btn:hover:not(:disabled) {
-  background: #1f1f1f;
+  background: var(--bg-fafafa);
+  border-color: var(--grey-ccc);
 }
 
 .juice-workspace .gpt-scroll {
@@ -1591,11 +1598,17 @@
   width: 30px;
   height: 30px;
   border-radius: 999px;
-  background: var(--ink-black);
+  background: var(--bg-f5f5f5);
+  border: 1px solid var(--line-eee);
+  color: var(--ink-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.juice-workspace .gpt-avatar--logo {
+  background: var(--bg-page);
 }
 
 .juice-workspace .gpt-avatar--sm {
@@ -1713,13 +1726,13 @@
 }
 
 .juice-workspace .gpt-chip--primary {
-  background: var(--ink-black);
-  color: #fff;
-  border-color: var(--ink-black);
+  background: var(--bg-f5f5f5);
+  color: var(--ink-primary);
+  border-color: var(--line-e5e5e5);
 }
 
 .juice-workspace .gpt-chip--primary:hover:not(:disabled) {
-  background: #1f1f1f;
+  background: var(--bg-f1f1f1);
 }
 
 .juice-workspace .gpt-chip:disabled {
@@ -1762,17 +1775,16 @@
   border: 1px solid var(--line-e5e5e5);
   border-radius: 28px;
   background: var(--bg-page);
-  box-shadow: 0 0 0 1px rgba(8, 8, 8, 0.02), 0 8px 28px rgba(8, 8, 8, 0.06);
+  box-shadow: none;
   padding: 12px 14px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  transition: border-color 150ms ease;
 }
 
 .juice-workspace .gpt-composer:focus-within {
   border-color: var(--grey-ccc);
-  box-shadow: 0 0 0 1px rgba(8, 8, 8, 0.04), 0 10px 32px rgba(8, 8, 8, 0.08);
 }
 
 .juice-workspace .gpt-composer-input {
@@ -1832,9 +1844,9 @@
   width: 34px;
   height: 34px;
   border-radius: 999px;
-  background: var(--ink-black);
-  color: #fff;
-  border: none;
+  background: var(--bg-f5f5f5);
+  color: var(--ink-primary);
+  border: 1px solid var(--line-e5e5e5);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1843,7 +1855,33 @@
 }
 
 .juice-workspace .gpt-send:hover:not(:disabled) {
-  background: #222;
+  background: var(--bg-f1f1f1);
+  border-color: var(--grey-ccc);
+}
+
+.juice-workspace .gpt-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.juice-workspace .gpt-thinking-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--grey-666);
+  letter-spacing: 0.01em;
+  animation: thinkingFade 1.4s ease-in-out infinite;
+}
+
+@keyframes thinkingFade {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .juice-workspace .gpt-send:disabled {

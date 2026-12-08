@@ -29,8 +29,12 @@ import {
   isClarificationSkipped,
 } from "@/lib/clarification";
 import type { ClarificationItem, ResearchProject } from "@/lib/types";
+import { LogoMark } from "@/components/logo-mark";
 
 const emptyState: IdeaActionState = {};
+/** Minimum visible thinking time so replies never feel instant. */
+const THINK_MS_MIN = 1400;
+const THINK_MS_MAX = 2400;
 
 const STARTERS = [
   "I want to study small-object detection on edge devices for real-time video.",
@@ -41,35 +45,34 @@ const STARTERS = [
 function AiMark({ small }: { small?: boolean }) {
   return (
     <div
-      className={`gpt-avatar${small ? " gpt-avatar--sm" : ""}`}
+      className={`gpt-avatar gpt-avatar--logo${small ? " gpt-avatar--sm" : ""}`}
       aria-hidden="true"
     >
-      <svg width={small ? 14 : 16} height={small ? 14 : 16} viewBox="0 0 24 24">
-        <path
-          d="M6 16h5v-4h5V8"
-          fill="none"
-          stroke="#ffffff"
-          strokeWidth="2.2"
-          strokeLinecap="square"
-        />
-      </svg>
+      <LogoMark size={small ? 18 : 20} />
     </div>
   );
 }
 
-function TypingRow() {
+function ThinkingRow() {
   return (
     <div className="gpt-turn gpt-turn--assistant" aria-live="polite">
       <AiMark />
       <div className="gpt-turn-body">
-        <div className="gpt-typing" aria-label="Idea Analyst is thinking">
-          <span />
-          <span />
-          <span />
+        <div className="gpt-thinking" aria-label="Idea Analyst is thinking">
+          <span className="gpt-thinking-label">Thinking</span>
+          <span className="gpt-typing" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
         </div>
       </div>
     </div>
   );
+}
+
+function thinkDelayMs() {
+  return THINK_MS_MIN + Math.floor(Math.random() * (THINK_MS_MAX - THINK_MS_MIN));
 }
 
 export function JuiceIdeaChatWorkspace({
@@ -88,9 +91,19 @@ export function JuiceIdeaChatWorkspace({
   const workspace = useJuiceWorkspace();
   const scrollRef = useRef<HTMLElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const pendingWas = useRef(false);
+  const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heldRef = useRef({
+    idea: initialIdea,
+    items: clarifications,
+  });
+
   const [draft, setDraft] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [thinking, setThinking] = useState(false);
+  const [heldIdea, setHeldIdea] = useState(initialIdea);
+  const [heldItems, setHeldItems] = useState(clarifications);
 
   const [beginState, beginAction, beginPending] = useActionState(
     beginIdeaAnalystChat,
@@ -113,31 +126,6 @@ export function JuiceIdeaChatWorkspace({
     emptyState,
   );
 
-  const totalQuestions = clarifications.length;
-  const activeItem = useMemo(
-    () => getActiveClarificationItem(clarifications),
-    [clarifications],
-  );
-  const activeIndex = useMemo(
-    () =>
-      activeItem ? clarifications.findIndex((c) => c.id === activeItem.id) : -1,
-    [activeItem, clarifications],
-  );
-  const clarifiedCount = useMemo(
-    () =>
-      clarifications.filter(
-        (i) => isClarificationAnswered(i) || isClarificationSkipped(i),
-      ).length,
-    [clarifications],
-  );
-
-  // ChatGPT-style: only reveal questions up through the active one
-  const visibleQuestions = useMemo(() => {
-    if (!clarifications.length) return [];
-    if (!activeItem) return clarifications;
-    return clarifications.slice(0, activeIndex + 1);
-  }, [clarifications, activeItem, activeIndex]);
-
   const pending =
     beginPending ||
     clarifyPending ||
@@ -145,7 +133,76 @@ export function JuiceIdeaChatWorkspace({
     skipPending ||
     briefPending;
 
-  const isEmpty = !initialIdea.trim();
+  function beginThinking() {
+    if (revealTimer.current) clearTimeout(revealTimer.current);
+    const snapIdea = pending || thinking ? heldIdea : initialIdea;
+    const snapItems = pending || thinking ? heldItems : clarifications;
+    heldRef.current = { idea: snapIdea, items: snapItems };
+    setHeldIdea(snapIdea);
+    setHeldItems(snapItems);
+    setThinking(true);
+  }
+
+  useEffect(() => {
+    if (pending) {
+      pendingWas.current = true;
+      setThinking(true);
+      return;
+    }
+    if (!pendingWas.current) {
+      // Initial / silent sync when not in a user turn
+      if (!thinking) {
+        setHeldIdea(initialIdea);
+        setHeldItems(clarifications);
+        heldRef.current = { idea: initialIdea, items: clarifications };
+      }
+      return;
+    }
+    pendingWas.current = false;
+    // Hold previous transcript, keep "Thinking…", then reveal
+    const wait = thinkDelayMs();
+    revealTimer.current = setTimeout(() => {
+      setHeldIdea(initialIdea);
+      setHeldItems(clarifications);
+      heldRef.current = { idea: initialIdea, items: clarifications };
+      setThinking(false);
+      revealTimer.current = null;
+    }, wait);
+    return () => {
+      if (revealTimer.current) clearTimeout(revealTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberate: only gate on pending edge + latest props when pending clears
+  }, [pending, initialIdea, clarifications]);
+
+  // Hold prior transcript while pending + post-pending think delay
+  const idea = pending || thinking ? heldIdea : initialIdea;
+  const items = pending || thinking ? heldItems : clarifications;
+
+  const totalQuestions = items.length;
+  const activeItem = useMemo(
+    () => getActiveClarificationItem(items),
+    [items],
+  );
+  const activeIndex = useMemo(
+    () => (activeItem ? items.findIndex((c) => c.id === activeItem.id) : -1),
+    [activeItem, items],
+  );
+  const clarifiedCount = useMemo(
+    () =>
+      items.filter(
+        (i) => isClarificationAnswered(i) || isClarificationSkipped(i),
+      ).length,
+    [items],
+  );
+
+  // ChatGPT-style: only reveal questions up through the active one
+  const visibleQuestions = useMemo(() => {
+    if (!items.length) return [];
+    if (!activeItem) return items;
+    return items.slice(0, activeIndex + 1);
+  }, [items, activeItem, activeIndex]);
+
+  const isEmpty = !idea.trim();
   const composerMode = isEmpty
     ? "capture"
     : activeItem
@@ -153,6 +210,7 @@ export function JuiceIdeaChatWorkspace({
       : totalQuestions === 0
         ? "revise"
         : "done";
+  const showThinking = thinking || pending;
 
   const placeholder =
     composerMode === "capture"
@@ -167,11 +225,11 @@ export function JuiceIdeaChatWorkspace({
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [clarifications, initialIdea, pending, draft.length === 0]);
+  }, [items, idea, showThinking, draft.length === 0]);
 
   useEffect(() => {
-    if (!pending) composerRef.current?.focus();
-  }, [composerMode, activeItem?.id, pending]);
+    if (!showThinking) composerRef.current?.focus();
+  }, [composerMode, activeItem?.id, showThinking]);
 
   useEffect(() => {
     const msg =
@@ -195,13 +253,14 @@ export function JuiceIdeaChatWorkspace({
 
   function handleSend() {
     const text = draft.trim();
-    if (!text || pending || composerMode === "done") return;
+    if (!text || showThinking || composerMode === "done") return;
 
     const formData = new FormData();
     formData.set("project_id", project.id);
     formData.set("raw_idea", text);
     if (project.domain) formData.set("domain_hint", project.domain);
 
+    beginThinking();
     if (composerMode === "capture" || composerMode === "revise") {
       beginAction(formData);
       setDraft("");
@@ -216,7 +275,8 @@ export function JuiceIdeaChatWorkspace({
   }
 
   function skipActive() {
-    if (!activeItem || pending) return;
+    if (!activeItem || showThinking) return;
+    beginThinking();
     const formData = new FormData();
     formData.set("project_id", project.id);
     formData.set("item_id", activeItem.id);
@@ -253,7 +313,10 @@ export function JuiceIdeaChatWorkspace({
             </svg>
           </button>
           <div className="gpt-model-menu">
-            <span className="gpt-model-name">Idea Analyst</span>
+            <span className="gpt-model-lockup">
+              <LogoMark size={18} />
+              <span className="gpt-model-name">Idea Analyst</span>
+            </span>
             <span className="gpt-model-sub">{project.title}</span>
           </div>
         </div>
@@ -268,7 +331,7 @@ export function JuiceIdeaChatWorkspace({
           <Link href={`/projects/${project.id}`} className="gpt-ghost-btn">
             Project
           </Link>
-          <form action={briefAction}>
+          <form action={briefAction} onSubmit={() => beginThinking()}>
             <input type="hidden" name="project_id" value={project.id} />
             <input type="hidden" name="allow_partial" value="1" />
             <button
@@ -284,7 +347,7 @@ export function JuiceIdeaChatWorkspace({
 
       <main className="gpt-scroll" ref={scrollRef}>
         <div className={`gpt-thread${isEmpty ? " gpt-thread--empty" : ""}`}>
-          {isEmpty && !pending ? (
+          {isEmpty && !showThinking ? (
             <div className="gpt-empty">
               <AiMark />
               <h1 className="gpt-empty-title">What&apos;s your research idea?</h1>
@@ -309,14 +372,14 @@ export function JuiceIdeaChatWorkspace({
             <>
               {!isEmpty ? (
                 <div className="gpt-turn gpt-turn--user">
-                  <div className="gpt-user-bubble">{initialIdea}</div>
+                  <div className="gpt-user-bubble">{idea}</div>
                   <div className="gpt-user-avatar" title={studentName}>
                     {studentName.slice(0, 1).toUpperCase()}
                   </div>
                 </div>
               ) : null}
 
-              {totalQuestions === 0 && !isEmpty && !pending ? (
+              {totalQuestions === 0 && !isEmpty && !showThinking ? (
                 <div className="gpt-turn gpt-turn--assistant">
                   <AiMark />
                   <div className="gpt-turn-body">
@@ -325,7 +388,7 @@ export function JuiceIdeaChatWorkspace({
                       brief — or you can jump straight to a provisional research brief.
                     </p>
                     <div className="gpt-inline-actions">
-                      <form action={clarifyAction}>
+                      <form action={clarifyAction} onSubmit={() => beginThinking()}>
                         <input type="hidden" name="project_id" value={project.id} />
                         <button
                           type="submit"
@@ -335,7 +398,7 @@ export function JuiceIdeaChatWorkspace({
                           {clarifyPending ? "Thinking…" : "Ask clarifying questions"}
                         </button>
                       </form>
-                      <form action={briefAction}>
+                      <form action={briefAction} onSubmit={() => beginThinking()}>
                         <input type="hidden" name="project_id" value={project.id} />
                         <input type="hidden" name="allow_partial" value="1" />
                         <button
@@ -392,17 +455,17 @@ export function JuiceIdeaChatWorkspace({
                             <span className="gpt-optional"> · optional</span>
                           ) : null}
                         </p>
-                        {isActive ? (
+                        {isActive && !showThinking ? (
                           <div className="gpt-inline-actions">
                             <button
                               type="button"
                               className="gpt-chip"
-                              disabled={skipPending}
+                              disabled={showThinking}
                               onClick={skipActive}
                             >
                               Skip
                             </button>
-                            <form action={briefAction}>
+                            <form action={briefAction} onSubmit={() => beginThinking()}>
                               <input type="hidden" name="project_id" value={project.id} />
                               <input type="hidden" name="allow_partial" value="1" />
                               <button
@@ -439,7 +502,7 @@ export function JuiceIdeaChatWorkspace({
                 );
               })}
 
-              {composerMode === "done" && !pending ? (
+              {composerMode === "done" && !showThinking ? (
                 <div className="gpt-turn gpt-turn--assistant">
                   <AiMark />
                   <div className="gpt-turn-body">
@@ -447,7 +510,7 @@ export function JuiceIdeaChatWorkspace({
                       That covers the clarifications. Want me to draft a provisional
                       research brief from what we have?
                     </p>
-                    <form action={briefAction} className="gpt-inline-actions">
+                    <form action={briefAction} className="gpt-inline-actions" onSubmit={() => beginThinking()}>
                       <input type="hidden" name="project_id" value={project.id} />
                       <input type="hidden" name="allow_partial" value="1" />
                       <button
@@ -462,7 +525,7 @@ export function JuiceIdeaChatWorkspace({
                 </div>
               ) : null}
 
-              {pending ? <TypingRow /> : null}
+              {showThinking ? <ThinkingRow /> : null}
             </>
           )}
         </div>
@@ -477,7 +540,7 @@ export function JuiceIdeaChatWorkspace({
             placeholder={placeholder}
             aria-label="Message Idea Analyst"
             value={draft}
-            disabled={pending || composerMode === "done"}
+            disabled={showThinking || composerMode === "done"}
             onChange={(e) => {
               setDraft(e.target.value);
               resizeComposer();
@@ -502,7 +565,7 @@ export function JuiceIdeaChatWorkspace({
                 </button>
               ) : null}
               {!isEmpty ? (
-                <form action={briefAction}>
+                <form action={briefAction} onSubmit={() => beginThinking()}>
                   <input type="hidden" name="project_id" value={project.id} />
                   <input type="hidden" name="allow_partial" value="1" />
                   <button
@@ -519,10 +582,10 @@ export function JuiceIdeaChatWorkspace({
               type="button"
               className="gpt-send"
               aria-label="Send message"
-              disabled={pending || composerMode === "done" || !draft.trim()}
+              disabled={showThinking || composerMode === "done" || !draft.trim()}
               onClick={() => handleSend()}
             >
-              {pending ? (
+              {showThinking ? (
                 <span className="send-spinner" aria-hidden="true" />
               ) : (
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">

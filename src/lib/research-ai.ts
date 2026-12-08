@@ -35,7 +35,9 @@ type RemoteEnvelope<T> = {
   prompt_version: string;
 };
 
-const FETCH_TIMEOUT_MS = 65_000;
+/** Cap Next→FastAPI wait so the chat never hangs ~1 minute on a dead/cold host. */
+const FETCH_TIMEOUT_MS = 22_000;
+const WAKE_TIMEOUT_MS = 8_000;
 
 function researchAiConfigured(): boolean {
   return Boolean(process.env.RESEARCH_AI_URL?.replace(/\/$/, ""));
@@ -48,6 +50,29 @@ function researchAiConfigured(): boolean {
  */
 function allowLocalFixtureFallback(): boolean {
   return !researchAiConfigured();
+}
+
+/**
+ * Best-effort /health ping to wake a cold Render/Fly free-tier host before the
+ * user clicks Ask clarifying questions / Analyze now.
+ */
+export async function wakeResearchAi(): Promise<void> {
+  const base = process.env.RESEARCH_AI_URL?.replace(/\/$/, "");
+  if (!base) return;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), WAKE_TIMEOUT_MS);
+  try {
+    await fetch(`${base}/health`, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+  } catch {
+    /* ignore — warm-up is opportunistic */
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function callResearchAi<T>(

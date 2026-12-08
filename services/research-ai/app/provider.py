@@ -211,6 +211,11 @@ def _parse_json_content(text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
+# Per-provider HTTP budget. Cascade can still try the next key, but one hung
+# vendor must not burn a full minute before failover / error.
+_PROVIDER_HTTP_TIMEOUT = httpx.Timeout(12.0, connect=5.0)
+
+
 def _openai_compatible_json(
     *,
     base_url: str,
@@ -235,7 +240,7 @@ def _openai_compatible_json(
         "Content-Type": "application/json",
         **(extra_headers or {}),
     }
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=_PROVIDER_HTTP_TIMEOUT) as client:
         res = client.post(
             f"{base_url.rstrip('/')}/chat/completions",
             headers=headers,
@@ -266,7 +271,7 @@ def _gemini_json(
             "responseMimeType": "application/json",
         },
     }
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=_PROVIDER_HTTP_TIMEOUT) as client:
         res = client.post(url, params={"key": api_key}, json=payload)
         res.raise_for_status()
         data = res.json()
@@ -294,7 +299,7 @@ def _anthropic_json(
         "system": _system_text(system, schema_hint),
         "messages": [{"role": "user", "content": user}],
     }
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=_PROVIDER_HTTP_TIMEOUT) as client:
         res = client.post(
             "https://api.anthropic.com/v1/messages",
             headers={

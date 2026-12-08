@@ -1,5 +1,5 @@
 # Optional one-click style config for Render (or similar).
-# Set env: RESEARCH_AI_SERVICE_TOKEN, optional OPENAI_API_KEY / ANTHROPIC_API_KEY.
+# Set env: RESEARCH_AI_SERVICE_TOKEN, AI_MODE, optional OPENAI_API_KEY / ANTHROPIC_API_KEY.
 services:
   - type: web
     name: researchflow-research-ai
@@ -10,6 +10,10 @@ services:
     healthCheckPath: /health
     envVars:
       - key: RESEARCH_AI_SERVICE_TOKEN
+        sync: false
+      - key: AI_MODE
+        value: fixture
+      - key: AI_PROVIDER
         sync: false
       - key: OPENAI_API_KEY
         sync: false

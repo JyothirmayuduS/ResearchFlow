@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any
+from typing import Any, Literal
 
 import httpx
+from fastapi import HTTPException
 
 from .idea_analyst import brief as fixture_brief
 from .idea_analyst import clarify as fixture_clarify
@@ -20,14 +21,43 @@ from .schemas import (
 
 
 PROMPT_VERSION = "idea-analyst-v1"
+AiMode = Literal["fixture", "live"]
 
 
-def active_provider() -> str:
+class LiveProviderError(Exception):
+    """Raised when AI_MODE=live cannot complete a real LLM call."""
+
+
+def ai_mode() -> AiMode:
+    raw = os.getenv("AI_MODE", "").strip().lower()
+    if raw in ("fixture", "live"):
+        return raw  # type: ignore[return-value]
+    # Default: fixture when no keys; live when a key is present (compat with PR #5).
+    if os.getenv("OPENAI_API_KEY", "").strip() or os.getenv("ANTHROPIC_API_KEY", "").strip():
+        return "live"
+    return "fixture"
+
+
+def preferred_provider() -> str:
+    explicit = os.getenv("AI_PROVIDER", "").strip().lower()
+    if explicit in ("openai", "anthropic", "fixture"):
+        return explicit
     if os.getenv("OPENAI_API_KEY", "").strip():
         return "openai"
     if os.getenv("ANTHROPIC_API_KEY", "").strip():
         return "anthropic"
     return "fixture"
+
+
+def active_provider() -> str:
+    mode = ai_mode()
+    if mode == "fixture":
+        return "fixture"
+    provider = preferred_provider()
+    # Live without a usable key is not "fixture" — surface none so /health is honest.
+    if provider == "fixture":
+        return "none"
+    return provider
 
 
 def active_model() -> str:
@@ -114,12 +144,42 @@ def _anthropic_json(system: str, user: str, schema_hint: str) -> dict[str, Any]:
 
 
 def _llm_json(system: str, user: str, schema_hint: str) -> dict[str, Any] | None:
-    provider = active_provider()
-    if provider == "openai":
-        return _openai_json(system, user, schema_hint)
-    if provider == "anthropic":
-        return _anthropic_json(system, user, schema_hint)
-    return None
+    """Return LLM JSON, or None when fixture mode / no provider. Live errors raise."""
+    mode = ai_mode()
+    if mode == "fixture":
+        return None
+
+    provider = preferred_provider()
+    if provider == "fixture":
+        raise LiveProviderError(
+            "AI_MODE=live requires OPENAI_API_KEY or ANTHROPIC_API_KEY "
+            "(or AI_PROVIDER=openai|anthropic with the matching key)."
+        )
+    if provider == "openai" and not os.getenv("OPENAI_API_KEY", "").strip():
+        raise LiveProviderError("AI_MODE=live / AI_PROVIDER=openai but OPENAI_API_KEY is missing.")
+    if provider == "anthropic" and not os.getenv("ANTHROPIC_API_KEY", "").strip():
+        raise LiveProviderError(
+            "AI_MODE=live / AI_PROVIDER=anthropic but ANTHROPIC_API_KEY is missing."
+        )
+
+    try:
+        if provider == "openai":
+            return _openai_json(system, user, schema_hint)
+        if provider == "anthropic":
+            return _anthropic_json(system, user, schema_hint)
+    except LiveProviderError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — surface as live failure
+        raise LiveProviderError(f"Live LLM call failed ({provider}): {exc}") from exc
+
+    raise LiveProviderError(f"Unsupported AI_PROVIDER={provider!r} in live mode.")
+
+
+def live_http_error(exc: LiveProviderError) -> HTTPException:
+    detail = str(exc)
+    # Missing keys / misconfig → 503 so Next can fail loud without treating as auth.
+    status = 503 if "missing" in detail.lower() or "requires" in detail.lower() else 502
+    return HTTPException(status_code=status, detail=detail)
 
 
 CLARIFY_SCHEMA = (
@@ -143,43 +203,64 @@ QUESTIONS_SCHEMA = (
 
 
 def run_clarify(req: ClarifyRequest) -> ClarifyOutput:
-    raw = _llm_json(
-        "You are ResearchFlow Idea Analyst (clarification phase).",
-        f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\nIdea:\n{req.raw_idea}",
-        CLARIFY_SCHEMA,
-    )
+    try:
+        raw = _llm_json(
+            "You are ResearchFlow Idea Analyst (clarification phase).",
+            f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\nIdea:\n{req.raw_idea}",
+            CLARIFY_SCHEMA,
+        )
+    except LiveProviderError as exc:
+        raise live_http_error(exc) from exc
     if raw is None:
         return fixture_clarify(req)
     try:
         return ClarifyOutput.model_validate(raw)
-    except Exception:
+    except Exception as exc:
+        if ai_mode() == "live":
+            raise live_http_error(
+                LiveProviderError(f"Live clarify JSON failed schema validation: {exc}")
+            ) from exc
         return fixture_clarify(req)
 
 
 def run_brief(req: BriefRequest) -> BriefOutput:
     answers = "\n".join(f"Q: {a.question}\nA: {a.answer}" for a in req.answers)
-    raw = _llm_json(
-        "You are ResearchFlow Idea Analyst (research brief phase).",
-        f"Domain: {req.domain or ''}\nIdea:\n{req.raw_idea}\n\nClarification answers:\n{answers}",
-        BRIEF_SCHEMA,
-    )
+    try:
+        raw = _llm_json(
+            "You are ResearchFlow Idea Analyst (research brief phase).",
+            f"Domain: {req.domain or ''}\nIdea:\n{req.raw_idea}\n\nClarification answers:\n{answers}",
+            BRIEF_SCHEMA,
+        )
+    except LiveProviderError as exc:
+        raise live_http_error(exc) from exc
     if raw is None:
         return fixture_brief(req)
     try:
         return BriefOutput.model_validate(raw)
-    except Exception:
+    except Exception as exc:
+        if ai_mode() == "live":
+            raise live_http_error(
+                LiveProviderError(f"Live brief JSON failed schema validation: {exc}")
+            ) from exc
         return fixture_brief(req)
 
 
 def run_questions(req: QuestionsRequest) -> QuestionsOutput:
-    raw = _llm_json(
-        "You are ResearchFlow Idea Analyst (research questions phase).",
-        f"Brief title: {req.brief_title}\nBrief body JSON:\n{req.brief_body.model_dump_json()}",
-        QUESTIONS_SCHEMA,
-    )
+    try:
+        raw = _llm_json(
+            "You are ResearchFlow Idea Analyst (research questions phase).",
+            f"Brief title: {req.brief_title}\nBrief body JSON:\n{req.brief_body.model_dump_json()}",
+            QUESTIONS_SCHEMA,
+        )
+    except LiveProviderError as exc:
+        raise live_http_error(exc) from exc
     if raw is None:
         return fixture_questions(req)
     try:
         return QuestionsOutput.model_validate(raw)
-    except Exception:
+    except Exception as exc:
+        if ai_mode() == "live":
+            raise live_http_error(
+                LiveProviderError(f"Live questions JSON failed schema validation: {exc}")
+            ) from exc
         return fixture_questions(req)

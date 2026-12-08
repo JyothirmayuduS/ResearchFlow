@@ -104,7 +104,7 @@ Transforms the project workspace into an intelligent research workspace with **o
 
 Literature search and later workflow steps remain locked.
 
-FastAPI service: [`services/research-ai`](services/research-ai) exposes `/v1/idea/clarify|brief|questions` (+ `/health`). Set `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` on Next.js to connect. LLM keys (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) live **only** on the FastAPI host; if unset, the service (and Next fallback) uses a deterministic fixture. See `Dockerfile` / `render.yaml` / root `docker-compose.yml` for hosting.
+FastAPI service: [`services/research-ai`](services/research-ai) exposes `/v1/idea/clarify|brief|questions` (+ `/health`). Set `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` on Next.js to connect. Use explicit `AI_MODE=fixture|live` on the FastAPI host (`live` fails loud without a working LLM). LLM keys (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) live **only** on the FastAPI host. When `RESEARCH_AI_URL` is unset, Next uses an in-process fixture; when set, Next does **not** silently fall back. See [`docs/research-ai-hosting.md`](docs/research-ai-hosting.md), `Dockerfile` / `render.yaml` / root `docker-compose.yml`.
 
 ## App routes
 

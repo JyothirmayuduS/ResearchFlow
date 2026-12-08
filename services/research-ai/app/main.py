@@ -6,12 +6,20 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from .provider import PROMPT_VERSION, active_model, active_provider, run_brief, run_clarify, run_questions
+from .provider import (
+    PROMPT_VERSION,
+    active_model,
+    active_provider,
+    ai_mode,
+    run_brief,
+    run_clarify,
+    run_questions,
+)
 from .schemas import BriefRequest, ClarifyRequest, QuestionsRequest
 
 app = FastAPI(
     title="ResearchFlow research-ai",
-    version="0.2.0",
+    version="0.3.0",
     description="Stage 2 Idea Analyst module — structured clarify/brief/questions endpoints.",
 )
 
@@ -40,11 +48,21 @@ def verify_token(authorization: Annotated[str | None, Header()] = None) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def _meta() -> dict[str, str]:
+    return {
+        "ai_mode": ai_mode(),
+        "provider": active_provider(),
+        "model": active_model(),
+        "prompt_version": PROMPT_VERSION,
+    }
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {
         "status": "ok",
         "module": "idea_analyst",
+        "ai_mode": ai_mode(),
         "provider": active_provider(),
         "model": active_model(),
         "prompt_version": PROMPT_VERSION,
@@ -57,11 +75,7 @@ def idea_clarify(
     _: None = Depends(verify_token),
 ):
     payload = run_clarify(req).model_dump()
-    payload["_meta"] = {
-        "provider": active_provider(),
-        "model": active_model(),
-        "prompt_version": PROMPT_VERSION,
-    }
+    payload["_meta"] = _meta()
     return payload
 
 
@@ -71,11 +85,7 @@ def idea_brief(
     _: None = Depends(verify_token),
 ):
     payload = run_brief(req).model_dump()
-    payload["_meta"] = {
-        "provider": active_provider(),
-        "model": active_model(),
-        "prompt_version": PROMPT_VERSION,
-    }
+    payload["_meta"] = _meta()
     return payload
 
 
@@ -85,9 +95,5 @@ def idea_questions(
     _: None = Depends(verify_token),
 ):
     payload = run_questions(req).model_dump()
-    payload["_meta"] = {
-        "provider": active_provider(),
-        "model": active_model(),
-        "prompt_version": PROMPT_VERSION,
-    }
+    payload["_meta"] = _meta()
     return payload

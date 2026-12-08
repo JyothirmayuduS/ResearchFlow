@@ -35,6 +35,21 @@ type RemoteEnvelope<T> = {
   prompt_version: string;
 };
 
+const FETCH_TIMEOUT_MS = 65_000;
+
+function researchAiConfigured(): boolean {
+  return Boolean(process.env.RESEARCH_AI_URL?.replace(/\/$/, ""));
+}
+
+/**
+ * When RESEARCH_AI_URL is set, Next must talk to FastAPI and must not silently
+ * fall back to in-process fixtures (production live path). Offline/dev without
+ * the URL still uses local fixtures.
+ */
+function allowLocalFixtureFallback(): boolean {
+  return !researchAiConfigured();
+}
+
 async function callResearchAi<T>(
   path: string,
   body: unknown,
@@ -44,28 +59,42 @@ async function callResearchAi<T>(
   if (!base) return null;
 
   const token = process.env.RESEARCH_AI_SERVICE_TOKEN || "";
-  const res = await fetch(`${base}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(body),
-    cache: "no-store",
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal: controller.signal,
+    });
 
-  if (!res.ok) {
-    throw new Error(`research-ai ${path} failed: ${res.status}`);
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const errBody = (await res.json()) as { detail?: string };
+        if (errBody?.detail) detail = `: ${errBody.detail}`;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(`research-ai ${path} failed: ${res.status}${detail}`);
+    }
+    const json = (await res.json()) as Record<string, unknown>;
+    const meta = (json._meta as Record<string, string> | undefined) || {};
+    const { _meta: _ignored, ...rest } = json;
+    return {
+      result: schema.parse(rest),
+      provider: meta.provider || "research-ai",
+      model: meta.model || "remote",
+      prompt_version: meta.prompt_version || "idea-analyst-v1",
+    };
+  } finally {
+    clearTimeout(timer);
   }
-  const json = (await res.json()) as Record<string, unknown>;
-  const meta = (json._meta as Record<string, string> | undefined) || {};
-  const { _meta: _ignored, ...rest } = json;
-  return {
-    result: schema.parse(rest),
-    provider: meta.provider || "research-ai",
-    model: meta.model || "remote",
-    prompt_version: meta.prompt_version || "idea-analyst-v1",
-  };
 }
 
 export async function runClarify(input: ClarifyRequest): Promise<{
@@ -82,6 +111,11 @@ export async function runClarify(input: ClarifyRequest): Promise<{
     );
     if (remote) return remote;
   } catch (err) {
+    if (!allowLocalFixtureFallback()) {
+      throw err instanceof Error
+        ? err
+        : new Error("research-ai clarify failed");
+    }
     console.warn("research-ai clarify fallback:", err);
   }
 
@@ -103,6 +137,9 @@ export async function runBrief(input: BriefRequest): Promise<{
     const remote = await callResearchAi("/v1/idea/brief", input, BriefOutputSchema);
     if (remote) return remote;
   } catch (err) {
+    if (!allowLocalFixtureFallback()) {
+      throw err instanceof Error ? err : new Error("research-ai brief failed");
+    }
     console.warn("research-ai brief fallback:", err);
   }
 
@@ -128,6 +165,11 @@ export async function runQuestions(input: QuestionsRequest): Promise<{
     );
     if (remote) return remote;
   } catch (err) {
+    if (!allowLocalFixtureFallback()) {
+      throw err instanceof Error
+        ? err
+        : new Error("research-ai questions failed");
+    }
     console.warn("research-ai questions fallback:", err);
   }
 

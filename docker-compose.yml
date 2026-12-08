@@ -5,6 +5,8 @@ services:
       - "8000:8000"
     environment:
       RESEARCH_AI_SERVICE_TOKEN: ${RESEARCH_AI_SERVICE_TOKEN:-dev-token}
+      AI_MODE: ${AI_MODE:-fixture}
+      AI_PROVIDER: ${AI_PROVIDER:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       RESEARCH_AI_CORS_ORIGINS: ${RESEARCH_AI_CORS_ORIGINS:-http://localhost:3000,https://researchflow-nine.vercel.app}

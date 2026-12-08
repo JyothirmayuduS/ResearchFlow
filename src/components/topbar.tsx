@@ -1,8 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { Bell, Search } from "lucide-react";
-import { initials } from "@/lib/utils";
+import { ProfileMenu } from "@/components/profile-menu";
 
 export function Topbar({
   fullName,
@@ -39,13 +38,7 @@ export function Topbar({
       >
         <Bell className="size-[18px] stroke-[1.75]" />
       </button>
-      <Link
-        href="/settings/profile"
-        className="flex size-10 items-center justify-center rounded-full bg-[var(--ink-black)] text-[15px] font-semibold text-white"
-        aria-label="Profile"
-      >
-        {initials(fullName, email)}
-      </Link>
+      <ProfileMenu fullName={fullName} email={email} />
     </header>
   );
 }

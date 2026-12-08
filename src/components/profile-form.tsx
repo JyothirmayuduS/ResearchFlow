@@ -65,7 +65,7 @@ export function ProfileForm({ profile }: { profile: Profile }) {
 
       <form action={signOut}>
         <Button type="submit" variant="outline">
-          Log out
+          Logout
         </Button>
       </form>
     </div>

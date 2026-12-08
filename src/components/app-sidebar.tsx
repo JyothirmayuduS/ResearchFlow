@@ -9,10 +9,12 @@ import {
   Folder,
   Home,
   LayoutGrid,
+  LogOut,
   Settings,
   Sparkles,
 } from "lucide-react";
 import { LogoMark } from "@/components/logo-mark";
+import { signOut } from "@/lib/actions/auth";
 import { cn } from "@/lib/utils";
 import type { ResearchProject } from "@/lib/types";
 
@@ -115,11 +117,20 @@ export function AppSidebar({
       <div className="flex flex-col gap-0.5">
         <Link
           href="/settings/profile"
-          className="flex items-center gap-3 rounded-[10px] px-3 py-2.5 text-[13.5px] font-medium hover:bg-black/5"
+          className="flex items-center gap-3 rounded-[10px] px-3 py-2.5 text-[13.5px] font-medium text-[var(--ink-primary)] hover:bg-black/5"
         >
           <Settings className="size-[18px] stroke-[1.75]" />
           Settings
         </Link>
+        <form action={signOut}>
+          <button
+            type="submit"
+            className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] bg-transparent px-3 py-2.5 text-left text-[13.5px] font-medium text-[var(--ink-primary)] hover:bg-black/5"
+          >
+            <LogOut className="size-[18px] stroke-[1.75]" />
+            Logout
+          </button>
+        </form>
         <span className="flex cursor-not-allowed items-center gap-3 rounded-[10px] px-3 py-2.5 text-[13.5px] font-medium text-neutral-400">
           <CircleHelp className="size-[18px] stroke-[1.75]" />
           Help &amp; Support

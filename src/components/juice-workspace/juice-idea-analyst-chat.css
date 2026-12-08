@@ -1408,3 +1408,472 @@
     font-size: 32px;
   }
 }
+/* —— Full ChatGPT-style Idea Analyst shell —— */
+
+.juice-workspace .main-area--idea-chat {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.juice-workspace .gpt-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-page);
+}
+
+.juice-workspace .gpt-topbar {
+  flex-shrink: 0;
+  height: 52px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid transparent;
+}
+
+.juice-workspace .gpt-topbar-left,
+.juice-workspace .gpt-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.juice-workspace .gpt-model-menu {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.juice-workspace .gpt-model-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.juice-workspace .gpt-model-sub {
+  font-size: 11px;
+  color: var(--grey-888);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+.juice-workspace .gpt-ghost-btn {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--grey-666);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.juice-workspace .gpt-ghost-btn:hover {
+  background: var(--bg-f5f5f5);
+  color: var(--ink-primary);
+}
+
+.juice-workspace .gpt-analyze-btn {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--ink-black);
+  border: none;
+  border-radius: 999px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+
+.juice-workspace .gpt-analyze-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.juice-workspace .gpt-analyze-btn:hover:not(:disabled) {
+  background: #1f1f1f;
+}
+
+.juice-workspace .gpt-scroll {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  scroll-behavior: smooth;
+}
+
+.juice-workspace .gpt-thread {
+  width: 100%;
+  max-width: 768px;
+  margin: 0 auto;
+  padding: 12px 16px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.juice-workspace .gpt-thread--empty {
+  min-height: 100%;
+  justify-content: center;
+  padding-bottom: 8px;
+}
+
+.juice-workspace .gpt-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 24px 8px 8px;
+  animation: msgFadeIn 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.juice-workspace .gpt-empty-title {
+  font-family: var(--font-serif);
+  font-size: 36px;
+  font-weight: 400;
+  letter-spacing: -0.8px;
+  line-height: 1.15;
+  color: var(--ink-primary);
+}
+
+.juice-workspace .gpt-empty-sub {
+  font-size: 14px;
+  color: var(--grey-666);
+  max-width: 420px;
+  line-height: 1.5;
+}
+
+.juice-workspace .gpt-starters {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+  margin-top: 12px;
+}
+
+@media (min-width: 640px) {
+  .juice-workspace .gpt-starters {
+    grid-template-columns: 1fr 1fr 1fr;
+  }
+}
+
+.juice-workspace .gpt-starter {
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-ui);
+  background: var(--bg-page);
+  border: 1px solid var(--line-e5e5e5);
+  border-radius: 14px;
+  padding: 12px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.juice-workspace .gpt-starter:hover {
+  background: var(--bg-fafafa);
+  border-color: var(--grey-ccc);
+}
+
+.juice-workspace .gpt-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--ink-black);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.juice-workspace .gpt-avatar--sm {
+  width: 28px;
+  height: 28px;
+}
+
+.juice-workspace .gpt-user-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--bg-f1f1f1);
+  color: var(--ink-ui);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.juice-workspace .gpt-turn {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  animation: msgFadeIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.juice-workspace .gpt-turn--user {
+  justify-content: flex-end;
+}
+
+.juice-workspace .gpt-turn-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.juice-workspace .gpt-prose {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--ink-ui);
+  white-space: pre-wrap;
+}
+
+.juice-workspace .gpt-prose--soft {
+  color: var(--grey-666);
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+.juice-workspace .gpt-prose--question {
+  font-size: 15.5px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.juice-workspace .gpt-q-num {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--grey-888);
+  background: var(--bg-f5f5f5);
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin-right: 8px;
+  vertical-align: 1px;
+}
+
+.juice-workspace .gpt-optional {
+  font-weight: 400;
+  color: var(--grey-888);
+  font-size: 13px;
+}
+
+.juice-workspace .gpt-user-bubble {
+  max-width: min(85%, 560px);
+  background: var(--bg-f5f5f5);
+  color: var(--ink-primary);
+  padding: 12px 16px;
+  border-radius: 22px;
+  font-size: 15px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.juice-workspace .gpt-user-bubble--muted {
+  color: var(--grey-777);
+  font-style: italic;
+  background: transparent;
+  border: 1px dashed var(--grey-ccc);
+}
+
+.juice-workspace .gpt-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.juice-workspace .gpt-chip {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-ui);
+  background: var(--bg-page);
+  border: 1px solid var(--line-e5e5e5);
+  border-radius: 999px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+.juice-workspace .gpt-chip:hover:not(:disabled) {
+  background: var(--bg-fafafa);
+  border-color: var(--grey-ccc);
+}
+
+.juice-workspace .gpt-chip--primary {
+  background: var(--ink-black);
+  color: #fff;
+  border-color: var(--ink-black);
+}
+
+.juice-workspace .gpt-chip--primary:hover:not(:disabled) {
+  background: #1f1f1f;
+}
+
+.juice-workspace .gpt-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.juice-workspace .gpt-typing {
+  display: inline-flex;
+  gap: 5px;
+  padding: 10px 4px;
+}
+
+.juice-workspace .gpt-typing span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--grey-888);
+  animation: typingPulse 1.1s ease-in-out infinite;
+}
+
+.juice-workspace .gpt-typing span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.juice-workspace .gpt-typing span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.juice-workspace .gpt-composer-wrap {
+  flex-shrink: 0;
+  padding: 0 16px 14px;
+  background: linear-gradient(to top, #ffffff 70%, rgba(255, 255, 255, 0));
+}
+
+.juice-workspace .gpt-composer {
+  width: 100%;
+  max-width: 768px;
+  margin: 0 auto;
+  border: 1px solid var(--line-e5e5e5);
+  border-radius: 28px;
+  background: var(--bg-page);
+  box-shadow: 0 0 0 1px rgba(8, 8, 8, 0.02), 0 8px 28px rgba(8, 8, 8, 0.06);
+  padding: 12px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.juice-workspace .gpt-composer:focus-within {
+  border-color: var(--grey-ccc);
+  box-shadow: 0 0 0 1px rgba(8, 8, 8, 0.04), 0 10px 32px rgba(8, 8, 8, 0.08);
+}
+
+.juice-workspace .gpt-composer-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+  min-height: 24px;
+  max-height: 200px;
+  padding: 2px 4px;
+}
+
+.juice-workspace .gpt-composer-input::placeholder {
+  color: var(--grey-999);
+}
+
+.juice-workspace .gpt-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.juice-workspace .gpt-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.juice-workspace .gpt-tool-btn {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--grey-666);
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.juice-workspace .gpt-tool-btn:hover:not(:disabled) {
+  background: var(--bg-f5f5f5);
+  color: var(--ink-primary);
+}
+
+.juice-workspace .gpt-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.juice-workspace .gpt-send {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--ink-black);
+  color: #fff;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.juice-workspace .gpt-send:hover:not(:disabled) {
+  background: #222;
+}
+
+.juice-workspace .gpt-send:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.juice-workspace .gpt-send svg {
+  width: 16px;
+  height: 16px;
+}
+
+.juice-workspace .gpt-footer-hint {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--grey-999);
+  margin-top: 10px;
+  line-height: 1.4;
+}
+
+@media (max-width: 560px) {
+  .juice-workspace .gpt-empty-title {
+    font-size: 28px;
+  }
+
+  .juice-workspace .gpt-model-sub {
+    display: none;
+  }
+
+  .juice-workspace .gpt-starters {
+    grid-template-columns: 1fr;
+  }
+}

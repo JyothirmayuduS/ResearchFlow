@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { JuiceLogoIcon } from "@/components/juice-workspace/juice-icons";
+import { LogoMark } from "@/components/logo-mark";
 import { signOut } from "@/lib/actions/auth";
 import { initials } from "@/lib/utils";
 import type { ResearchProject } from "@/lib/types";
@@ -73,7 +73,7 @@ export function JuiceSidebar({
     >
       <div className="sidebar-top">
         <Link href="/home" className="brand-lockup">
-          <JuiceLogoIcon />
+          <LogoMark size={22} />
           <span>ResearchFlow</span>
         </Link>
 

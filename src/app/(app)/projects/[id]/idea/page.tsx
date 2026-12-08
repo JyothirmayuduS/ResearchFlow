@@ -1,18 +1,14 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { JuiceIdeaAnalystView } from "@/components/juice-workspace/juice-idea-analyst-view";
+import type { JuiceHistoryItem } from "@/components/juice-workspace/juice-history-drawer";
 import {
-  ClarificationAnswersForm,
-  SaveIdeaForm,
-  StartClarificationForm,
-} from "@/components/idea-forms";
-import { ProjectStageShell } from "@/components/project-stage-shell";
-import { ProjectWorkflowNav } from "@/components/project-workflow";
-import {
+  getLatestBrief,
   getLatestProjectInput,
   getProject,
+  listBriefVersions,
   listClarifications,
 } from "@/lib/data";
-import { cn } from "@/lib/utils";
+import { WORKFLOW_STATUS_LABELS } from "@/lib/workflow-status";
 
 export default async function ProjectIdeaPage({
   params,
@@ -27,84 +23,46 @@ export default async function ProjectIdeaPage({
   const clarifications = await listClarifications(id);
   const initialIdea =
     latestInput?.raw_idea || project.description || "";
-  const hasClarifications = clarifications.length > 0;
+
+  const brief = await getLatestBrief(id);
+  const briefVersions = brief ? await listBriefVersions(brief.id) : [];
+
+  const historyItems: JuiceHistoryItem[] = [];
+  if (clarifications.length) {
+    historyItems.push({
+      id: "clarify",
+      title: `Clarifying (${WORKFLOW_STATUS_LABELS[project.workflow_status || "clarifying"]})`,
+      time: "Current",
+      description: `Generated ${clarifications.length} provisional scoping questions.`,
+      active: true,
+    });
+  }
+  if (latestInput) {
+    historyItems.push({
+      id: "idea",
+      title: "Initial idea captured",
+      time: new Date(latestInput.created_at).toLocaleString(),
+      description: `Research idea saved for project “${project.title}”.`,
+    });
+  }
+  for (const v of briefVersions.slice(0, 3)) {
+    historyItems.push({
+      id: v.id,
+      title: `Brief v${v.version}`,
+      time: new Date(v.created_at).toLocaleString(),
+      description: v.change_note || v.title || "Brief version",
+    });
+  }
 
   return (
-    <ProjectStageShell
+    <JuiceIdeaAnalystView
       projectId={project.id}
       projectTitle={project.title}
-      title="Idea Analyst"
       workflowStatus={project.workflow_status}
-      description="Clarify your research idea before drafting a structured brief. You stay in control of every approval."
-      integrityNote="Outputs here are provisional framing — not novelty claims or literature-backed findings until you verify evidence in later stages."
-    >
-      <ProjectWorkflowNav
-        projectId={project.id}
-        workflowStatus={project.workflow_status}
-        current="idea"
-      />
-
-      <div
-        className={cn(
-          "grid gap-6",
-          hasClarifications
-            ? "lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)] lg:items-start"
-            : "max-w-3xl",
-        )}
-      >
-        <section className="rf-doc-panel p-5 md:p-6">
-          <h2 className="rf-doc-section-title mb-4">1 · Capture idea</h2>
-          <div className="rf-editor-field">
-            <SaveIdeaForm
-              projectId={project.id}
-              initialIdea={initialIdea}
-              domain={project.domain}
-            />
-          </div>
-        </section>
-
-        <section
-          className={cn(
-            "rf-doc-panel p-5 md:p-6",
-            hasClarifications && "lg:sticky lg:top-6",
-          )}
-        >
-          <h2 className="rf-doc-section-title mb-4">2 · Clarification</h2>
-          <StartClarificationForm
-            projectId={project.id}
-            hasClarifications={hasClarifications}
-          />
-          {hasClarifications ? (
-            <div className="mt-6 border-t border-[var(--line-eee)] pt-6">
-              <h3 className="mb-3 text-[13px] font-semibold text-[var(--ink-ui)]">
-                Answer questions
-              </h3>
-              <div className="rf-editor-field">
-                <ClarificationAnswersForm
-                  projectId={project.id}
-                  items={clarifications}
-                />
-              </div>
-            </div>
-          ) : (
-            <p className="mt-3 text-[13px] leading-relaxed text-[var(--grey-888)]">
-              Save your idea, then run Idea Analyst to generate focused clarification
-              questions.
-            </p>
-          )}
-        </section>
-      </div>
-
-      {hasClarifications ? (
-        <p className="mt-6 text-center text-[12px] text-[var(--grey-aaa)] lg:hidden">
-          <Link
-            href={`/projects/${project.id}/brief`}
-            className="font-medium text-[var(--grey-666)] underline-offset-4 hover:underline"
-          >
-            Continue to brief after clarifications →
-          </Link>
-        </p>
-      ) : null}
-    </ProjectStageShell>
+      initialIdea={initialIdea}
+      domain={project.domain}
+      clarifications={clarifications}
+      historyItems={historyItems}
+    />
   );
 }

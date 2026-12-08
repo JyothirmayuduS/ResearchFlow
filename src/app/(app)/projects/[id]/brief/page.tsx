@@ -4,8 +4,8 @@ import {
   BriefEditorForm,
   GenerateQuestionsForm,
 } from "@/components/idea-forms";
+import { ProjectStageShell } from "@/components/project-stage-shell";
 import { ProjectWorkflowNav } from "@/components/project-workflow";
-import { Badge } from "@/components/ui/badge";
 import { BriefBodySchema } from "@/lib/idea-contracts";
 import { getLatestBrief, getProject } from "@/lib/data";
 
@@ -22,25 +22,14 @@ export default async function ProjectBriefPage({
   const body = brief ? BriefBodySchema.safeParse(brief.body) : null;
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-6 py-8">
-      <div className="mb-2">
-        <Link
-          href={`/projects/${project.id}`}
-          className="text-sm text-neutral-600 hover:text-neutral-950"
-        >
-          ← {project.title}
-        </Link>
-      </div>
-
-      <div className="mb-6 flex flex-wrap items-center gap-2">
-        <h1 className="text-3xl font-bold tracking-tight">Research brief</h1>
-        {brief ? <Badge className="capitalize">{brief.status}</Badge> : null}
-      </div>
-      <p className="mb-8 max-w-2xl text-sm text-neutral-600">
-        Review and edit the structured brief, then approve. Approved versions are
-        immutable snapshots — reject to revise without losing history.
-      </p>
-
+    <ProjectStageShell
+      projectId={project.id}
+      projectTitle={project.title}
+      title="Research brief"
+      workflowStatus={project.workflow_status}
+      description="Review and edit the structured brief, then approve. Approved versions are immutable snapshots."
+      integrityNote="Reject to revise without losing history — approved briefs cannot be silently overwritten."
+    >
       <ProjectWorkflowNav
         projectId={project.id}
         workflowStatus={project.workflow_status}
@@ -48,31 +37,33 @@ export default async function ProjectBriefPage({
       />
 
       {!brief || !body?.success ? (
-        <section className="rounded-2xl border border-neutral-200 bg-white p-6">
-          <p className="text-sm text-neutral-600">
+        <section className="rf-doc-panel max-w-2xl p-6">
+          <p className="text-[14px] text-[var(--grey-666)]">
             No brief yet. Complete clarification on the Idea page, then generate a
             brief.
           </p>
           <Link
             href={`/projects/${project.id}/idea`}
-            className="mt-4 inline-flex text-sm font-semibold underline-offset-4 hover:underline"
+            className="mt-4 inline-flex text-[13px] font-semibold text-[var(--accent-ai)] underline-offset-4 hover:underline"
           >
             Go to Idea Analyst →
           </Link>
         </section>
       ) : (
-        <div className="space-y-8">
-          <section className="rounded-2xl border border-neutral-200 bg-white p-6">
-            <BriefEditorForm
-              projectId={project.id}
-              brief={brief}
-              body={body.data}
-            />
+        <div className="space-y-6">
+          <section className="rf-doc-panel p-5 md:p-6">
+            <div className="rf-editor-field">
+              <BriefEditorForm
+                projectId={project.id}
+                brief={brief}
+                body={body.data}
+              />
+            </div>
           </section>
           {brief.status === "approved" ? (
-            <section className="rounded-2xl border border-neutral-200 bg-white p-6">
-              <h2 className="mb-3 text-sm font-semibold">Next: research questions</h2>
-              <p className="mb-4 text-sm text-neutral-600">
+            <section className="rf-doc-panel max-w-2xl p-5 md:p-6">
+              <h2 className="rf-doc-section-title mb-2">Next step</h2>
+              <p className="mb-4 text-[14px] text-[var(--grey-666)]">
                 Generate candidate research questions from the approved brief.
               </p>
               <GenerateQuestionsForm projectId={project.id} />
@@ -80,6 +71,6 @@ export default async function ProjectBriefPage({
           ) : null}
         </div>
       )}
-    </div>
+    </ProjectStageShell>
   );
 }

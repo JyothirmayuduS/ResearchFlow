@@ -7,6 +7,17 @@ import {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+const STAGE2_NAV = [
+  { id: "overview" as const, label: "Overview", href: null as string | null },
+  ...WORKFLOW_STEPS.filter((s) => s.stage === 2 && s.href).map((s) => ({
+    id: s.id as "idea" | "brief" | "questions",
+    label: s.label,
+    href: s.href as string,
+  })),
+];
+
+const LATER_STEPS = WORKFLOW_STEPS.filter((s) => s.stage > 2);
+
 export function ProjectWorkflowNav({
   projectId,
   workflowStatus,
@@ -17,91 +28,89 @@ export function ProjectWorkflowNav({
   current: "overview" | "idea" | "brief" | "questions" | "history";
 }) {
   return (
-    <section className="mb-10">
-      <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold">Research workflow</h2>
-          <p className="mt-1 text-sm text-neutral-600">
-            Stage 2 unlocks Idea Analyst → Brief → Questions with student approval.
-            Literature and later steps stay locked.
-          </p>
-        </div>
+    <section className="mb-8">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-[12px] font-semibold uppercase tracking-[0.1em] text-[var(--grey-888)]">
+          Research workflow
+        </h2>
         <Link
           href={`/projects/${projectId}/history`}
-          className="text-sm font-medium text-neutral-700 underline-offset-4 hover:underline"
+          className={cn(
+            "text-[13px] font-medium text-[var(--grey-666)] underline-offset-4 hover:text-[var(--ink-primary)] hover:underline",
+            current === "history" && "text-[var(--ink-primary)] underline",
+          )}
         >
           Version history
         </Link>
       </div>
-      <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        <li
-          className={cn(
-            "rounded-2xl border px-4 py-4",
-            current === "overview"
-              ? "border-neutral-950 bg-neutral-950 text-white"
-              : "border-neutral-200 bg-white",
-          )}
-        >
-          <Link href={`/projects/${projectId}`} className="block">
-            <div
-              className={cn(
-                "text-xs font-medium uppercase tracking-wide",
-                current === "overview" ? "text-neutral-300" : "text-neutral-500",
-              )}
-            >
-              {current === "overview" ? "Current" : "Step"}
-            </div>
-            <div className="mt-1 font-semibold">Overview</div>
-          </Link>
-        </li>
-        {WORKFLOW_STEPS.map((step) => {
-          const unlocked = isWorkflowStepUnlocked(step.id, workflowStatus);
+
+      <nav
+        aria-label="Stage 2 workflow"
+        className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--line-eee)] bg-[var(--bg-fcfcfc)] p-1"
+      >
+        {STAGE2_NAV.map((step) => {
+          const isOverview = step.id === "overview";
+          const unlocked = isOverview
+            ? true
+            : isWorkflowStepUnlocked(step.id, workflowStatus);
           const isCurrent = current === step.id;
-          if (!unlocked || !step.href) {
-            return (
-              <li
-                key={step.id}
-                className="rounded-2xl border border-neutral-200 bg-neutral-50 px-4 py-4 text-neutral-400"
-                title={
-                  step.href
-                    ? "Complete earlier Idea Analyst steps to unlock"
-                    : `Unlocks in Stage ${step.stage}`
-                }
-              >
-                <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide">
-                  <Lock className="size-3.5" />
-                  Locked
-                </div>
-                <div className="mt-1 font-semibold text-neutral-500">{step.label}</div>
-                <p className="mt-1 text-xs">Stage {step.stage}+</p>
-              </li>
-            );
-          }
-          return (
-            <li
-              key={step.id}
+          const href = isOverview
+            ? `/projects/${projectId}`
+            : unlocked && step.href
+              ? `/projects/${projectId}/${step.href}`
+              : null;
+
+          const pill = (
+            <span
               className={cn(
-                "rounded-2xl border px-4 py-4",
-                isCurrent
-                  ? "border-neutral-950 bg-neutral-950 text-white"
-                  : "border-neutral-200 bg-white hover:bg-neutral-50",
+                "inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors",
+                isCurrent &&
+                  "bg-[var(--ink-primary)] text-white shadow-[var(--shadow-card)]",
+                !isCurrent && unlocked && "text-[var(--ink-ui)] hover:bg-white",
+                !isCurrent &&
+                  !unlocked &&
+                  "cursor-not-allowed text-[var(--grey-aaa)]",
               )}
             >
-              <Link href={`/projects/${projectId}/${step.href}`} className="block">
-                <div
-                  className={cn(
-                    "text-xs font-medium uppercase tracking-wide",
-                    isCurrent ? "text-neutral-300" : "text-neutral-500",
-                  )}
-                >
-                  {isCurrent ? "Current" : "Open"}
-                </div>
-                <div className="mt-1 font-semibold">{step.label}</div>
-              </Link>
-            </li>
+              {!unlocked && !isOverview ? (
+                <Lock className="size-3.5 shrink-0" aria-hidden />
+              ) : null}
+              {step.label}
+            </span>
+          );
+
+          return href ? (
+            <Link
+              key={step.id}
+              href={href}
+              className="block"
+              aria-current={isCurrent ? "page" : undefined}
+            >
+              {pill}
+            </Link>
+          ) : (
+            <span key={step.id} title="Complete earlier steps to unlock">
+              {pill}
+            </span>
           );
         })}
-      </ol>
+      </nav>
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-[11px] font-medium text-[var(--grey-aaa)]">
+          Later
+        </span>
+        {LATER_STEPS.map((step) => (
+          <span
+            key={step.id}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--line-eee)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--grey-aaa)]"
+            title={`Unlocks in Stage ${step.stage}`}
+          >
+            <Lock className="size-3" aria-hidden />
+            {step.label}
+          </span>
+        ))}
+      </div>
     </section>
   );
 }

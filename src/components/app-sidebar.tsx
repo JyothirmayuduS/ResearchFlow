@@ -99,18 +99,19 @@ export function AppSidebar({
 
       <div className="min-h-6 flex-1" />
 
-      <div className="mx-0.5 mb-3 rounded-2xl bg-[var(--bg-f2f2f2)] p-3.5">
-        <Sparkles className="mb-2 size-[18px] stroke-[1.75]" />
-        <div className="mb-1 text-sm font-bold text-[var(--ink-primary)]">Upgrade to Pro</div>
-        <p className="mb-3.5 text-xs leading-snug text-[var(--grey-666)]">
-          Unlock advanced research features and AI insights.
-        </p>
+      <div className="mb-2 px-2">
         <button
           type="button"
           disabled
-          className="block w-full cursor-not-allowed rounded-full bg-[var(--ink-black)] px-4 py-2.5 text-center text-[13px] font-semibold text-white opacity-70"
+          title="Coming soon"
+          className="flex w-full cursor-not-allowed items-center gap-2 rounded-lg px-2 py-2 text-left text-[12px] text-[var(--grey-aaa)] transition-colors"
         >
-          Upgrade
+          <Sparkles className="size-3.5 stroke-[1.75]" aria-hidden />
+          <span>
+            <span className="font-medium text-[var(--grey-888)]">Pro</span>
+            {" · "}
+            advanced features
+          </span>
         </button>
       </div>
 

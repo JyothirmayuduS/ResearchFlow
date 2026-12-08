@@ -32,6 +32,12 @@ import type { ClarificationItem, ResearchProject } from "@/lib/types";
 
 const emptyState: IdeaActionState = {};
 
+const STARTERS = [
+  "I want to study small-object detection on edge devices for real-time video.",
+  "I need a research framing for LLM evaluation in low-resource clinical NLP.",
+  "Help me scope a study comparing retrieval methods for long-document QA.",
+];
+
 function AiAvatar() {
   return (
     <div className="msg-avatar ai" aria-hidden="true">
@@ -44,6 +50,25 @@ function AiAvatar() {
           strokeLinecap="square"
         />
       </svg>
+    </div>
+  );
+}
+
+function TypingDots() {
+  return (
+    <div className="msg-row assistant" aria-live="polite">
+      <AiAvatar />
+      <div className="msg-body">
+        <div className="msg-meta">
+          <span className="msg-sender">ResearchFlow · Idea Analyst</span>
+          <span>Working…</span>
+        </div>
+        <div className="typing-bubble" aria-label="Idea Analyst is working">
+          <span />
+          <span />
+          <span />
+        </div>
+      </div>
     </div>
   );
 }
@@ -78,9 +103,11 @@ export function JuiceIdeaChatWorkspace({
   const workspace = useJuiceWorkspace();
   const chatScrollRef = useRef<HTMLElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const activeQuestionRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [focusComposer, setFocusComposer] = useState(false);
+  const [integrityOpen, setIntegrityOpen] = useState(true);
+  const [toast, setToast] = useState<string | null>(null);
 
   const [beginState, beginAction, beginPending] = useActionState(
     beginIdeaAnalystChat,
@@ -108,6 +135,13 @@ export function JuiceIdeaChatWorkspace({
     () => getActiveClarificationItem(clarifications),
     [clarifications],
   );
+  const activeIndex = useMemo(
+    () =>
+      activeItem
+        ? clarifications.findIndex((c) => c.id === activeItem.id)
+        : -1,
+    [activeItem, clarifications],
+  );
   const clarifiedCount = useMemo(
     () =>
       clarifications.filter(
@@ -115,6 +149,11 @@ export function JuiceIdeaChatWorkspace({
       ).length,
     [clarifications],
   );
+  const progressPct = totalQuestions
+    ? Math.round((clarifiedCount / totalQuestions) * 100)
+    : initialIdea.trim()
+      ? 20
+      : 0;
 
   const statusText =
     project.workflow_status === "clarifying"
@@ -148,26 +187,54 @@ export function JuiceIdeaChatWorkspace({
     composerMode === "capture"
       ? "Describe your research idea to begin…"
       : composerMode === "revise"
-        ? "Reply to Idea Analyst, or add scoping details..."
+        ? "Refine your idea, or ask for clarifying questions…"
         : composerMode === "answer"
-          ? "Reply to Idea Analyst, or add scoping details..."
-          : "All questions addressed — use Analyze now when ready.";
+          ? "Type your answer… (Enter to send, Shift+Enter for new line)"
+          : "Questions complete — hit Analyze now to draft your brief.";
 
   useEffect(() => {
     const el = chatScrollRef.current;
     if (!el) return;
+    if (activeQuestionRef.current) {
+      activeQuestionRef.current.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      return;
+    }
     el.scrollTop = el.scrollHeight;
-  }, [clarifications, initialIdea, beginState, answerState, skipState]);
+  }, [clarifications, initialIdea, pending]);
 
   useEffect(() => {
-    if (focusComposer && composerRef.current) {
-      composerRef.current.focus();
-      setFocusComposer(false);
+    if (composerMode === "answer" || composerMode === "capture") {
+      composerRef.current?.focus();
     }
-  }, [focusComposer]);
+  }, [composerMode, activeItem?.id]);
 
-  function handleSend(e?: React.FormEvent) {
-    e?.preventDefault();
+  useEffect(() => {
+    const msg =
+      beginState.error ||
+      clarifyState.error ||
+      answerState.error ||
+      skipState.error ||
+      briefState.error ||
+      (skipState.success ? "Skipped — next question" : null) ||
+      (answerState.success ? "Answer saved" : null) ||
+      (beginState.success ? "Questions ready" : null) ||
+      (clarifyState.success ? "Clarification started" : null);
+    if (!msg) return;
+    setToast(msg);
+    const t = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(t);
+  }, [
+    beginState,
+    clarifyState,
+    answerState,
+    skipState,
+    briefState,
+  ]);
+
+  function handleSend() {
     const text = draft.trim();
     if (!text || pending || composerMode === "done") return;
 
@@ -198,17 +265,18 @@ export function JuiceIdeaChatWorkspace({
     skipAction(formData);
   }
 
-  const feedback =
-    beginState.error ||
-    beginState.success ||
-    clarifyState.error ||
-    clarifyState.success ||
-    answerState.error ||
-    answerState.success ||
-    skipState.error ||
-    skipState.success ||
-    briefState.error ||
-    briefState.success;
+  function applyStarter(text: string) {
+    setDraft(text);
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (!el) return;
+      el.focus();
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+    });
+  }
+
+  const showEmptyHero = !initialIdea.trim() && !pending;
 
   return (
     <>
@@ -257,6 +325,7 @@ export function JuiceIdeaChatWorkspace({
               className="btn-pill btn-black"
               type="submit"
               disabled={briefPending || !initialIdea.trim()}
+              title="Draft a provisional brief with whatever you’ve shared so far"
             >
               <span>{briefPending ? "Analyzing…" : "Analyze now"}</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -270,49 +339,74 @@ export function JuiceIdeaChatWorkspace({
 
       <main className="chat-scroll" ref={chatScrollRef}>
         <div className="chat-thread">
-          <div className="thread-intro">
-            <div className="thread-title-row">
-              <h1 className="thread-title">Idea Analyst</h1>
-              <span className="stage-chip">
-                Project: {project.title} · Stage 2 of 6
-              </span>
-            </div>
-            <div className="integrity-bar" role="note">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                <path d="m9 12 2 2 4-4" />
-              </svg>
-              <span>
-                <strong>Research integrity:</strong> Idea Analyst clarifies your
-                research scope through conversation before drafting a provisional
-                brief. You can skip any question or run <strong>Analyze now</strong>{" "}
-                at any point. Outputs are scoping drafts — not literature-backed
-                findings.
-              </span>
-            </div>
-          </div>
-
-          {feedback ? (
-            <div className="integrity-bar" role="status">
-              <span>{feedback}</span>
+          {!showEmptyHero ? (
+            <div className="thread-intro thread-intro--compact">
+              <div className="thread-title-row">
+                <h1 className="thread-title">Idea Analyst</h1>
+                <span className="stage-chip">
+                  Project: {project.title} · Stage 2 of 6
+                </span>
+              </div>
+              {integrityOpen ? (
+                <div className="integrity-bar" role="note">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                  <span>
+                    <strong>Research integrity:</strong> Clarifies scope before a
+                    provisional brief. Skip any question or run{" "}
+                    <strong>Analyze now</strong> anytime. Drafts only — not
+                    literature-backed findings.
+                  </span>
+                  <button
+                    type="button"
+                    className="integrity-dismiss"
+                    aria-label="Dismiss integrity notice"
+                    onClick={() => setIntegrityOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
-          {!initialIdea.trim() ? (
-            <div className="msg-row assistant">
-              <AiAvatar />
-              <div className="msg-body">
-                <div className="msg-meta">
-                  <span className="msg-sender">ResearchFlow · Idea Analyst</span>
-                </div>
-                <div className="ai-prose">
-                  <p>
-                    Share your research idea below. I&apos;ll ask short clarification
-                    questions — you can skip any question or use{" "}
-                    <strong>Analyze now</strong> to draft a brief with the context you
-                    provide.
-                  </p>
-                </div>
+          {showEmptyHero ? (
+            <div className="empty-hero">
+              <div className="empty-hero-mark" aria-hidden="true">
+                <svg width="28" height="28" viewBox="0 0 24 24">
+                  <path
+                    d="M6 16h5v-4h5V8"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="square"
+                  />
+                </svg>
+              </div>
+              <h1 className="thread-title empty-hero-title">Idea Analyst</h1>
+              <p className="empty-hero-copy">
+                Describe your research idea. I&apos;ll ask a few clarifying questions —
+                skip any of them, or jump to <strong>Analyze now</strong> when you
+                want a provisional brief.
+              </p>
+              <div className="signal-tags empty-hero-tags">
+                <span className="tag-pill">Stage 2 · Scoping</span>
+                <span className="tag-pill">Provisional outputs</span>
+                <span className="tag-pill">Not evidence-backed</span>
+              </div>
+              <div className="starter-list" aria-label="Suggested starting points">
+                {STARTERS.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className="starter-chip"
+                    onClick={() => applyStarter(s)}
+                  >
+                    {s}
+                  </button>
+                ))}
               </div>
             </div>
           ) : (
@@ -326,7 +420,7 @@ export function JuiceIdeaChatWorkspace({
                 </div>
               </div>
 
-              {totalQuestions === 0 ? (
+              {totalQuestions === 0 && !pending ? (
                 <div className="msg-row assistant">
                   <AiAvatar />
                   <div className="msg-body">
@@ -335,25 +429,41 @@ export function JuiceIdeaChatWorkspace({
                     </div>
                     <div className="ai-prose">
                       <p>
-                        I can ask clarification questions to sharpen your brief, or you
-                        can go straight to <strong>Analyze now</strong>.
+                        Nice start. I can ask a few clarifying questions to sharpen
+                        the brief, or you can go straight to{" "}
+                        <strong>Analyze now</strong> with this idea alone.
                       </p>
                     </div>
-                    <form action={clarifyAction} className="msg-actions">
-                      <input type="hidden" name="project_id" value={project.id} />
-                      <button
-                        type="submit"
-                        className="btn-pill btn-outline"
-                        disabled={clarifyPending}
-                      >
-                        {clarifyPending
-                          ? "Generating questions…"
-                          : "Ask clarification questions"}
-                      </button>
-                    </form>
+                    <div className="msg-actions">
+                      <form action={clarifyAction}>
+                        <input type="hidden" name="project_id" value={project.id} />
+                        <button
+                          type="submit"
+                          className="btn-pill btn-black"
+                          disabled={clarifyPending}
+                        >
+                          {clarifyPending
+                            ? "Generating…"
+                            : "Ask clarifying questions"}
+                        </button>
+                      </form>
+                      <form action={briefAction}>
+                        <input type="hidden" name="project_id" value={project.id} />
+                        <input type="hidden" name="allow_partial" value="1" />
+                        <button
+                          type="submit"
+                          className="btn-pill btn-outline"
+                          disabled={briefPending}
+                        >
+                          Analyze now
+                        </button>
+                      </form>
+                    </div>
                   </div>
                 </div>
-              ) : (
+              ) : null}
+
+              {totalQuestions > 0 ? (
                 <div className="msg-row assistant">
                   <AiAvatar />
                   <div className="msg-body">
@@ -362,53 +472,93 @@ export function JuiceIdeaChatWorkspace({
                     </div>
                     <div className="ai-prose">
                       <p>
-                        I have <strong>{totalQuestions} clarifying questions</strong> —
-                        answer in your own words, skip any question, or click{" "}
+                        I have <strong>{totalQuestions} clarifying questions</strong>.
+                        Answer in your own words, skip any question, or use{" "}
                         <strong>Analyze now</strong> whenever you&apos;re ready.
                       </p>
                     </div>
                   </div>
                 </div>
-              )}
+              ) : null}
 
               {clarifications.map((item, index) => {
                 const answered = isClarificationAnswered(item);
                 const skipped = isClarificationSkipped(item);
+                const isActive = activeItem?.id === item.id;
                 const pendingQ = isClarificationPending(item);
-                const statusLabel = answered
-                  ? "Answered"
-                  : skipped
-                    ? "Skipped"
-                    : activeItem?.id === item.id
-                      ? "Active"
-                      : "Pending";
+                const isFuture =
+                  pendingQ && !isActive && activeIndex >= 0 && index > activeIndex;
+
+                // Focus mode: only render active + completed Qs; park futures as muted stubs
+                if (isFuture) {
+                  return (
+                    <div
+                      key={item.id}
+                      className="msg-row assistant question-future"
+                      aria-hidden="true"
+                    >
+                      <AiAvatar />
+                      <div className="msg-body">
+                        <div className="question-box question-box--muted">
+                          <div className="question-box-head">
+                            <span className="question-kicker">
+                              Question {index + 1} of {totalQuestions} · Up next
+                            </span>
+                          </div>
+                          <div className="question-title question-title--muted">
+                            {item.question}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
 
                 return (
                   <Fragment key={item.id}>
-                    <div className="msg-row assistant">
+                    <div
+                      className={`msg-row assistant${isActive ? " question-active" : ""}`}
+                      ref={isActive ? activeQuestionRef : undefined}
+                    >
                       <AiAvatar />
                       <div className="msg-body">
-                        <div className="question-box">
+                        <div
+                          className={`question-box${isActive ? " question-box--active" : ""}${answered || skipped ? " question-box--done" : ""}`}
+                        >
                           <div className="question-box-head">
                             <span className="question-kicker">
                               Question {index + 1} of {totalQuestions}
-                              {statusLabel !== "Pending" ? ` · ${statusLabel}` : ""}
+                              {answered
+                                ? " · Answered"
+                                : skipped
+                                  ? " · Skipped"
+                                  : isActive
+                                    ? item.required
+                                      ? " · Your turn"
+                                      : " · Optional"
+                                    : ""}
                             </span>
                             <span className="question-tag">
                               {questionTag(item.question, index)}
                             </span>
                           </div>
                           <div className="question-title">{item.question}</div>
-                          {!item.required ? (
-                            <div className="question-sub">Optional — you may skip.</div>
+                          {!item.required && isActive ? (
+                            <div className="question-sub">
+                              Optional — skip if this isn&apos;t relevant yet.
+                            </div>
                           ) : null}
                         </div>
-                        {pendingQ ? (
+                        {isActive ? (
                           <div className="msg-actions">
                             <form action={skipAction}>
                               <input type="hidden" name="project_id" value={project.id} />
                               <input type="hidden" name="item_id" value={item.id} />
-                              <button type="submit" className="msg-action-btn skip-btn" disabled={skipPending}>
+                              <button
+                                type="submit"
+                                className="msg-action-btn skip-btn"
+                                disabled={skipPending}
+                              >
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                                   <polygon points="5 4 15 12 5 20 5 4" />
                                   <line x1="19" y1="5" x2="19" y2="19" />
@@ -419,14 +569,18 @@ export function JuiceIdeaChatWorkspace({
                             <button
                               type="button"
                               className="msg-action-btn primary-link"
-                              onClick={() => setFocusComposer(true)}
+                              onClick={() => composerRef.current?.focus()}
                             >
-                              <span>Answer in chat</span>
+                              <span>Answer below ↓</span>
                             </button>
                             <form action={briefAction}>
                               <input type="hidden" name="project_id" value={project.id} />
                               <input type="hidden" name="allow_partial" value="1" />
-                              <button type="submit" className="msg-action-btn primary-link inline-analyze-btn" disabled={briefPending}>
+                              <button
+                                type="submit"
+                                className="msg-action-btn primary-link inline-analyze-btn"
+                                disabled={briefPending}
+                              >
                                 <span>Analyze now &amp; draft brief</span>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                                   <line x1="5" y1="12" x2="19" y2="12" />
@@ -458,6 +612,36 @@ export function JuiceIdeaChatWorkspace({
                   </Fragment>
                 );
               })}
+
+              {composerMode === "done" && !pending ? (
+                <div className="msg-row assistant">
+                  <AiAvatar />
+                  <div className="msg-body">
+                    <div className="msg-meta">
+                      <span className="msg-sender">ResearchFlow · Idea Analyst</span>
+                    </div>
+                    <div className="ai-prose">
+                      <p>
+                        You&apos;ve addressed every clarification. Ready to draft a
+                        provisional research brief?
+                      </p>
+                    </div>
+                    <form action={briefAction} className="msg-actions">
+                      <input type="hidden" name="project_id" value={project.id} />
+                      <input type="hidden" name="allow_partial" value="1" />
+                      <button
+                        type="submit"
+                        className="btn-pill btn-black"
+                        disabled={briefPending}
+                      >
+                        {briefPending ? "Analyzing…" : "Analyze now & draft brief"}
+                      </button>
+                    </form>
+                  </div>
+                </div>
+              ) : null}
+
+              {pending ? <TypingDots /> : null}
             </>
           )}
         </div>
@@ -465,7 +649,20 @@ export function JuiceIdeaChatWorkspace({
 
       <div className="composer-area">
         <div className="composer-inner">
-          <div className="composer-box">
+          {composerMode === "answer" && activeItem ? (
+            <div className="composer-context">
+              <span className="composer-context-label">
+                Answering Q{activeIndex + 1} of {totalQuestions}
+              </span>
+              <span className="composer-context-q">{activeItem.question}</span>
+            </div>
+          ) : null}
+          <div className={`composer-box${pending ? " composer-box--busy" : ""}`}>
+            <div
+              className="composer-progress"
+              style={{ width: `${progressPct}%` }}
+              aria-hidden="true"
+            />
             <textarea
               ref={composerRef}
               className="composer-textarea"
@@ -508,18 +705,20 @@ export function JuiceIdeaChatWorkspace({
                 ) : null}
               </div>
               <div className="composer-right">
-                <form action={briefAction}>
-                  <input type="hidden" name="project_id" value={project.id} />
-                  <input type="hidden" name="allow_partial" value="1" />
-                  <button
-                    type="submit"
-                    className="btn-pill btn-outline"
-                    style={{ padding: "7px 13px", fontSize: "12px" }}
-                    disabled={briefPending || !initialIdea.trim()}
-                  >
-                    <span>Analyze now</span>
-                  </button>
-                </form>
+                {composerMode !== "capture" ? (
+                  <form action={briefAction}>
+                    <input type="hidden" name="project_id" value={project.id} />
+                    <input type="hidden" name="allow_partial" value="1" />
+                    <button
+                      type="submit"
+                      className="btn-pill btn-outline"
+                      style={{ padding: "7px 13px", fontSize: "12px" }}
+                      disabled={briefPending || !initialIdea.trim()}
+                    >
+                      <span>Analyze now</span>
+                    </button>
+                  </form>
+                ) : null}
                 <button
                   type="button"
                   className="send-btn"
@@ -527,10 +726,14 @@ export function JuiceIdeaChatWorkspace({
                   disabled={pending || composerMode === "done" || !draft.trim()}
                   onClick={() => handleSend()}
                 >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="19" x2="12" y2="5" />
-                    <polyline points="5 12 12 5 19 12" />
-                  </svg>
+                  {pending ? (
+                    <span className="send-spinner" aria-hidden="true" />
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="12" y1="19" x2="12" y2="5" />
+                      <polyline points="5 12 12 5 19 12" />
+                    </svg>
+                  )}
                 </button>
               </div>
             </div>
@@ -539,6 +742,10 @@ export function JuiceIdeaChatWorkspace({
             Provisional scoping · Student approval required before Stage 3 Literature.
           </div>
         </div>
+      </div>
+
+      <div className={`toast${toast ? " show" : ""}`} role="status" aria-live="polite">
+        {toast}
       </div>
 
       <JuiceHistoryDrawer

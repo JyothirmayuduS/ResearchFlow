@@ -15,10 +15,11 @@ from .provider import (
     orchestration_strategy,
     response_meta,
     run_brief,
+    run_chat,
     run_clarify,
     run_questions,
 )
-from .schemas import BriefRequest, ClarifyRequest, QuestionsRequest
+from .schemas import BriefRequest, ChatRequest, ClarifyRequest, QuestionsRequest
 
 app = FastAPI(
     title="ResearchFlow research-ai",
@@ -78,6 +79,16 @@ def idea_clarify(
     _: None = Depends(verify_token),
 ):
     payload = run_clarify(req).model_dump()
+    payload["_meta"] = _meta()
+    return payload
+
+
+@app.post("/v1/idea/chat")
+def idea_chat(
+    req: ChatRequest,
+    _: None = Depends(verify_token),
+):
+    payload = run_chat(req).model_dump()
     payload["_meta"] = _meta()
     return payload
 

@@ -11,6 +11,7 @@ import {
   getProfile,
   getProject,
   listClarifications,
+  listIdeaChatMessages,
   listProjectInputs,
   listQuestionsForLatestSetVersion,
 } from "@/lib/data";
@@ -27,6 +28,7 @@ export default async function ProjectIdeaPage({
   const [
     latestInput,
     projectInputs,
+    chatMessages,
     clarifications,
     profile,
     clarifySummary,
@@ -35,6 +37,7 @@ export default async function ProjectIdeaPage({
   ] = await Promise.all([
     getLatestProjectInput(id),
     listProjectInputs(id),
+    listIdeaChatMessages(id),
     listClarifications(id),
     getProfile(),
     getLatestClarifySummary(id),
@@ -77,6 +80,7 @@ export default async function ProjectIdeaPage({
         project={project}
         initialIdea={initialIdea}
         projectInputs={projectInputs}
+        chatMessages={chatMessages}
         clarifications={clarifications}
         clarifySummary={clarifySummary}
         studentName={studentName}

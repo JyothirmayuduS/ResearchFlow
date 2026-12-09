@@ -61,3 +61,20 @@ class QuestionsRequest(BaseModel):
 
 class QuestionsOutput(ModuleMeta):
     output: dict
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatRequest(BaseModel):
+    raw_idea: str
+    domain: str | None = None
+    project_title: str | None = None
+    messages: list[ChatMessage] = Field(default_factory=list)
+    user_message: str
+
+
+class ChatOutput(ModuleMeta):
+    output: dict

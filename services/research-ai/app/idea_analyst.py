@@ -5,6 +5,8 @@ from .schemas import (
     BriefBody,
     BriefOutput,
     BriefRequest,
+    ChatOutput,
+    ChatRequest,
     ClarifyOutput,
     ClarifyRequest,
     QuestionsOutput,
@@ -115,6 +117,42 @@ def brief(req: BriefRequest) -> BriefOutput:
                 ),
             ).model_dump(),
         },
+    )
+
+
+def chat(req: ChatRequest) -> ChatOutput:
+    topic = (req.raw_idea or "").strip()[:160] or "this research idea"
+    msg = (req.user_message or "").strip()
+    first_turn = not any(m.role == "assistant" for m in req.messages)
+    if first_turn:
+        reply = (
+            f"Great seed idea — “{topic}”. Here’s a useful way to think about it.\n\n"
+            "What makes this interesting as research (not just a product build) is the chance "
+            "to define a clear problem, pick a measurable outcome, and compare against a simple "
+            "baseline. A strong first framing is: who is helped, what signal or data you can "
+            "observe, and what “better” means in one sentence.\n\n"
+            "Ask me anything about uniqueness, accuracy targets, methods, datasets, ethics, or "
+            "how to turn this into a short research plan — I’ll answer specifically for your idea."
+        )
+    else:
+        reply = (
+            f"On “{topic}”, regarding: {msg[:240]}\n\n"
+            "Here’s a concrete take: treat uniqueness as (1) the setting or population, "
+            "(2) the signals/features you use, and (3) the evaluation protocol — not a vague "
+            "claim of being first. For accuracy, pick a metric that matches the decision "
+            "(e.g. sensitivity for safety-critical detection, F1 for imbalanced classes) and "
+            "state a baseline (rule-based or simple ML) before aiming for SOTA numbers.\n\n"
+            "If you share constraints (time, sensors, data access), I can narrow methods and "
+            "a realistic target range for a student project."
+        )
+    return ChatOutput(
+        status="ok",
+        evidence_refs=[],
+        warnings=[
+            "Conversational coaching only — not a substitute for literature review or clinical advice."
+        ],
+        confidence=0.55,
+        output={"reply": reply},
     )
 
 

@@ -5,7 +5,13 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { BriefBodySchema } from "@/lib/idea-contracts";
 import { isClarificationPending } from "@/lib/clarification";
-import { runBrief, runClarify, runQuestions, wakeResearchAi } from "@/lib/research-ai";
+import {
+  runBrief,
+  runChat,
+  runClarify,
+  runQuestions,
+  wakeResearchAi,
+} from "@/lib/research-ai";
 
 export type IdeaActionState = {
   error?: string;
@@ -275,13 +281,131 @@ export async function submitClarificationAnswers(
   return { success: "Answers saved. You can generate a research brief." };
 }
 
+async function insertChatTurn(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  projectId: string,
+  userId: string,
+  role: "user" | "assistant",
+  content: string,
+) {
+  const requestId = `chat-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const snapshot = { chat: true, role, content };
+  await supabase.from("idea_runs").insert({
+    project_id: projectId,
+    phase: "clarify",
+    status: "succeeded",
+    request_id: requestId,
+    input_snapshot: snapshot,
+    output_snapshot: snapshot,
+    created_by: userId,
+    finished_at: new Date().toISOString(),
+  });
+}
+
+/** ChatGPT-style free-form turn: show the user message, then a real assistant reply. */
+export async function sendIdeaChatMessage(
+  _prev: IdeaActionState,
+  formData: FormData,
+): Promise<IdeaActionState> {
+  const projectId = String(formData.get("project_id") || "");
+  const userMessage = String(
+    formData.get("message") || formData.get("raw_idea") || "",
+  ).trim();
+  if (!projectId) return { error: "Missing project." };
+  if (!userMessage) return { error: "Type a message first." };
+
+  const { supabase, user } = await requireUser();
+  const { data: project } = await supabase
+    .from("research_projects")
+    .select("*")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!project) return { error: "Project not found." };
+
+  const { data: latestInput } = await supabase
+    .from("project_inputs")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const rawIdea =
+    latestInput?.raw_idea ||
+    project.description ||
+    project.title ||
+    userMessage;
+
+  const { data: priorRuns } = await supabase
+    .from("idea_runs")
+    .select("input_snapshot, created_at")
+    .eq("project_id", projectId)
+    .eq("phase", "clarify")
+    .eq("status", "succeeded")
+    .order("created_at", { ascending: true });
+
+  const history: { role: "user" | "assistant"; content: string }[] = [];
+  for (const row of priorRuns || []) {
+    const snap = row.input_snapshot as
+      | { chat?: boolean; role?: string; content?: string }
+      | null;
+    if (!snap?.chat) continue;
+    if (snap.role !== "user" && snap.role !== "assistant") continue;
+    const content = String(snap.content || "").trim();
+    if (!content) continue;
+    history.push({ role: snap.role, content });
+  }
+
+  await insertChatTurn(supabase, projectId, user.id, "user", userMessage);
+
+  try {
+    const { result, provider, model, prompt_version } = await runChat({
+      raw_idea: rawIdea,
+      domain: project.domain,
+      project_title: project.title,
+      messages: history,
+      user_message: userMessage,
+    });
+
+    await supabase.from("ai_runs").insert({
+      project_id: projectId,
+      module: "idea_analyst",
+      provider,
+      model,
+      prompt_version,
+    });
+
+    await insertChatTurn(
+      supabase,
+      projectId,
+      user.id,
+      "assistant",
+      result.output.reply,
+    );
+
+    await supabase
+      .from("research_projects")
+      .update({ workflow_status: "clarifying" })
+      .eq("id", projectId);
+
+    await writeAudit(supabase, user.id, projectId, "idea.chat.replied");
+    revalidateIdeaPaths(projectId);
+    return { success: "Reply ready." };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : "Idea Analyst chat failed.",
+    };
+  }
+}
+
 export async function beginIdeaAnalystChat(
   prev: IdeaActionState,
   formData: FormData,
 ): Promise<IdeaActionState> {
   const saved = await saveIdea(prev, formData);
   if (saved.error) return saved;
-  return startClarification(prev, formData);
+  // ChatGPT mode: conversational reply (not a clarification quiz).
+  return sendIdeaChatMessage(prev, formData);
 }
 
 export async function answerClarificationItem(

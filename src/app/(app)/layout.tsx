@@ -3,6 +3,7 @@ import { JuiceAppShell } from "@/components/juice-workspace/juice-app-shell";
 import { getProfile, listProjects, requireUser } from "@/lib/data";
 import { getSupabaseEnv } from "@/lib/supabase/env";
 import "@/components/juice-workspace/juice-idea-analyst-chat.css";
+import "@/components/juice-workspace/juice-shell-dashboard.css";
 
 export default async function AppLayout({
   children,

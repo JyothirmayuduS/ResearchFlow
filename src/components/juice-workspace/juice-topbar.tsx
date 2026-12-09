@@ -23,6 +23,8 @@ export function JuiceTopbar({
   const projectMatch = pathname.match(/^\/projects\/([^/]+)(?:\/(.*))?$/);
   const projectId = projectMatch?.[1];
   const sub = projectMatch?.[2] || "";
+  const isHome = pathname === "/home" || pathname === "/";
+  const isProjectsIndex = pathname === "/projects";
   const subLabel =
     sub === "idea"
       ? "Idea Analyst"
@@ -32,9 +34,11 @@ export function JuiceTopbar({
           ? "Research questions"
           : sub === "history"
             ? "Version history"
-            : sub
-              ? sub
-              : "Overview";
+            : sub === "edit"
+              ? "Edit"
+              : sub
+                ? sub
+                : "Overview";
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -63,21 +67,22 @@ export function JuiceTopbar({
           </svg>
         </button>
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <Link href="/projects">My Projects</Link>
-          {projectId ? (
+          {isHome ? (
+            <span className="breadcrumb-current">Home</span>
+          ) : isProjectsIndex ? (
+            <span className="breadcrumb-current">My Projects</span>
+          ) : projectId ? (
             <>
+              <Link href="/projects">My Projects</Link>
               <span className="breadcrumb-sep">/</span>
               <Link href={`/projects/${projectId}`}>
-                ← {workspace?.projectTitle || "Project"}
+                {workspace?.projectTitle || "Project"}
               </Link>
               <span className="breadcrumb-sep">/</span>
               <span className="breadcrumb-current">{subLabel}</span>
             </>
           ) : (
-            <>
-              <span className="breadcrumb-sep">/</span>
-              <span className="breadcrumb-current">Workspace</span>
-            </>
+            <span className="breadcrumb-current">Workspace</span>
           )}
         </nav>
       </div>

@@ -2,7 +2,6 @@
 
 import { useTransition } from "react";
 import { archiveProject, deleteProject } from "@/lib/actions/projects";
-import { Button } from "@/components/ui/button";
 
 export function ProjectActions({
   projectId,
@@ -14,11 +13,11 @@ export function ProjectActions({
   const [pending, start] = useTransition();
 
   return (
-    <div className="flex flex-wrap gap-2">
+    <>
       {status !== "archived" ? (
-        <Button
+        <button
           type="button"
-          variant="outline"
+          className="rf-btn rf-btn-outline"
           disabled={pending}
           onClick={() =>
             start(async () => {
@@ -27,13 +26,12 @@ export function ProjectActions({
           }
         >
           Archive
-        </Button>
+        </button>
       ) : null}
-      <Button
+      <button
         type="button"
-        variant="ghost"
+        className="rf-btn rf-btn-danger"
         disabled={pending}
-        className="text-red-700 hover:bg-red-50"
         onClick={() => {
           if (!confirm("Delete this project permanently?")) return;
           start(async () => {
@@ -42,7 +40,7 @@ export function ProjectActions({
         }}
       >
         Delete
-      </Button>
-    </div>
+      </button>
+    </>
   );
 }

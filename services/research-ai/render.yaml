@@ -1,5 +1,6 @@
 # Optional one-click style config for Render (or similar).
-# Snappy Idea Analyst chat: ORCHESTRATION_MODE=fast (default) + GROQ_API_KEY when possible.
+# Snappy Idea Analyst chat: ORCHESTRATION_MODE=race (default) + multiple free keys
+# (GROQ_API_KEY + GEMINI_API_KEY + …) so providers race; first valid wins.
 # Opt-in panel: ORCHESTRATION_MODE=panel + OPENROUTER_API_KEY and/or HF_TOKEN.
 services:
   - type: web
@@ -15,7 +16,7 @@ services:
       - key: AI_MODE
         value: live
       - key: ORCHESTRATION_MODE
-        value: fast
+        value: race
       - key: AI_PROVIDER
         sync: false
       - key: GROQ_API_KEY

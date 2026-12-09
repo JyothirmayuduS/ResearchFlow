@@ -44,8 +44,11 @@ export default async function ProjectQuestionsPage({
         ) : null}
       </div>
       <p className="mb-8 max-w-2xl text-sm text-neutral-600">
-        Edit and approve research questions. Literature search remains locked until a
-        later stage.
+        Advanced editor for research questions. Prefer drafting in{" "}
+        <Link href={`/projects/${project.id}/idea`} className="font-semibold underline-offset-4 hover:underline">
+          Idea Analyst chat
+        </Link>
+        . Literature search stays locked until a later stage.
       </p>
 
       <ProjectWorkflowNav

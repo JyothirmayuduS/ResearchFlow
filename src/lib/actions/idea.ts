@@ -464,7 +464,8 @@ export async function generateBrief(
 
     await writeAudit(supabase, user.id, projectId, "brief.generated");
     revalidateIdeaPaths(projectId);
-    redirect(`/projects/${projectId}/brief`);
+    // Stay in Idea Analyst chat (ChatGPT-style) — form pages remain secondary.
+    redirect(`/projects/${projectId}/idea`);
   } catch (err) {
     await supabase
       .from("idea_runs")
@@ -850,7 +851,7 @@ export async function generateQuestions(
 
     await writeAudit(supabase, user.id, projectId, "questions.generated");
     revalidateIdeaPaths(projectId);
-    redirect(`/projects/${projectId}/questions`);
+    redirect(`/projects/${projectId}/idea`);
   } catch (err) {
     await supabase
       .from("idea_runs")

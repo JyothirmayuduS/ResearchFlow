@@ -67,31 +67,30 @@ export function fixtureClarify(rawIdea: string, domain?: string | null): Clarify
     ],
     confidence: 0.45,
     output: {
-      summary: `Working understanding: explore “${topic}”${domain ? ` in ${domain}` : ""} as a candidate research direction.`,
+      summary:
+        `I hear you wanting to explore “${topic}”${domain ? ` in ${domain}` : ""}. ` +
+        "That is a real research seed — you do not need a perfect plan yet. We can shape it " +
+        "together in chat: start from what you care about, then tighten scope.\n\n" +
+        "A promising first cut is often: one setting, one measurable outcome, and one constraint. " +
+        "Reply with whatever you know — rough guesses are fine — or skip and we can draft a " +
+        "provisional brief from the idea alone.",
       questions: [
         {
           sort_order: 0,
-          question: "Who is the primary stakeholder or beneficiary of this research?",
-          required: true,
+          question:
+            "If you had to pick one person or group this should help first, who feels closest?",
+          required: false,
         },
         {
           sort_order: 1,
-          question: "What concrete problem or failure mode are you trying to improve?",
-          required: true,
+          question:
+            "What would a small win look like for a first study (even if imperfect)?",
+          required: false,
         },
         {
           sort_order: 2,
-          question: "What data, code, or prior work do you already have access to?",
-          required: true,
-        },
-        {
-          sort_order: 3,
-          question: "What would count as a successful outcome for a first study?",
-          required: true,
-        },
-        {
-          sort_order: 4,
-          question: "Any hard constraints (time, compute, ethics, domain)?",
+          question:
+            "Any hard limits I should respect (weeks available, no GPU, ethics, classroom data)?",
           required: false,
         },
       ],

@@ -13,7 +13,7 @@ from .schemas import (
 
 
 def clarify(req: ClarifyRequest) -> ClarifyOutput:
-    topic = (req.raw_idea or "").strip()[:120] or "this research idea"
+    topic = (req.raw_idea or "").strip()[:160] or "this research idea"
     domain = f" in {req.domain}" if req.domain else ""
     return ClarifyOutput(
         status="needs_input",
@@ -24,31 +24,34 @@ def clarify(req: ClarifyRequest) -> ClarifyOutput:
         ],
         confidence=0.45,
         output={
-            "summary": f'Working understanding: explore “{topic}”{domain} as a candidate research direction.',
+            "summary": (
+                f"I hear you wanting to explore “{topic}”{domain}. That is a real research seed — "
+                "you do not need a perfect plan yet. We can shape it together the same way you would "
+                "with a coach in chat: start from what you care about, then tighten scope.\n\n"
+                "A promising first cut is often: pick one setting, one measurable outcome, and one "
+                "constraint (time, data, or hardware). Reply with whatever you know — even rough "
+                "guesses are fine — or skip and we will draft a provisional brief from the idea alone."
+            ),
             "questions": [
                 {
                     "sort_order": 0,
-                    "question": "Who is the primary stakeholder or beneficiary of this research?",
-                    "required": True,
+                    "question": (
+                        "If you had to pick one person or group this should help first, who feels closest?"
+                    ),
+                    "required": False,
                 },
                 {
                     "sort_order": 1,
-                    "question": "What concrete problem or failure mode are you trying to improve?",
-                    "required": True,
+                    "question": (
+                        "What would a small win look like for a first study (even if imperfect)?"
+                    ),
+                    "required": False,
                 },
                 {
                     "sort_order": 2,
-                    "question": "What data, code, or prior work do you already have access to?",
-                    "required": True,
-                },
-                {
-                    "sort_order": 3,
-                    "question": "What would count as a successful outcome for a first study?",
-                    "required": True,
-                },
-                {
-                    "sort_order": 4,
-                    "question": "Any hard constraints (time, compute, ethics, domain)?",
+                    "question": (
+                        "Any hard limits I should respect (weeks available, no GPU, ethics, classroom data)?"
+                    ),
                     "required": False,
                 },
             ],

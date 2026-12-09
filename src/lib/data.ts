@@ -122,6 +122,28 @@ export async function listClarifications(
   return (data || []) as ClarificationItem[];
 }
 
+/** Coaching summary from the latest succeeded clarify run (ChatGPT-style prose). */
+export async function getLatestClarifySummary(
+  projectId: string,
+): Promise<string | null> {
+  const { supabase } = await requireUser();
+  const { data } = await supabase
+    .from("idea_runs")
+    .select("output_snapshot")
+    .eq("project_id", projectId)
+    .eq("phase", "clarify")
+    .eq("status", "succeeded")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const snap = data?.output_snapshot as
+    | { output?: { summary?: string } }
+    | null
+    | undefined;
+  const summary = snap?.output?.summary?.trim();
+  return summary || null;
+}
+
 export async function getLatestBrief(
   projectId: string,
 ): Promise<ResearchBrief | null> {

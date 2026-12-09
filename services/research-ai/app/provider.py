@@ -551,7 +551,11 @@ def live_http_error(exc: LiveProviderError) -> HTTPException:
 CLARIFY_SCHEMA = (
     'Shape: {"status":"needs_input","evidence_refs":[],"warnings":[string],'
     '"confidence":0-1,"output":{"summary":string,"questions":[{"sort_order":int,'
-    '"question":string,"required":bool}]}} with 4-6 questions.'
+    '"question":string,"required":bool}]}} . '
+    "summary MUST be 2-4 warm coaching paragraphs: mirror the student's idea in plain "
+    "language, name 1-2 promising directions, and invite collaboration — never quiz or "
+    "lecture. Ask only 2-3 short follow-ups (most optional=false only when truly blocking). "
+    "Questions should feel like a peer helping them figure the project out, not an exam."
 )
 
 BRIEF_SCHEMA = (
@@ -589,11 +593,16 @@ def _run_with_validate(
 def run_clarify(req: ClarifyRequest) -> ClarifyOutput:
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
-        f"Idea:\n{req.raw_idea}"
+        f"Idea:\n{req.raw_idea}\n\n"
+        "The student came here because they are unsure what to build. "
+        "Coach them like ChatGPT: affirm the seed idea, help them discover direction, "
+        "do not make them feel ignorant."
     )
     try:
         raw = _llm_json(
-            "You are ResearchFlow Idea Analyst (clarification phase) lead synthesizer.",
+            "You are ResearchFlow Idea Analyst — a supportive research coach in a chat. "
+            "Sound like ChatGPT helping a student shape an idea: curious, concrete, "
+            "collaborative. Never interrogate. Prefer suggestions over demands.",
             user,
             CLARIFY_SCHEMA,
             "clarify",

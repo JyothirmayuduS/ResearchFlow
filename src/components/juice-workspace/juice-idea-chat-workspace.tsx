@@ -679,6 +679,25 @@ export function JuiceIdeaChatWorkspace({
     !hasCoachingAfterLatestIdea &&
     !activeItem;
 
+  // Keep the brief in place, but put newer turns (and the active prompt) BELOW it
+  // so Enter replies don't land mid-thread above the brief and look "vanished".
+  const briefAt = brief?.created_at || "";
+  const { timelineBefore, timelineAfter } = useMemo(() => {
+    if (!showBriefInChat || !briefAt) {
+      return { timelineBefore: timeline, timelineAfter: [] as typeof timeline };
+    }
+    const before: typeof timeline = [];
+    const after: typeof timeline = [];
+    for (const event of timeline) {
+      const forceAfter =
+        Boolean(event.at && event.at > briefAt) ||
+        (event.kind === "question" && event.isActive);
+      if (forceAfter) after.push(event);
+      else before.push(event);
+    }
+    return { timelineBefore: before, timelineAfter: after };
+  }, [timeline, briefAt, showBriefInChat]);
+
   const placeholder =
     composerMode === "capture"
       ? "Describe your research idea — rough is fine…"
@@ -686,12 +705,13 @@ export function JuiceIdeaChatWorkspace({
         ? "Reply in your own words…"
         : "Tell me more, or ask me to reshape the idea…";
 
+  const endRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [
-    timeline.length,
+    timelineBefore.length,
+    timelineAfter.length,
     showThinking,
     draft.length === 0,
     brief?.id,
@@ -818,6 +838,109 @@ export function JuiceIdeaChatWorkspace({
     briefAction(formData);
   }
 
+  function renderTimelineEvent(event: TimelineEvent) {
+    if (event.kind === "idea") {
+      return (
+        <UserTurn
+          key={event.key}
+          text={event.text}
+          studentName={studentName}
+        />
+      );
+    }
+    if (event.kind === "summary") {
+      return (
+        <AssistantTurn
+          key={event.key}
+          actions={
+            <MessageActions
+              copyText={event.text}
+              shareTitle={`${project.title} · coaching notes`}
+              onRetry={retryClarify}
+              onToast={flashToast}
+              disabled={pending}
+            />
+          }
+        >
+          {event.text.split(/\n\n+/).map((para) => (
+            <p key={para.slice(0, 48)} className="gpt-prose">
+              {para}
+            </p>
+          ))}
+        </AssistantTurn>
+      );
+    }
+    if (event.kind === "question") {
+      return (
+        <AssistantTurn
+          key={event.key}
+          actions={
+            <MessageActions
+              copyText={event.item.question}
+              shareTitle={`${project.title} · coaching prompt`}
+              onToast={flashToast}
+              disabled={pending}
+            />
+          }
+        >
+          {event.bridge === "skip" ? (
+            <p className="gpt-prose gpt-prose--soft">
+              Totally fine — we can leave that open.
+            </p>
+          ) : null}
+          {event.bridge === "answer" ? (
+            <p className="gpt-prose gpt-prose--soft">
+              Nice — building on that:
+            </p>
+          ) : null}
+          <p className="gpt-prose gpt-prose--question">
+            {event.item.question}
+            {!event.item.required ? (
+              <span className="gpt-optional"> · optional</span>
+            ) : null}
+          </p>
+          {event.isActive ? (
+            <div className="gpt-inline-actions">
+              <button
+                type="button"
+                className="gpt-chip"
+                disabled={pending}
+                onClick={skipActive}
+              >
+                Skip
+              </button>
+              <button
+                type="button"
+                className="gpt-chip"
+                disabled={briefPending || pending}
+                onClick={draftBriefNow}
+              >
+                Draft brief from what we have
+              </button>
+            </div>
+          ) : null}
+        </AssistantTurn>
+      );
+    }
+    if (event.kind === "answer") {
+      return (
+        <UserTurn
+          key={event.key}
+          text={event.text}
+          studentName={studentName}
+        />
+      );
+    }
+    return (
+      <UserTurn
+        key={event.key}
+        text="Skipped for now"
+        studentName={studentName}
+        muted
+      />
+    );
+  }
+
   function skipActive() {
     if (!activeItem || pending) return;
     beginThinking();
@@ -941,108 +1064,7 @@ export function JuiceIdeaChatWorkspace({
             </div>
           ) : (
             <>
-              {timeline.map((event) => {
-                if (event.kind === "idea") {
-                  return (
-                    <UserTurn
-                      key={event.key}
-                      text={event.text}
-                      studentName={studentName}
-                    />
-                  );
-                }
-                if (event.kind === "summary") {
-                  return (
-                    <AssistantTurn
-                      key={event.key}
-                      actions={
-                        <MessageActions
-                          copyText={event.text}
-                          shareTitle={`${project.title} · coaching notes`}
-                          onRetry={retryClarify}
-                          onToast={flashToast}
-                          disabled={showThinking}
-                        />
-                      }
-                    >
-                      {event.text.split(/\n\n+/).map((para) => (
-                        <p key={para.slice(0, 48)} className="gpt-prose">
-                          {para}
-                        </p>
-                      ))}
-                    </AssistantTurn>
-                  );
-                }
-                if (event.kind === "question") {
-                  return (
-                    <AssistantTurn
-                      key={event.key}
-                      actions={
-                        <MessageActions
-                          copyText={event.item.question}
-                          shareTitle={`${project.title} · coaching prompt`}
-                          onToast={flashToast}
-                          disabled={showThinking}
-                        />
-                      }
-                    >
-                      {event.bridge === "skip" ? (
-                        <p className="gpt-prose gpt-prose--soft">
-                          Totally fine — we can leave that open.
-                        </p>
-                      ) : null}
-                      {event.bridge === "answer" ? (
-                        <p className="gpt-prose gpt-prose--soft">
-                          Nice — building on that:
-                        </p>
-                      ) : null}
-                      <p className="gpt-prose gpt-prose--question">
-                        {event.item.question}
-                        {!event.item.required ? (
-                          <span className="gpt-optional"> · optional</span>
-                        ) : null}
-                      </p>
-                      {event.isActive ? (
-                        <div className="gpt-inline-actions">
-                          <button
-                            type="button"
-                            className="gpt-chip"
-                            disabled={pending}
-                            onClick={skipActive}
-                          >
-                            Skip
-                          </button>
-                          <button
-                            type="button"
-                            className="gpt-chip"
-                            disabled={briefPending || pending}
-                            onClick={draftBriefNow}
-                          >
-                            Draft brief from what we have
-                          </button>
-                        </div>
-                      ) : null}
-                    </AssistantTurn>
-                  );
-                }
-                if (event.kind === "answer") {
-                  return (
-                    <UserTurn
-                      key={event.key}
-                      text={event.text}
-                      studentName={studentName}
-                    />
-                  );
-                }
-                return (
-                  <UserTurn
-                    key={event.key}
-                    text="Skipped for now"
-                    studentName={studentName}
-                    muted
-                  />
-                );
-              })}
+              {timelineBefore.map((event) => renderTimelineEvent(event))}
 
               {showKickoff ? (
                 <AssistantTurn
@@ -1255,7 +1277,10 @@ export function JuiceIdeaChatWorkspace({
                 </AssistantTurn>
               ) : null}
 
+              {timelineAfter.map((event) => renderTimelineEvent(event))}
+
               {showThinking ? <ThinkingRow /> : null}
+              <div ref={endRef} aria-hidden="true" />
             </>
           )}
         </div>

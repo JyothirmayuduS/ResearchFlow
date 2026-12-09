@@ -11,6 +11,7 @@ import {
   getProfile,
   getProject,
   listClarifications,
+  listProjectInputs,
   listQuestionsForLatestSetVersion,
 } from "@/lib/data";
 
@@ -23,15 +24,23 @@ export default async function ProjectIdeaPage({
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [latestInput, clarifications, profile, clarifySummary, brief, questionSet] =
-    await Promise.all([
-      getLatestProjectInput(id),
-      listClarifications(id),
-      getProfile(),
-      getLatestClarifySummary(id),
-      getLatestBrief(id),
-      getLatestQuestionSet(id),
-    ]);
+  const [
+    latestInput,
+    projectInputs,
+    clarifications,
+    profile,
+    clarifySummary,
+    brief,
+    questionSet,
+  ] = await Promise.all([
+    getLatestProjectInput(id),
+    listProjectInputs(id),
+    listClarifications(id),
+    getProfile(),
+    getLatestClarifySummary(id),
+    getLatestBrief(id),
+    getLatestQuestionSet(id),
+  ]);
 
   const questions = questionSet
     ? await listQuestionsForLatestSetVersion(questionSet.id)
@@ -67,6 +76,7 @@ export default async function ProjectIdeaPage({
       <JuiceIdeaChatWorkspace
         project={project}
         initialIdea={initialIdea}
+        projectInputs={projectInputs}
         clarifications={clarifications}
         clarifySummary={clarifySummary}
         studentName={studentName}

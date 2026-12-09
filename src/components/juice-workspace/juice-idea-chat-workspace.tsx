@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import ReactMarkdown from "react-markdown";
 import {
   JuiceHistoryDrawer,
   type JuiceHistoryItem,
@@ -653,11 +654,9 @@ export function JuiceIdeaChatWorkspace({
                       />
                     }
                   >
-                    {msg.content.split(/\n\n+/).map((para) => (
-                      <p key={para.slice(0, 64)} className="gpt-prose">
-                        {para}
-                      </p>
-                    ))}
+                    <div className="gpt-prose gpt-md">
+                      <ReactMarkdown>{msg.content}</ReactMarkdown>
+                    </div>
                   </AssistantTurn>
                 ),
               )}

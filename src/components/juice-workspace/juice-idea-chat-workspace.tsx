@@ -7,6 +7,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type FormEvent,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import {
@@ -364,6 +366,7 @@ export function JuiceIdeaChatWorkspace({
   const scrollRef = useRef<HTMLElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const pendingWas = useRef(false);
+  const sendLockRef = useRef(false);
   const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heldRef = useRef({
     inputs: projectInputs,
@@ -503,6 +506,30 @@ export function JuiceIdeaChatWorkspace({
       }
     };
   }, [pending]);
+
+  // Unlock send after the in-flight action finishes (or never started).
+  useEffect(() => {
+    if (!pending) sendLockRef.current = false;
+  }, [pending]);
+
+  // Safety net: never leave the thread blank behind a stuck "Thinking…" row.
+  useEffect(() => {
+    if (!thinking || pending) return;
+    const t = window.setTimeout(() => {
+      const latest = latestServerRef.current;
+      setHeldIdea(latest.initialIdea);
+      setHeldInputs(latest.projectInputs);
+      setHeldItems(latest.clarifications);
+      heldRef.current = {
+        idea: latest.initialIdea,
+        inputs: latest.projectInputs,
+        items: latest.clarifications,
+      };
+      pendingWas.current = false;
+      setThinking(false);
+    }, 8000);
+    return () => window.clearTimeout(t);
+  }, [thinking, pending]);
 
   const idea = pending || thinking ? heldIdea : initialIdea;
   const inputs = pending || thinking ? heldInputs : projectInputs;
@@ -648,7 +675,6 @@ export function JuiceIdeaChatWorkspace({
   const showQuestionsInChat = Boolean(questionSet && questions.length);
   const showKickoff =
     !isEmpty &&
-    !showThinking &&
     !showBriefInChat &&
     !hasCoachingAfterLatestIdea &&
     !activeItem;
@@ -710,43 +736,26 @@ export function JuiceIdeaChatWorkspace({
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 24), 200)}px`;
   }
 
+  function isSendEnter(e: KeyboardEvent) {
+    if (e.shiftKey) return false;
+    // Grammarly / IME: only skip while composing — not every keyCode 229.
+    if (e.nativeEvent.isComposing) return false;
+    return e.key === "Enter" || e.code === "Enter";
+  }
+
   function handleSend() {
     const text = draft.trim();
-    // Block double-send while a server action is in flight — never lock typing.
-    if (!text || pending) return;
+    // Sync lock beats React pending (Enter key-repeat was firing 3× before pending flipped).
+    if (!text || pending || sendLockRef.current) return;
+    sendLockRef.current = true;
+    setDraft("");
+    requestAnimationFrame(() => resizeComposer());
 
     const formData = new FormData();
     formData.set("project_id", project.id);
     formData.set("raw_idea", text);
     if (project.domain) formData.set("domain_hint", project.domain);
 
-    if (composerMode === "capture" || composerMode === "revise" || composerMode === "open") {
-      // Keep prior turns on screen and append the new user message immediately.
-      const baseInputs = thinking ? heldInputs : projectInputs;
-      const optimistic: ProjectInput = {
-        id: `local-${Date.now()}`,
-        project_id: project.id,
-        source: "manual",
-        raw_idea: text,
-        domain_hint: project.domain || null,
-        created_by: null,
-        created_at: new Date().toISOString(),
-      };
-      const nextInputs = [...baseInputs, optimistic];
-      const snapItems = thinking ? heldItems : clarifications;
-      if (revealTimer.current) {
-        clearTimeout(revealTimer.current);
-        revealTimer.current = null;
-      }
-      heldRef.current = { idea: text, inputs: nextInputs, items: snapItems };
-      setHeldIdea(text);
-      setHeldInputs(nextInputs);
-      setHeldItems(snapItems);
-      setThinking(true);
-      beginAction(formData);
-      setDraft("");
-      return;
-    }
     if (composerMode === "answer" && activeItem) {
       const snapIdea = thinking ? heldIdea : initialIdea;
       const snapInputs = thinking ? heldInputs : projectInputs;
@@ -772,8 +781,41 @@ export function JuiceIdeaChatWorkspace({
       formData.set("item_id", activeItem.id);
       formData.set("answer", text);
       answerAction(formData);
-      setDraft("");
+      return;
     }
+
+    // capture / revise / open — append idea and keep the full transcript on screen.
+    const baseInputs = thinking ? heldInputs : projectInputs;
+    const optimistic: ProjectInput = {
+      id: `local-${Date.now()}`,
+      project_id: project.id,
+      source: "manual",
+      raw_idea: text,
+      domain_hint: project.domain || null,
+      created_by: null,
+      created_at: new Date().toISOString(),
+    };
+    const nextInputs = [...baseInputs, optimistic];
+    const snapItems = thinking ? heldItems : clarifications;
+    if (revealTimer.current) {
+      clearTimeout(revealTimer.current);
+      revealTimer.current = null;
+    }
+    heldRef.current = { idea: text, inputs: nextInputs, items: snapItems };
+    setHeldIdea(text);
+    setHeldInputs(nextInputs);
+    setHeldItems(snapItems);
+    setThinking(true);
+    beginAction(formData);
+  }
+
+  function draftBriefNow() {
+    if (pending || isEmpty) return;
+    beginThinking();
+    const formData = new FormData();
+    formData.set("project_id", project.id);
+    formData.set("allow_partial", "1");
+    briefAction(formData);
   }
 
   function skipActive() {
@@ -960,27 +1002,24 @@ export function JuiceIdeaChatWorkspace({
                           <span className="gpt-optional"> · optional</span>
                         ) : null}
                       </p>
-                      {event.isActive && !showThinking ? (
+                      {event.isActive ? (
                         <div className="gpt-inline-actions">
                           <button
                             type="button"
                             className="gpt-chip"
-                            disabled={showThinking}
+                            disabled={pending}
                             onClick={skipActive}
                           >
                             Skip
                           </button>
-                          <form action={briefAction} onSubmit={() => beginThinking()}>
-                            <input type="hidden" name="project_id" value={project.id} />
-                            <input type="hidden" name="allow_partial" value="1" />
-                            <button
-                              type="submit"
-                              className="gpt-chip"
-                              disabled={briefPending}
-                            >
-                              Draft brief from what we have
-                            </button>
-                          </form>
+                          <button
+                            type="button"
+                            className="gpt-chip"
+                            disabled={briefPending || pending}
+                            onClick={draftBriefNow}
+                          >
+                            Draft brief from what we have
+                          </button>
                         </div>
                       ) : null}
                     </AssistantTurn>
@@ -1050,7 +1089,6 @@ export function JuiceIdeaChatWorkspace({
 
               {!activeItem &&
               totalQuestions > 0 &&
-              !showThinking &&
               !showBriefInChat &&
               hasCoachingAfterLatestIdea ? (
                 <AssistantTurn
@@ -1060,7 +1098,7 @@ export function JuiceIdeaChatWorkspace({
                       shareTitle={`${project.title} · Idea Analyst`}
                       onRetry={retryBrief}
                       onToast={flashToast}
-                      disabled={showThinking}
+                      disabled={pending}
                     />
                   }
                 >
@@ -1068,25 +1106,20 @@ export function JuiceIdeaChatWorkspace({
                     We have enough to draft a provisional brief in this chat.
                     You can still refine it after.
                   </p>
-                  <form
-                    action={briefAction}
-                    className="gpt-inline-actions"
-                    onSubmit={() => beginThinking()}
-                  >
-                    <input type="hidden" name="project_id" value={project.id} />
-                    <input type="hidden" name="allow_partial" value="1" />
+                  <div className="gpt-inline-actions">
                     <button
-                      type="submit"
+                      type="button"
                       className="gpt-chip gpt-chip--primary"
-                      disabled={briefPending}
+                      disabled={briefPending || pending}
+                      onClick={draftBriefNow}
                     >
                       {briefPending ? "Drafting…" : "Draft the brief here"}
                     </button>
-                  </form>
+                  </div>
                 </AssistantTurn>
               ) : null}
 
-              {showBriefInChat && brief && briefBody && !showThinking ? (
+              {showBriefInChat && brief && briefBody ? (
                 <AssistantTurn
                   actions={
                     <MessageActions
@@ -1097,7 +1130,7 @@ export function JuiceIdeaChatWorkspace({
                       shareTitle={brief.title || project.title}
                       onRetry={retryBrief}
                       onToast={flashToast}
-                      disabled={showThinking}
+                      disabled={pending}
                     />
                   }
                 >
@@ -1120,7 +1153,7 @@ export function JuiceIdeaChatWorkspace({
                         <button
                           type="submit"
                           className="gpt-chip gpt-chip--primary"
-                          disabled={approveBriefPending}
+                          disabled={approveBriefPending || pending}
                         >
                           {approveBriefPending
                             ? "Saving…"
@@ -1136,7 +1169,7 @@ export function JuiceIdeaChatWorkspace({
                         <button
                           type="submit"
                           className="gpt-chip gpt-chip--primary"
-                          disabled={questionsPending}
+                          disabled={questionsPending || pending}
                         >
                           {questionsPending
                             ? "Drafting questions…"
@@ -1150,22 +1183,19 @@ export function JuiceIdeaChatWorkspace({
                     >
                       Open editor
                     </Link>
-                    <form action={briefAction} onSubmit={() => beginThinking()}>
-                      <input type="hidden" name="project_id" value={project.id} />
-                      <input type="hidden" name="allow_partial" value="1" />
-                      <button
-                        type="submit"
-                        className="gpt-chip"
-                        disabled={briefPending}
-                      >
-                        Regenerate
-                      </button>
-                    </form>
+                    <button
+                      type="button"
+                      className="gpt-chip"
+                      disabled={briefPending || pending}
+                      onClick={draftBriefNow}
+                    >
+                      Regenerate
+                    </button>
                   </div>
                 </AssistantTurn>
               ) : null}
 
-              {showQuestionsInChat && !showThinking ? (
+              {showQuestionsInChat ? (
                 <AssistantTurn
                   actions={
                     <MessageActions
@@ -1232,11 +1262,18 @@ export function JuiceIdeaChatWorkspace({
       </main>
 
       <div className="gpt-composer-wrap">
-        <div className="gpt-composer">
+        <form
+          className="gpt-composer"
+          onSubmit={(e: FormEvent<HTMLFormElement>) => {
+            e.preventDefault();
+            handleSend();
+          }}
+        >
           <textarea
             ref={composerRef}
             className="gpt-composer-input"
             rows={1}
+            name="message"
             placeholder={placeholder}
             aria-label="Message Idea Analyst"
             aria-busy={showThinking || undefined}
@@ -1247,10 +1284,12 @@ export function JuiceIdeaChatWorkspace({
             }}
             onKeyDown={(e) => {
               // Enter = send; Shift+Enter = newline (ChatGPT-style).
-              if (e.key !== "Enter" || e.shiftKey) return;
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              // Prefer form requestSubmit so Grammarly / extensions are less likely
+              // to swallow the handler.
+              if (!isSendEnter(e)) return;
               e.preventDefault();
-              handleSend();
+              e.stopPropagation();
+              e.currentTarget.form?.requestSubmit();
             }}
           />
           <div className="gpt-composer-bar">
@@ -1266,27 +1305,24 @@ export function JuiceIdeaChatWorkspace({
                 </button>
               ) : null}
               {!isEmpty ? (
-                <form action={briefAction} onSubmit={() => beginThinking()}>
-                  <input type="hidden" name="project_id" value={project.id} />
-                  <input type="hidden" name="allow_partial" value="1" />
-                  <button
-                    type="submit"
-                    className="gpt-tool-btn"
-                    disabled={briefPending}
-                  >
-                    Draft brief
-                  </button>
-                </form>
+                <button
+                  type="button"
+                  className="gpt-tool-btn"
+                  disabled={briefPending || pending}
+                  onClick={draftBriefNow}
+                >
+                  Draft brief
+                </button>
               ) : null}
             </div>
             <button
-              type="button"
+              type="submit"
               className="gpt-send"
               aria-label="Send message (Enter)"
               title="Enter to send · Shift+Enter for new line"
               disabled={pending || !draft.trim()}
-              onClick={() => handleSend()}
             >
+
               {pending ? (
                 <span className="send-spinner" aria-hidden="true" />
               ) : (
@@ -1297,7 +1333,7 @@ export function JuiceIdeaChatWorkspace({
               )}
             </button>
           </div>
-        </div>
+        </form>
         <p className="gpt-footer-hint">
           Enter to send · Shift+Enter for new line
           {footerHint ? ` · ${footerHint}` : ""}

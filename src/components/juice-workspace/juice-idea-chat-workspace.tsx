@@ -370,6 +370,13 @@ export function JuiceIdeaChatWorkspace({
     items: clarifications,
     idea: initialIdea,
   });
+  // Keep server props in a ref so the reveal timer is not cancelled by
+  // revalidation array identity changes (that bug left the composer disabled).
+  const latestServerRef = useRef({
+    initialIdea,
+    projectInputs,
+    clarifications,
+  });
 
   const [draft, setDraft] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -426,7 +433,10 @@ export function JuiceIdeaChatWorkspace({
   }
 
   function beginThinking() {
-    if (revealTimer.current) clearTimeout(revealTimer.current);
+    if (revealTimer.current) {
+      clearTimeout(revealTimer.current);
+      revealTimer.current = null;
+    }
     const snapIdea = pending || thinking ? heldIdea : initialIdea;
     const snapInputs = pending || thinking ? heldInputs : projectInputs;
     const snapItems = pending || thinking ? heldItems : clarifications;
@@ -442,27 +452,12 @@ export function JuiceIdeaChatWorkspace({
   }, []);
 
   useEffect(() => {
-    if (pending) {
-      pendingWas.current = true;
-      setThinking(true);
-      return;
-    }
-    if (!pendingWas.current) {
-      if (!thinking) {
-        setHeldIdea(initialIdea);
-        setHeldInputs(projectInputs);
-        setHeldItems(clarifications);
-        heldRef.current = {
-          idea: initialIdea,
-          inputs: projectInputs,
-          items: clarifications,
-        };
-      }
-      return;
-    }
-    pendingWas.current = false;
-    const wait = thinkDelayMs();
-    revealTimer.current = setTimeout(() => {
+    latestServerRef.current = {
+      initialIdea,
+      projectInputs,
+      clarifications,
+    };
+    if (!pending && !thinking) {
       setHeldIdea(initialIdea);
       setHeldInputs(projectInputs);
       setHeldItems(clarifications);
@@ -471,14 +466,43 @@ export function JuiceIdeaChatWorkspace({
         inputs: projectInputs,
         items: clarifications,
       };
+    }
+  }, [initialIdea, projectInputs, clarifications, pending, thinking]);
+
+  // Only watch `pending`. Depending on projectInputs/clarifications here used to
+  // cancel the reveal timer on every RSC refresh and leave thinking=true forever,
+  // which disabled the composer (no typing / Enter / paste / backspace).
+  useEffect(() => {
+    if (pending) {
+      pendingWas.current = true;
+      setThinking(true);
+      return;
+    }
+    if (!pendingWas.current) return;
+
+    const wait = thinkDelayMs();
+    revealTimer.current = setTimeout(() => {
+      const latest = latestServerRef.current;
+      setHeldIdea(latest.initialIdea);
+      setHeldInputs(latest.projectInputs);
+      setHeldItems(latest.clarifications);
+      heldRef.current = {
+        idea: latest.initialIdea,
+        inputs: latest.projectInputs,
+        items: latest.clarifications,
+      };
+      pendingWas.current = false;
       setThinking(false);
       revealTimer.current = null;
     }, wait);
+
     return () => {
-      if (revealTimer.current) clearTimeout(revealTimer.current);
+      if (revealTimer.current) {
+        clearTimeout(revealTimer.current);
+        revealTimer.current = null;
+      }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberate pending-edge reveal
-  }, [pending, initialIdea, projectInputs, clarifications]);
+  }, [pending]);
 
   const idea = pending || thinking ? heldIdea : initialIdea;
   const inputs = pending || thinking ? heldInputs : projectInputs;
@@ -650,8 +674,9 @@ export function JuiceIdeaChatWorkspace({
   ]);
 
   useEffect(() => {
-    if (!showThinking) composerRef.current?.focus();
-  }, [composerMode, activeItem?.id, showThinking]);
+    // Keep the box usable while the assistant is thinking — ChatGPT does this too.
+    composerRef.current?.focus();
+  }, [composerMode, activeItem?.id]);
 
   useEffect(() => {
     const msg =
@@ -687,7 +712,8 @@ export function JuiceIdeaChatWorkspace({
 
   function handleSend() {
     const text = draft.trim();
-    if (!text || showThinking) return;
+    // Block double-send while a server action is in flight — never lock typing.
+    if (!text || pending) return;
 
     const formData = new FormData();
     formData.set("project_id", project.id);
@@ -696,7 +722,7 @@ export function JuiceIdeaChatWorkspace({
 
     if (composerMode === "capture" || composerMode === "revise" || composerMode === "open") {
       // Keep prior turns on screen and append the new user message immediately.
-      const baseInputs = pending || thinking ? heldInputs : projectInputs;
+      const baseInputs = thinking ? heldInputs : projectInputs;
       const optimistic: ProjectInput = {
         id: `local-${Date.now()}`,
         project_id: project.id,
@@ -707,8 +733,11 @@ export function JuiceIdeaChatWorkspace({
         created_at: new Date().toISOString(),
       };
       const nextInputs = [...baseInputs, optimistic];
-      const snapItems = pending || thinking ? heldItems : clarifications;
-      if (revealTimer.current) clearTimeout(revealTimer.current);
+      const snapItems = thinking ? heldItems : clarifications;
+      if (revealTimer.current) {
+        clearTimeout(revealTimer.current);
+        revealTimer.current = null;
+      }
       heldRef.current = { idea: text, inputs: nextInputs, items: snapItems };
       setHeldIdea(text);
       setHeldInputs(nextInputs);
@@ -719,9 +748,9 @@ export function JuiceIdeaChatWorkspace({
       return;
     }
     if (composerMode === "answer" && activeItem) {
-      const snapIdea = pending || thinking ? heldIdea : initialIdea;
-      const snapInputs = pending || thinking ? heldInputs : projectInputs;
-      const baseItems = pending || thinking ? heldItems : clarifications;
+      const snapIdea = thinking ? heldIdea : initialIdea;
+      const snapInputs = thinking ? heldInputs : projectInputs;
+      const baseItems = thinking ? heldItems : clarifications;
       const nextItems = baseItems.map((item) =>
         item.id === activeItem.id
           ? {
@@ -731,7 +760,10 @@ export function JuiceIdeaChatWorkspace({
             }
           : item,
       );
-      if (revealTimer.current) clearTimeout(revealTimer.current);
+      if (revealTimer.current) {
+        clearTimeout(revealTimer.current);
+        revealTimer.current = null;
+      }
       heldRef.current = { idea: snapIdea, inputs: snapInputs, items: nextItems };
       setHeldIdea(snapIdea);
       setHeldInputs(snapInputs);
@@ -745,7 +777,7 @@ export function JuiceIdeaChatWorkspace({
   }
 
   function skipActive() {
-    if (!activeItem || showThinking) return;
+    if (!activeItem || pending) return;
     beginThinking();
     const formData = new FormData();
     formData.set("project_id", project.id);
@@ -754,7 +786,7 @@ export function JuiceIdeaChatWorkspace({
   }
 
   function retryClarify() {
-    if (showThinking) return;
+    if (pending) return;
     beginThinking();
     const formData = new FormData();
     formData.set("project_id", project.id);
@@ -762,7 +794,7 @@ export function JuiceIdeaChatWorkspace({
   }
 
   function retryBrief() {
-    if (showThinking) return;
+    if (pending) return;
     beginThinking();
     const formData = new FormData();
     formData.set("project_id", project.id);
@@ -771,7 +803,7 @@ export function JuiceIdeaChatWorkspace({
   }
 
   function retryQuestions() {
-    if (showThinking) return;
+    if (pending) return;
     beginThinking();
     const formData = new FormData();
     formData.set("project_id", project.id);
@@ -1207,8 +1239,8 @@ export function JuiceIdeaChatWorkspace({
             rows={1}
             placeholder={placeholder}
             aria-label="Message Idea Analyst"
+            aria-busy={showThinking || undefined}
             value={draft}
-            disabled={showThinking}
             onChange={(e) => {
               setDraft(e.target.value);
               resizeComposer();
@@ -1252,10 +1284,10 @@ export function JuiceIdeaChatWorkspace({
               className="gpt-send"
               aria-label="Send message (Enter)"
               title="Enter to send · Shift+Enter for new line"
-              disabled={showThinking || !draft.trim()}
+              disabled={pending || !draft.trim()}
               onClick={() => handleSend()}
             >
-              {showThinking ? (
+              {pending ? (
                 <span className="send-spinner" aria-hidden="true" />
               ) : (
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">

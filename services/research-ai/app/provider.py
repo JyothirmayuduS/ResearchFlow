@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -23,7 +24,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v2-panel"
+PROMPT_VERSION = "idea-analyst-v3-race"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -102,7 +103,7 @@ DEFAULT_CASCADE: tuple[ProviderId, ...] = (
     "anthropic",
 )
 
-# Chat-friendly single-call path: one provider, no multi-role panel.
+# Chat-friendly path: race / single-call providers (no multi-role panel).
 FAST_PROVIDER_ORDER: tuple[ProviderId, ...] = (
     "groq",
     "gemini",
@@ -112,7 +113,9 @@ FAST_PROVIDER_ORDER: tuple[ProviderId, ...] = (
     "anthropic",
 )
 
-OrchestrationMode = Literal["panel", "cascade", "fast"]
+# panel = multi-role; cascade = serial failover; race = parallel first-wins;
+# single = first configured provider only (no race).
+OrchestrationMode = Literal["panel", "cascade", "race", "single"]
 
 
 def _env_first(*names: str) -> str:
@@ -124,6 +127,8 @@ def _env_first(*names: str) -> str:
 
 
 def _has_provider_key(spec: ProviderSpec) -> bool:
+    if spec.id == "huggingface":
+        return huggingface_configured()
     return bool(_env_first(*spec.key_envs))
 
 
@@ -142,7 +147,8 @@ def ai_mode() -> AiMode:
 
 def orchestration_mode() -> OrchestrationMode:
     """
-    Live Idea Analyst chat defaults to **fast** (one LLM call).
+    Live Idea Analyst chat defaults to **race** (all configured providers in
+    parallel; first valid JSON wins — fast and not stuck on one model).
     Multi-role panel is opt-in via ORCHESTRATION_MODE=panel.
     """
     if ai_mode() == "fixture":
@@ -152,19 +158,24 @@ def orchestration_mode() -> OrchestrationMode:
         return "panel"
     if explicit == "cascade":
         return "cascade"
-    if explicit in ("fast", "single", ""):
-        return "fast"
-    return "fast"
+    if explicit == "single":
+        return "single"
+    # fast / race / unset → parallel race
+    if explicit in ("fast", "race", ""):
+        return "race"
+    return "race"
 
 
 def orchestration_strategy() -> OrchestrationMode:
     """Resolved mode for /health and _meta (panel only when explicitly requested)."""
     mode = orchestration_mode()
-    if mode == "panel" and panel_available():
-        return "panel"
     if mode == "panel":
         return "panel"
-    return mode if mode in ("cascade", "fast") else "fast"
+    if mode == "cascade":
+        return "cascade"
+    if mode == "single":
+        return "single"
+    return "race"
 
 
 def _require_panel_keys() -> None:
@@ -196,16 +207,18 @@ def pinned_provider() -> ProviderId | None:
 
 
 def live_cascade_order() -> list[ProviderId]:
+    """Configured providers for the active non-panel strategy (health + callers)."""
     pin = pinned_provider()
     if pin:
         return [pin]
+    mode = orchestration_mode()
     sequence = (
         FAST_PROVIDER_ORDER
-        if orchestration_mode() == "fast"
+        if mode in ("race", "single")
         else DEFAULT_CASCADE
     )
     configured = [p for p in sequence if _has_provider_key(PROVIDER_SPECS[p])]
-    if orchestration_mode() == "fast":
+    if mode == "single":
         return configured[:1]
     return configured
 
@@ -227,8 +240,12 @@ def active_provider() -> str:
         return "none"
     if pinned_provider():
         return PROVIDER_SPECS[order[0]].label
-    prefix = "fast" if orchestration_mode() == "fast" else "cascade"
-    return f"{prefix}:{order[0]}"
+    labels = ",".join(PROVIDER_SPECS[p].label for p in order)
+    if mode == "race":
+        return f"race:{labels}"
+    if mode == "single":
+        return f"single:{labels}"
+    return f"cascade:{labels}"
 
 
 def active_model() -> str:
@@ -240,6 +257,8 @@ def active_model() -> str:
     order = live_cascade_order()
     if not order:
         return "none"
+    if orchestration_mode() == "race" and len(order) > 1:
+        return "+".join(model_for_provider(p) for p in order)
     return model_for_provider(order[0])
 
 
@@ -369,8 +388,7 @@ def _llm_json_cascade(system: str, user: str, schema_hint: str) -> dict[str, Any
 
     errors: list[str] = []
     pin = pinned_provider() is not None
-
-    orch_label = orchestration_mode() if orchestration_mode() != "panel" else "cascade"
+    orch_label = "cascade" if orchestration_mode() == "cascade" else "single"
 
     for provider in order:
         try:
@@ -394,13 +412,74 @@ def _llm_json_cascade(system: str, user: str, schema_hint: str) -> dict[str, Any
     )
 
 
+def _llm_json_race(system: str, user: str, schema_hint: str) -> dict[str, Any]:
+    """Fire every configured provider in parallel; first valid JSON wins."""
+    order = live_cascade_order()
+    if not order:
+        raise LiveProviderError(
+            "AI_MODE=live but no LLM API keys are configured. "
+            "Add free keys (GROQ_API_KEY, GEMINI_API_KEY, HF_TOKEN, OPENROUTER_API_KEY, …) "
+            "so Idea Analyst can race multiple models."
+        )
+
+    if len(order) == 1:
+        raw, model = _call_provider(order[0], system, user, schema_hint)
+        _set_live_meta(
+            provider=f"race:{PROVIDER_SPECS[order[0]].label}",
+            model=model,
+            orchestration="race",
+            roles_contributed=PROVIDER_SPECS[order[0]].label,
+        )
+        return raw
+
+    errors: list[str] = []
+    raced = ",".join(PROVIDER_SPECS[p].label for p in order)
+
+    def _one(provider: ProviderId) -> tuple[ProviderId, dict[str, Any], str]:
+        raw, model = _call_provider(provider, system, user, schema_hint)
+        return provider, raw, model
+
+    max_workers = min(len(order), int(os.getenv("ORCHESTRATOR_MAX_PARALLEL", "7") or "7"))
+    # Do not use `with ThreadPoolExecutor` — its __exit__ waits for every worker,
+    # which would defeat first-wins latency. Shutdown with wait=False after a win.
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        futures = {pool.submit(_one, p): p for p in order}
+        for fut in as_completed(futures):
+            provider = futures[fut]
+            try:
+                winner, raw, model = fut.result()
+                _set_live_meta(
+                    provider=f"race:{PROVIDER_SPECS[winner].label}",
+                    model=model,
+                    orchestration="race",
+                    roles_contributed=f"winner={PROVIDER_SPECS[winner].label};raced={raced}",
+                )
+                for other in futures:
+                    other.cancel()
+                return raw
+            except LiveProviderError as exc:
+                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{PROVIDER_SPECS[provider].label}: {exc}")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    raise LiveProviderError(
+        "All raced live providers failed. "
+        + (" | ".join(errors) if errors else "No providers attempted.")
+    )
+
+
 def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str, Any] | None:
     if ai_mode() == "fixture":
         return None
 
     _require_panel_keys()
 
-    if orchestration_mode() == "panel":
+    mode = orchestration_mode()
+
+    if mode == "panel":
         try:
             result = orchestrate_phase(
                 phase=phase,  # type: ignore[arg-type]
@@ -423,6 +502,14 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
                 "no",
             ):
                 raise LiveProviderError(f"Panel orchestration failed: {exc}") from exc
+            # Fall through to race (faster multi-provider) then cascade.
+            try:
+                return _llm_json_race(system, user, schema_hint)
+            except LiveProviderError:
+                return _llm_json_cascade(system, user, schema_hint)
+
+    if mode == "race":
+        return _llm_json_race(system, user, schema_hint)
 
     return _llm_json_cascade(system, user, schema_hint)
 

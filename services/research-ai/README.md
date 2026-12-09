@@ -14,17 +14,21 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 | `AI_MODE` | Behavior |
 | --- | --- |
 | `fixture` (default when no LLM keys) | Deterministic Idea Analyst; same HTTP contracts |
-| `live` | **Fast** default (one LLM call); optional **panel** via `ORCHESTRATION_MODE=panel`; fails loud — **no silent fixture fallback** |
+| `live` | **Race** default (all configured providers in parallel; first valid wins); optional **panel** via `ORCHESTRATION_MODE=panel`; fails loud — **no silent fixture fallback** |
 
 If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
-## Fast path (default live — snappy chat)
+## Race path (default live — snappy multi-model chat)
 
-Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=fast` (alias: `single`). The service makes **one** LLM request using the first configured provider in order:
+Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=race` (aliases: `fast`). The service **fires every configured provider in parallel** and returns the **first valid JSON** — so chat does not wait on a single slow model.
+
+Provider order (keys only; raced together):
 
 **Groq → Gemini → OpenRouter → Hugging Face → OpenAI → Anthropic**
 
-For production chat on free tiers, add **`GROQ_API_KEY`** on the FastAPI host when possible (fastest). Set `ORCHESTRATION_MODE=cascade` if you want multi-provider failover (still one call per attempt, but tries the next key on failure).
+- Put **multiple** free keys on the FastAPI host (`GROQ_API_KEY`, `GEMINI_API_KEY`, `HF_TOKEN`, `OPENROUTER_API_KEY`, …) so race has more than one runner.
+- `ORCHESTRATION_MODE=single` — first configured provider only (old one-call behavior).
+- `ORCHESTRATION_MODE=cascade` — serial failover (try next key only after failure).
 
 Free **Render** web services can sleep; the first request after idle often spends **~50s** waking the instance (`GET /health` from the Idea Analyst UI helps warm the host).
 

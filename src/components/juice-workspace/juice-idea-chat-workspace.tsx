@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import {
-  Fragment,
   useActionState,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import {
   JuiceHistoryDrawer,
@@ -28,13 +28,16 @@ import {
 } from "@/lib/actions/idea";
 import {
   getActiveClarificationItem,
+  getActiveRoundItems,
+  getLatestClarificationRunId,
+  getVisibleClarificationItems,
   isClarificationAnswered,
-  isClarificationPending,
   isClarificationSkipped,
 } from "@/lib/clarification";
 import type { BriefBody } from "@/lib/idea-contracts";
 import type {
   ClarificationItem,
+  ProjectInput,
   ResearchBrief,
   ResearchProject,
   ResearchQuestion,
@@ -83,6 +86,182 @@ function ThinkingRow() {
 
 function thinkDelayMs() {
   return THINK_MS_MIN + Math.floor(Math.random() * (THINK_MS_MAX - THINK_MS_MIN));
+}
+
+function briefCopyText(title: string, body: BriefBody) {
+  const lines = [
+    title,
+    "",
+    `Problem\n${body.problem}`,
+    "",
+    `Motivation\n${body.motivation}`,
+    "",
+    `Scope\n${body.scope}`,
+  ];
+  if (body.candidate_directions?.length) {
+    lines.push("", "Directions", ...body.candidate_directions.map((d) => `• ${d}`));
+  }
+  if (body.constraints?.length) {
+    lines.push("", "Constraints", ...body.constraints.map((c) => `• ${c}`));
+  }
+  if (body.open_questions?.length) {
+    lines.push("", "Still open", ...body.open_questions.map((q) => `• ${q}`));
+  }
+  return lines.join("\n");
+}
+
+function questionsCopyText(questions: ResearchQuestion[]) {
+  return questions
+    .map((q, i) => {
+      const why = q.rationale ? `\n   ${q.rationale}` : "";
+      return `${i + 1}. ${q.question}${why}`;
+    })
+    .join("\n\n");
+}
+
+async function copyToClipboard(text: string) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  document.body.appendChild(area);
+  area.select();
+  document.execCommand("copy");
+  document.body.removeChild(area);
+}
+
+function MessageActions({
+  copyText,
+  shareTitle,
+  onRetry,
+  onToast,
+  disabled,
+}: {
+  copyText: string;
+  shareTitle?: string;
+  onRetry?: () => void;
+  onToast: (msg: string) => void;
+  disabled?: boolean;
+}) {
+  async function handleCopy() {
+    try {
+      await copyToClipboard(copyText);
+      onToast("Copied to clipboard");
+    } catch {
+      onToast("Could not copy");
+    }
+  }
+
+  async function handleShare() {
+    const url = typeof window !== "undefined" ? window.location.href : "";
+    const payload = {
+      title: shareTitle || "ResearchFlow Idea Analyst",
+      text: copyText.slice(0, 500),
+      url,
+    };
+    try {
+      if (navigator.share) {
+        await navigator.share(payload);
+        return;
+      }
+      await copyToClipboard(url || copyText);
+      onToast(url ? "Link copied" : "Copied to clipboard");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      onToast("Could not share");
+    }
+  }
+
+  return (
+    <div className="gpt-msg-actions" role="group" aria-label="Message actions">
+      <button
+        type="button"
+        className="gpt-msg-action"
+        title="Copy"
+        aria-label="Copy"
+        disabled={disabled || !copyText.trim()}
+        onClick={() => void handleCopy()}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        className="gpt-msg-action"
+        title="Share"
+        aria-label="Share"
+        disabled={disabled || !copyText.trim()}
+        onClick={() => void handleShare()}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7" />
+          <path d="M12 3v12" />
+          <path d="m7 8 5-5 5 5" />
+        </svg>
+      </button>
+      {onRetry ? (
+        <button
+          type="button"
+          className="gpt-msg-action"
+          title="Retry"
+          aria-label="Retry"
+          disabled={disabled}
+          onClick={onRetry}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.6-6.3" />
+            <path d="M21 3v6h-6" />
+          </svg>
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function AssistantTurn({
+  children,
+  actions,
+}: {
+  children: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="gpt-turn gpt-turn--assistant">
+      <AiMark />
+      <div className="gpt-turn-body">
+        {children}
+        {actions}
+      </div>
+    </div>
+  );
+}
+
+function UserTurn({
+  text,
+  studentName,
+  muted,
+}: {
+  text: string;
+  studentName: string;
+  muted?: boolean;
+}) {
+  return (
+    <div className="gpt-turn gpt-turn--user">
+      <div className={`gpt-user-bubble${muted ? " gpt-user-bubble--muted" : ""}`}>
+        {text}
+      </div>
+      <div className="gpt-user-avatar" title={studentName}>
+        {studentName.slice(0, 1).toUpperCase()}
+      </div>
+    </div>
+  );
 }
 
 function BriefChatCard({
@@ -142,9 +321,24 @@ function BriefChatCard({
   );
 }
 
+type TimelineEvent =
+  | { kind: "idea"; key: string; at: string; text: string }
+  | { kind: "summary"; key: string; at: string; text: string }
+  | {
+      kind: "question";
+      key: string;
+      at: string;
+      item: ClarificationItem;
+      bridge: "skip" | "answer" | null;
+      isActive: boolean;
+    }
+  | { kind: "answer"; key: string; at: string; text: string }
+  | { kind: "skip"; key: string; at: string };
+
 export function JuiceIdeaChatWorkspace({
   project,
   initialIdea,
+  projectInputs,
   clarifications,
   clarifySummary,
   studentName,
@@ -156,6 +350,7 @@ export function JuiceIdeaChatWorkspace({
 }: {
   project: ResearchProject;
   initialIdea: string;
+  projectInputs: ProjectInput[];
   clarifications: ClarificationItem[];
   clarifySummary: string | null;
   studentName: string;
@@ -171,8 +366,9 @@ export function JuiceIdeaChatWorkspace({
   const pendingWas = useRef(false);
   const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heldRef = useRef({
-    idea: initialIdea,
+    inputs: projectInputs,
     items: clarifications,
+    idea: initialIdea,
   });
 
   const [draft, setDraft] = useState("");
@@ -180,6 +376,7 @@ export function JuiceIdeaChatWorkspace({
   const [toast, setToast] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [heldIdea, setHeldIdea] = useState(initialIdea);
+  const [heldInputs, setHeldInputs] = useState(projectInputs);
   const [heldItems, setHeldItems] = useState(clarifications);
 
   const [beginState, beginAction, beginPending] = useActionState(
@@ -223,12 +420,19 @@ export function JuiceIdeaChatWorkspace({
     questionsPending ||
     approveQsPending;
 
+  function flashToast(msg: string) {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), 2800);
+  }
+
   function beginThinking() {
     if (revealTimer.current) clearTimeout(revealTimer.current);
     const snapIdea = pending || thinking ? heldIdea : initialIdea;
+    const snapInputs = pending || thinking ? heldInputs : projectInputs;
     const snapItems = pending || thinking ? heldItems : clarifications;
-    heldRef.current = { idea: snapIdea, items: snapItems };
+    heldRef.current = { idea: snapIdea, inputs: snapInputs, items: snapItems };
     setHeldIdea(snapIdea);
+    setHeldInputs(snapInputs);
     setHeldItems(snapItems);
     setThinking(true);
   }
@@ -246,8 +450,13 @@ export function JuiceIdeaChatWorkspace({
     if (!pendingWas.current) {
       if (!thinking) {
         setHeldIdea(initialIdea);
+        setHeldInputs(projectInputs);
         setHeldItems(clarifications);
-        heldRef.current = { idea: initialIdea, items: clarifications };
+        heldRef.current = {
+          idea: initialIdea,
+          inputs: projectInputs,
+          items: clarifications,
+        };
       }
       return;
     }
@@ -255,8 +464,13 @@ export function JuiceIdeaChatWorkspace({
     const wait = thinkDelayMs();
     revealTimer.current = setTimeout(() => {
       setHeldIdea(initialIdea);
+      setHeldInputs(projectInputs);
       setHeldItems(clarifications);
-      heldRef.current = { idea: initialIdea, items: clarifications };
+      heldRef.current = {
+        idea: initialIdea,
+        inputs: projectInputs,
+        items: clarifications,
+      };
       setThinking(false);
       revealTimer.current = null;
     }, wait);
@@ -264,35 +478,140 @@ export function JuiceIdeaChatWorkspace({
       if (revealTimer.current) clearTimeout(revealTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberate pending-edge reveal
-  }, [pending, initialIdea, clarifications]);
+  }, [pending, initialIdea, projectInputs, clarifications]);
 
   const idea = pending || thinking ? heldIdea : initialIdea;
+  const inputs = pending || thinking ? heldInputs : projectInputs;
   const items = pending || thinking ? heldItems : clarifications;
 
-  const totalQuestions = items.length;
+  const displayInputs = useMemo(() => {
+    if (inputs.length) return inputs;
+    if (idea.trim()) {
+      return [
+        {
+          id: "legacy-idea",
+          project_id: project.id,
+          source: "manual" as const,
+          raw_idea: idea,
+          domain_hint: project.domain || null,
+          created_by: null,
+          created_at: project.created_at || "",
+        },
+      ];
+    }
+    return [];
+  }, [inputs, idea, project.id, project.domain, project.created_at]);
+
   const activeItem = useMemo(
     () => getActiveClarificationItem(items),
     [items],
   );
-  const activeIndex = useMemo(
-    () => (activeItem ? items.findIndex((c) => c.id === activeItem.id) : -1),
-    [activeItem, items],
+  const activeRound = useMemo(() => getActiveRoundItems(items), [items]);
+  const latestRunId = useMemo(
+    () => getLatestClarificationRunId(items),
+    [items],
   );
-  const clarifiedCount = useMemo(
-    () =>
-      items.filter(
-        (i) => isClarificationAnswered(i) || isClarificationSkipped(i),
-      ).length,
+  const visibleQuestions = useMemo(
+    () => getVisibleClarificationItems(items),
     [items],
   );
 
-  const visibleQuestions = useMemo(() => {
-    if (!items.length) return [];
-    if (!activeItem) return items;
-    return items.slice(0, activeIndex + 1);
-  }, [items, activeItem, activeIndex]);
+  const clarifiedCount = useMemo(
+    () =>
+      activeRound.filter(
+        (i) => isClarificationAnswered(i) || isClarificationSkipped(i),
+      ).length,
+    [activeRound],
+  );
+  const roundTotal = activeRound.length;
+  const totalQuestions = items.length;
 
-  const isEmpty = !idea.trim();
+  const timeline = useMemo(() => {
+    const events: Array<TimelineEvent & { seq: number }> = [];
+    let seq = 0;
+    for (const input of displayInputs) {
+      events.push({
+        kind: "idea",
+        key: `idea-${input.id}`,
+        at: input.created_at || "",
+        text: input.raw_idea,
+        seq: seq++,
+      });
+    }
+
+    let summaryInserted = false;
+    visibleQuestions.forEach((item, index) => {
+      const prev = index > 0 ? visibleQuestions[index - 1] : null;
+      const bridge =
+        prev && isClarificationSkipped(prev)
+          ? "skip"
+          : prev && isClarificationAnswered(prev)
+            ? "answer"
+            : null;
+
+      if (
+        !summaryInserted &&
+        clarifySummary &&
+        latestRunId &&
+        item.idea_run_id === latestRunId
+      ) {
+        events.push({
+          kind: "summary",
+          key: `summary-${latestRunId}`,
+          at: item.created_at,
+          text: clarifySummary,
+          seq: seq++,
+        });
+        summaryInserted = true;
+      }
+
+      events.push({
+        kind: "question",
+        key: `q-${item.id}`,
+        at: item.created_at,
+        item,
+        bridge,
+        isActive: activeItem?.id === item.id,
+        seq: seq++,
+      });
+
+      if (isClarificationAnswered(item)) {
+        events.push({
+          kind: "answer",
+          key: `a-${item.id}`,
+          at: item.answered_at || item.created_at,
+          text: String(item.answer || ""),
+          seq: seq++,
+        });
+      } else if (isClarificationSkipped(item)) {
+        events.push({
+          kind: "skip",
+          key: `s-${item.id}`,
+          at: item.answered_at || item.created_at,
+          seq: seq++,
+        });
+      }
+    });
+
+    events.sort((a, b) => {
+      const byTime = (a.at || "").localeCompare(b.at || "");
+      if (byTime !== 0) return byTime;
+      return a.seq - b.seq;
+    });
+    return events;
+  }, [
+    displayInputs,
+    visibleQuestions,
+    clarifySummary,
+    latestRunId,
+    activeItem?.id,
+  ]);
+
+  const isEmpty = displayInputs.length === 0;
+  const lastInputAt = displayInputs[displayInputs.length - 1]?.created_at || "";
+  const hasCoachingAfterLatestIdea = items.some(
+    (item) => !lastInputAt || item.created_at >= lastInputAt,
+  );
   const composerMode = isEmpty
     ? "capture"
     : activeItem
@@ -303,6 +622,12 @@ export function JuiceIdeaChatWorkspace({
   const showThinking = thinking || pending;
   const showBriefInChat = Boolean(brief && briefBody);
   const showQuestionsInChat = Boolean(questionSet && questions.length);
+  const showKickoff =
+    !isEmpty &&
+    !showThinking &&
+    !showBriefInChat &&
+    !hasCoachingAfterLatestIdea &&
+    !activeItem;
 
   const placeholder =
     composerMode === "capture"
@@ -316,8 +641,7 @@ export function JuiceIdeaChatWorkspace({
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [
-    items,
-    idea,
+    timeline.length,
     showThinking,
     draft.length === 0,
     brief?.id,
@@ -370,13 +694,49 @@ export function JuiceIdeaChatWorkspace({
     formData.set("raw_idea", text);
     if (project.domain) formData.set("domain_hint", project.domain);
 
-    beginThinking();
     if (composerMode === "capture" || composerMode === "revise" || composerMode === "open") {
+      // Keep prior turns on screen and append the new user message immediately.
+      const baseInputs = pending || thinking ? heldInputs : projectInputs;
+      const optimistic: ProjectInput = {
+        id: `local-${Date.now()}`,
+        project_id: project.id,
+        source: "manual",
+        raw_idea: text,
+        domain_hint: project.domain || null,
+        created_by: null,
+        created_at: new Date().toISOString(),
+      };
+      const nextInputs = [...baseInputs, optimistic];
+      const snapItems = pending || thinking ? heldItems : clarifications;
+      if (revealTimer.current) clearTimeout(revealTimer.current);
+      heldRef.current = { idea: text, inputs: nextInputs, items: snapItems };
+      setHeldIdea(text);
+      setHeldInputs(nextInputs);
+      setHeldItems(snapItems);
+      setThinking(true);
       beginAction(formData);
       setDraft("");
       return;
     }
     if (composerMode === "answer" && activeItem) {
+      const snapIdea = pending || thinking ? heldIdea : initialIdea;
+      const snapInputs = pending || thinking ? heldInputs : projectInputs;
+      const baseItems = pending || thinking ? heldItems : clarifications;
+      const nextItems = baseItems.map((item) =>
+        item.id === activeItem.id
+          ? {
+              ...item,
+              answer: text,
+              answered_at: new Date().toISOString(),
+            }
+          : item,
+      );
+      if (revealTimer.current) clearTimeout(revealTimer.current);
+      heldRef.current = { idea: snapIdea, inputs: snapInputs, items: nextItems };
+      setHeldIdea(snapIdea);
+      setHeldInputs(snapInputs);
+      setHeldItems(nextItems);
+      setThinking(true);
       formData.set("item_id", activeItem.id);
       formData.set("answer", text);
       answerAction(formData);
@@ -393,6 +753,31 @@ export function JuiceIdeaChatWorkspace({
     skipAction(formData);
   }
 
+  function retryClarify() {
+    if (showThinking) return;
+    beginThinking();
+    const formData = new FormData();
+    formData.set("project_id", project.id);
+    clarifyAction(formData);
+  }
+
+  function retryBrief() {
+    if (showThinking) return;
+    beginThinking();
+    const formData = new FormData();
+    formData.set("project_id", project.id);
+    formData.set("allow_partial", "1");
+    briefAction(formData);
+  }
+
+  function retryQuestions() {
+    if (showThinking) return;
+    beginThinking();
+    const formData = new FormData();
+    formData.set("project_id", project.id);
+    questionsAction(formData);
+  }
+
   function applyStarter(text: string) {
     setDraft(text);
     requestAnimationFrame(() => {
@@ -403,9 +788,9 @@ export function JuiceIdeaChatWorkspace({
 
   const footerHint = showBriefInChat
     ? "Brief stays in this chat · edit form is optional under Project → Brief"
-    : totalQuestions > 0
-      ? `${clarifiedCount}/${totalQuestions} replies · Skip anytime · Analyze drafts a brief here`
-      : "Chat like ChatGPT — we shape the idea together, not a quiz";
+    : roundTotal > 0
+      ? `${clarifiedCount}/${roundTotal} replies · Skip anytime · Draft brief anytime`
+      : "Chat like ChatGPT — prior turns stay · Copy / Share on replies";
 
   return (
     <div className="gpt-shell">
@@ -482,283 +867,330 @@ export function JuiceIdeaChatWorkspace({
             </div>
           ) : (
             <>
-              {!isEmpty ? (
-                <div className="gpt-turn gpt-turn--user">
-                  <div className="gpt-user-bubble">{idea}</div>
-                  <div className="gpt-user-avatar" title={studentName}>
-                    {studentName.slice(0, 1).toUpperCase()}
-                  </div>
-                </div>
-              ) : null}
-
-              {totalQuestions === 0 && !isEmpty && !showThinking && !showBriefInChat ? (
-                <div className="gpt-turn gpt-turn--assistant">
-                  <AiMark />
-                  <div className="gpt-turn-body">
-                    <p className="gpt-prose">
-                      Got it — that is enough to start. I can coach you through a
-                      couple of optional prompts, or draft a provisional brief from
-                      what you already wrote.
-                    </p>
-                    <div className="gpt-inline-actions">
-                      <form action={clarifyAction} onSubmit={() => beginThinking()}>
-                        <input type="hidden" name="project_id" value={project.id} />
-                        <button
-                          type="submit"
-                          className="gpt-chip gpt-chip--primary"
-                          disabled={clarifyPending}
-                        >
-                          {clarifyPending ? "Thinking…" : "Help me shape it"}
-                        </button>
-                      </form>
-                      <form action={briefAction} onSubmit={() => beginThinking()}>
-                        <input type="hidden" name="project_id" value={project.id} />
-                        <input type="hidden" name="allow_partial" value="1" />
-                        <button
-                          type="submit"
-                          className="gpt-chip"
-                          disabled={briefPending}
-                        >
-                          Draft a brief now
-                        </button>
-                      </form>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-
-              {clarifySummary && totalQuestions > 0 && !showThinking ? (
-                <div className="gpt-turn gpt-turn--assistant">
-                  <AiMark />
-                  <div className="gpt-turn-body">
-                    {clarifySummary.split(/\n\n+/).map((para) => (
-                      <p key={para.slice(0, 48)} className="gpt-prose">
-                        {para}
-                      </p>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              {visibleQuestions.map((item, index) => {
-                const answered = isClarificationAnswered(item);
-                const skipped = isClarificationSkipped(item);
-                const isActive = activeItem?.id === item.id;
-
-                return (
-                  <Fragment key={item.id}>
-                    <div className="gpt-turn gpt-turn--assistant">
-                      <AiMark />
-                      <div className="gpt-turn-body">
-                        {index > 0 &&
-                        (isClarificationAnswered(items[index - 1]) ||
-                          isClarificationSkipped(items[index - 1])) ? (
-                          <p className="gpt-prose gpt-prose--soft">
-                            {isClarificationSkipped(items[index - 1])
-                              ? "Totally fine — we can leave that open."
-                              : "Nice — building on that:"}
-                          </p>
-                        ) : null}
-                        <p className="gpt-prose gpt-prose--question">
-                          {item.question}
-                          {!item.required ? (
-                            <span className="gpt-optional"> · optional</span>
-                          ) : null}
+              {timeline.map((event) => {
+                if (event.kind === "idea") {
+                  return (
+                    <UserTurn
+                      key={event.key}
+                      text={event.text}
+                      studentName={studentName}
+                    />
+                  );
+                }
+                if (event.kind === "summary") {
+                  return (
+                    <AssistantTurn
+                      key={event.key}
+                      actions={
+                        <MessageActions
+                          copyText={event.text}
+                          shareTitle={`${project.title} · coaching notes`}
+                          onRetry={retryClarify}
+                          onToast={flashToast}
+                          disabled={showThinking}
+                        />
+                      }
+                    >
+                      {event.text.split(/\n\n+/).map((para) => (
+                        <p key={para.slice(0, 48)} className="gpt-prose">
+                          {para}
                         </p>
-                        {isActive && !showThinking ? (
-                          <div className="gpt-inline-actions">
-                            <button
-                              type="button"
-                              className="gpt-chip"
-                              disabled={showThinking}
-                              onClick={skipActive}
-                            >
-                              Skip
-                            </button>
-                            <form action={briefAction} onSubmit={() => beginThinking()}>
-                              <input type="hidden" name="project_id" value={project.id} />
-                              <input type="hidden" name="allow_partial" value="1" />
-                              <button
-                                type="submit"
-                                className="gpt-chip"
-                                disabled={briefPending}
-                              >
-                                Draft brief from what we have
-                              </button>
-                            </form>
-                          </div>
+                      ))}
+                    </AssistantTurn>
+                  );
+                }
+                if (event.kind === "question") {
+                  return (
+                    <AssistantTurn
+                      key={event.key}
+                      actions={
+                        <MessageActions
+                          copyText={event.item.question}
+                          shareTitle={`${project.title} · coaching prompt`}
+                          onToast={flashToast}
+                          disabled={showThinking}
+                        />
+                      }
+                    >
+                      {event.bridge === "skip" ? (
+                        <p className="gpt-prose gpt-prose--soft">
+                          Totally fine — we can leave that open.
+                        </p>
+                      ) : null}
+                      {event.bridge === "answer" ? (
+                        <p className="gpt-prose gpt-prose--soft">
+                          Nice — building on that:
+                        </p>
+                      ) : null}
+                      <p className="gpt-prose gpt-prose--question">
+                        {event.item.question}
+                        {!event.item.required ? (
+                          <span className="gpt-optional"> · optional</span>
                         ) : null}
-                      </div>
-                    </div>
-                    {answered ? (
-                      <div className="gpt-turn gpt-turn--user">
-                        <div className="gpt-user-bubble">{item.answer}</div>
-                        <div className="gpt-user-avatar" title={studentName}>
-                          {studentName.slice(0, 1).toUpperCase()}
+                      </p>
+                      {event.isActive && !showThinking ? (
+                        <div className="gpt-inline-actions">
+                          <button
+                            type="button"
+                            className="gpt-chip"
+                            disabled={showThinking}
+                            onClick={skipActive}
+                          >
+                            Skip
+                          </button>
+                          <form action={briefAction} onSubmit={() => beginThinking()}>
+                            <input type="hidden" name="project_id" value={project.id} />
+                            <input type="hidden" name="allow_partial" value="1" />
+                            <button
+                              type="submit"
+                              className="gpt-chip"
+                              disabled={briefPending}
+                            >
+                              Draft brief from what we have
+                            </button>
+                          </form>
                         </div>
-                      </div>
-                    ) : null}
-                    {skipped ? (
-                      <div className="gpt-turn gpt-turn--user">
-                        <div className="gpt-user-bubble gpt-user-bubble--muted">
-                          Skipped for now
-                        </div>
-                        <div className="gpt-user-avatar" title={studentName}>
-                          {studentName.slice(0, 1).toUpperCase()}
-                        </div>
-                      </div>
-                    ) : null}
-                  </Fragment>
+                      ) : null}
+                    </AssistantTurn>
+                  );
+                }
+                if (event.kind === "answer") {
+                  return (
+                    <UserTurn
+                      key={event.key}
+                      text={event.text}
+                      studentName={studentName}
+                    />
+                  );
+                }
+                return (
+                  <UserTurn
+                    key={event.key}
+                    text="Skipped for now"
+                    studentName={studentName}
+                    muted
+                  />
                 );
               })}
 
-              {!activeItem && totalQuestions > 0 && !showThinking && !showBriefInChat ? (
-                <div className="gpt-turn gpt-turn--assistant">
-                  <AiMark />
-                  <div className="gpt-turn-body">
-                    <p className="gpt-prose">
-                      We have enough to draft a provisional brief in this chat.
-                      You can still refine it after.
-                    </p>
-                    <form
-                      action={briefAction}
-                      className="gpt-inline-actions"
-                      onSubmit={() => beginThinking()}
-                    >
+              {showKickoff ? (
+                <AssistantTurn
+                  actions={
+                    <MessageActions
+                      copyText="Got it — that is enough to start. I can coach you through a couple of optional prompts, or draft a provisional brief from what you already wrote."
+                      shareTitle={`${project.title} · Idea Analyst`}
+                      onRetry={retryClarify}
+                      onToast={flashToast}
+                      disabled={showThinking}
+                    />
+                  }
+                >
+                  <p className="gpt-prose">
+                    Got it — that is enough to start. I can coach you through a
+                    couple of optional prompts, or draft a provisional brief from
+                    what you already wrote.
+                  </p>
+                  <div className="gpt-inline-actions">
+                    <form action={clarifyAction} onSubmit={() => beginThinking()}>
+                      <input type="hidden" name="project_id" value={project.id} />
+                      <button
+                        type="submit"
+                        className="gpt-chip gpt-chip--primary"
+                        disabled={clarifyPending}
+                      >
+                        {clarifyPending ? "Thinking…" : "Help me shape it"}
+                      </button>
+                    </form>
+                    <form action={briefAction} onSubmit={() => beginThinking()}>
                       <input type="hidden" name="project_id" value={project.id} />
                       <input type="hidden" name="allow_partial" value="1" />
                       <button
                         type="submit"
-                        className="gpt-chip gpt-chip--primary"
+                        className="gpt-chip"
                         disabled={briefPending}
                       >
-                        {briefPending ? "Drafting…" : "Draft the brief here"}
+                        Draft a brief now
                       </button>
                     </form>
                   </div>
-                </div>
+                </AssistantTurn>
+              ) : null}
+
+              {!activeItem &&
+              totalQuestions > 0 &&
+              !showThinking &&
+              !showBriefInChat &&
+              hasCoachingAfterLatestIdea ? (
+                <AssistantTurn
+                  actions={
+                    <MessageActions
+                      copyText="We have enough to draft a provisional brief in this chat. You can still refine it after."
+                      shareTitle={`${project.title} · Idea Analyst`}
+                      onRetry={retryBrief}
+                      onToast={flashToast}
+                      disabled={showThinking}
+                    />
+                  }
+                >
+                  <p className="gpt-prose">
+                    We have enough to draft a provisional brief in this chat.
+                    You can still refine it after.
+                  </p>
+                  <form
+                    action={briefAction}
+                    className="gpt-inline-actions"
+                    onSubmit={() => beginThinking()}
+                  >
+                    <input type="hidden" name="project_id" value={project.id} />
+                    <input type="hidden" name="allow_partial" value="1" />
+                    <button
+                      type="submit"
+                      className="gpt-chip gpt-chip--primary"
+                      disabled={briefPending}
+                    >
+                      {briefPending ? "Drafting…" : "Draft the brief here"}
+                    </button>
+                  </form>
+                </AssistantTurn>
               ) : null}
 
               {showBriefInChat && brief && briefBody && !showThinking ? (
-                <div className="gpt-turn gpt-turn--assistant">
-                  <AiMark />
-                  <div className="gpt-turn-body">
-                    <p className="gpt-prose">
-                      Here is a provisional brief based on our chat — treat it as a
-                      working draft of what you are building, not a final exam answer.
-                    </p>
-                    <BriefChatCard
-                      title={brief.title || "Research brief"}
-                      body={briefBody}
-                    />
-                    <div className="gpt-inline-actions">
-                      {brief.status !== "approved" ? (
-                        <form
-                          action={approveBriefAction}
-                          onSubmit={() => beginThinking()}
-                        >
-                          <input type="hidden" name="project_id" value={project.id} />
-                          <input type="hidden" name="brief_id" value={brief.id} />
-                          <button
-                            type="submit"
-                            className="gpt-chip gpt-chip--primary"
-                            disabled={approveBriefPending}
-                          >
-                            {approveBriefPending
-                              ? "Saving…"
-                              : "Looks good — keep this brief"}
-                          </button>
-                        </form>
-                      ) : (
-                        <form
-                          action={questionsAction}
-                          onSubmit={() => beginThinking()}
-                        >
-                          <input type="hidden" name="project_id" value={project.id} />
-                          <button
-                            type="submit"
-                            className="gpt-chip gpt-chip--primary"
-                            disabled={questionsPending}
-                          >
-                            {questionsPending
-                              ? "Drafting questions…"
-                              : "Draft research questions here"}
-                          </button>
-                        </form>
+                <AssistantTurn
+                  actions={
+                    <MessageActions
+                      copyText={briefCopyText(
+                        brief.title || "Research brief",
+                        briefBody,
                       )}
-                      <Link
-                        href={`/projects/${project.id}/brief`}
-                        className="gpt-chip"
+                      shareTitle={brief.title || project.title}
+                      onRetry={retryBrief}
+                      onToast={flashToast}
+                      disabled={showThinking}
+                    />
+                  }
+                >
+                  <p className="gpt-prose">
+                    Here is a provisional brief based on our chat — treat it as a
+                    working draft of what you are building, not a final exam answer.
+                  </p>
+                  <BriefChatCard
+                    title={brief.title || "Research brief"}
+                    body={briefBody}
+                  />
+                  <div className="gpt-inline-actions">
+                    {brief.status !== "approved" ? (
+                      <form
+                        action={approveBriefAction}
+                        onSubmit={() => beginThinking()}
                       >
-                        Open editor
-                      </Link>
-                      <form action={briefAction} onSubmit={() => beginThinking()}>
                         <input type="hidden" name="project_id" value={project.id} />
-                        <input type="hidden" name="allow_partial" value="1" />
+                        <input type="hidden" name="brief_id" value={brief.id} />
                         <button
                           type="submit"
-                          className="gpt-chip"
-                          disabled={briefPending}
+                          className="gpt-chip gpt-chip--primary"
+                          disabled={approveBriefPending}
                         >
-                          Regenerate
+                          {approveBriefPending
+                            ? "Saving…"
+                            : "Looks good — keep this brief"}
                         </button>
                       </form>
-                    </div>
+                    ) : (
+                      <form
+                        action={questionsAction}
+                        onSubmit={() => beginThinking()}
+                      >
+                        <input type="hidden" name="project_id" value={project.id} />
+                        <button
+                          type="submit"
+                          className="gpt-chip gpt-chip--primary"
+                          disabled={questionsPending}
+                        >
+                          {questionsPending
+                            ? "Drafting questions…"
+                            : "Draft research questions here"}
+                        </button>
+                      </form>
+                    )}
+                    <Link
+                      href={`/projects/${project.id}/brief`}
+                      className="gpt-chip"
+                    >
+                      Open editor
+                    </Link>
+                    <form action={briefAction} onSubmit={() => beginThinking()}>
+                      <input type="hidden" name="project_id" value={project.id} />
+                      <input type="hidden" name="allow_partial" value="1" />
+                      <button
+                        type="submit"
+                        className="gpt-chip"
+                        disabled={briefPending}
+                      >
+                        Regenerate
+                      </button>
+                    </form>
                   </div>
-                </div>
+                </AssistantTurn>
               ) : null}
 
               {showQuestionsInChat && !showThinking ? (
-                <div className="gpt-turn gpt-turn--assistant">
-                  <AiMark />
-                  <div className="gpt-turn-body">
-                    <p className="gpt-prose">
-                      Candidate research questions from the brief — pick what
-                      resonates; we can refine later.
-                    </p>
-                    <div className="gpt-artifact">
-                      <div className="gpt-artifact-kicker">Research questions</div>
-                      <ol className="gpt-rq-list">
-                        {questions.map((q) => (
-                          <li key={q.id}>
-                            <strong>{q.question}</strong>
-                            {q.rationale ? (
-                              <span className="gpt-rq-why">{q.rationale}</span>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ol>
-                    </div>
-                    <div className="gpt-inline-actions">
-                      {questionSet && questionSet.status !== "approved" ? (
-                        <form
-                          action={approveQsAction}
-                          onSubmit={() => beginThinking()}
-                        >
-                          <input type="hidden" name="project_id" value={project.id} />
-                          <input
-                            type="hidden"
-                            name="question_set_id"
-                            value={questionSet.id}
-                          />
-                          <button
-                            type="submit"
-                            className="gpt-chip gpt-chip--primary"
-                            disabled={approveQsPending}
-                          >
-                            {approveQsPending ? "Saving…" : "Approve these questions"}
-                          </button>
-                        </form>
-                      ) : null}
-                      <Link
-                        href={`/projects/${project.id}/questions`}
-                        className="gpt-chip"
-                      >
-                        Open editor
-                      </Link>
-                    </div>
+                <AssistantTurn
+                  actions={
+                    <MessageActions
+                      copyText={questionsCopyText(questions)}
+                      shareTitle={`${project.title} · research questions`}
+                      onRetry={retryQuestions}
+                      onToast={flashToast}
+                      disabled={showThinking}
+                    />
+                  }
+                >
+                  <p className="gpt-prose">
+                    Candidate research questions from the brief — pick what
+                    resonates; we can refine later.
+                  </p>
+                  <div className="gpt-artifact">
+                    <div className="gpt-artifact-kicker">Research questions</div>
+                    <ol className="gpt-rq-list">
+                      {questions.map((q) => (
+                        <li key={q.id}>
+                          <strong>{q.question}</strong>
+                          {q.rationale ? (
+                            <span className="gpt-rq-why">{q.rationale}</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ol>
                   </div>
-                </div>
+                  <div className="gpt-inline-actions">
+                    {questionSet && questionSet.status !== "approved" ? (
+                      <form
+                        action={approveQsAction}
+                        onSubmit={() => beginThinking()}
+                      >
+                        <input type="hidden" name="project_id" value={project.id} />
+                        <input
+                          type="hidden"
+                          name="question_set_id"
+                          value={questionSet.id}
+                        />
+                        <button
+                          type="submit"
+                          className="gpt-chip gpt-chip--primary"
+                          disabled={approveQsPending}
+                        >
+                          {approveQsPending ? "Saving…" : "Approve these questions"}
+                        </button>
+                      </form>
+                    ) : null}
+                    <Link
+                      href={`/projects/${project.id}/questions`}
+                      className="gpt-chip"
+                    >
+                      Open editor
+                    </Link>
+                  </div>
+                </AssistantTurn>
               ) : null}
 
               {showThinking ? <ThinkingRow /> : null}

@@ -106,6 +106,23 @@ export async function getLatestProjectInput(
   return (data as ProjectInput | null) ?? null;
 }
 
+/** Full idea capture history for ChatGPT-style transcript (oldest → newest). */
+export async function listProjectInputs(
+  projectId: string,
+): Promise<ProjectInput[]> {
+  const { supabase } = await requireUser();
+  const { data, error } = await supabase
+    .from("project_inputs")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: true });
+  if (error) {
+    console.error(error);
+    return [];
+  }
+  return (data || []) as ProjectInput[];
+}
+
 export async function listClarifications(
   projectId: string,
 ): Promise<ClarificationItem[]> {
@@ -114,6 +131,7 @@ export async function listClarifications(
     .from("clarification_items")
     .select("*")
     .eq("project_id", projectId)
+    .order("created_at", { ascending: true })
     .order("sort_order", { ascending: true });
   if (error) {
     console.error(error);

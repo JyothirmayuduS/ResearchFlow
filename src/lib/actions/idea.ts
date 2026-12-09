@@ -174,7 +174,25 @@ export async function startClarification(
       .select("id")
       .single();
 
-    await supabase.from("clarification_items").delete().eq("project_id", projectId);
+    // Keep prior Q&A in the chat transcript — only close out unanswered
+    // prompts from earlier turns, then append a new coaching round.
+    const { data: priorPending } = await supabase
+      .from("clarification_items")
+      .select("id, answer, answered_at")
+      .eq("project_id", projectId);
+    const toClose = (priorPending || []).filter(
+      (row) => !row.answered_at && !String(row.answer || "").trim(),
+    );
+    if (toClose.length) {
+      const now = new Date().toISOString();
+      await supabase
+        .from("clarification_items")
+        .update({ answered_at: now, answer: null })
+        .in(
+          "id",
+          toClose.map((r) => r.id),
+        );
+    }
 
     const rows = result.output.questions.map((q) => ({
       project_id: projectId,

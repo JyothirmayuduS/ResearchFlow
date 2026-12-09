@@ -782,10 +782,11 @@ export function JuiceIdeaChatWorkspace({
               resizeComposer();
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleSend();
-              }
+              // Enter = send; Shift+Enter = newline (ChatGPT-style).
+              if (e.key !== "Enter" || e.shiftKey) return;
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              e.preventDefault();
+              handleSend();
             }}
           />
           <div className="gpt-composer-bar">
@@ -817,7 +818,8 @@ export function JuiceIdeaChatWorkspace({
             <button
               type="button"
               className="gpt-send"
-              aria-label="Send message"
+              aria-label="Send message (Enter)"
+              title="Enter to send · Shift+Enter for new line"
               disabled={showThinking || !draft.trim()}
               onClick={() => handleSend()}
             >
@@ -832,7 +834,10 @@ export function JuiceIdeaChatWorkspace({
             </button>
           </div>
         </div>
-        <p className="gpt-footer-hint">{footerHint}</p>
+        <p className="gpt-footer-hint">
+          Enter to send · Shift+Enter for new line
+          {footerHint ? ` · ${footerHint}` : ""}
+        </p>
       </div>
 
       <div className={`toast${toast ? " show" : ""}`} role="status" aria-live="polite">

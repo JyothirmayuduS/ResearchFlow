@@ -108,6 +108,14 @@ export function HomeDashboard({
           placeholder="Describe a research idea… (opens Idea Analyst)"
           rows={3}
           aria-label="Research idea"
+          onKeyDown={(e) => {
+            // Enter = start; Shift+Enter = new line
+            if (e.key !== "Enter" || e.shiftKey) return;
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            if (!ask.trim() || pending) return;
+            e.currentTarget.form?.requestSubmit();
+          }}
         />
         <div className="rf-composer-bar">
           <button type="button" className="rf-icon-round" aria-label="Attach file" disabled>
@@ -135,10 +143,12 @@ export function HomeDashboard({
             disabled={pending || !ask.trim()}
             className="rf-send"
             aria-label="Save research idea as project"
+            title="Enter to send · Shift+Enter for new line"
           >
             <ArrowRight strokeWidth={2} />
           </button>
         </div>
+        <p className="rf-composer-hint">Enter to send · Shift+Enter for new line</p>
         {state.error ? <p className="rf-composer-error">{state.error}</p> : null}
       </form>
 

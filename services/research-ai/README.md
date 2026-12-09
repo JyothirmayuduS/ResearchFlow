@@ -20,7 +20,7 @@ If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
 ## Multi-model panel (preferred live path)
 
-When `OPENROUTER_API_KEY` is configured (default `ORCHESTRATION_MODE` auto):
+When `HF_TOKEN` and/or `OPENROUTER_API_KEY` is configured (`ORCHESTRATOR_PANEL_GATEWAY=auto` prefers HF when both are set unless `ORCHESTRATOR_PREFER_GATEWAY=openrouter`):
 
 1. **Parallel role panel** — Qwen (main), DeepSeek distill (alt reasoning), Gemma (creative), Llama (critic), Nemotron (research), Gemma 3 (alt ideas), Qwen 3 (technical critique). Per-phase subsets; see Project doc `docs/multi-model-orchestration.md`.
 2. **Synthesis** — main reasoning model merges role JSON into the student-facing schema.
@@ -28,7 +28,11 @@ When `OPENROUTER_API_KEY` is configured (default `ORCHESTRATION_MODE` auto):
 
 Override models via `ROLE_*_MODEL` env vars (see [`.env.example`](.env.example)).
 
-Optional `ORCHESTRATION_MODE=cascade` or omit OpenRouter to use the legacy single-model cascade below.
+### Hugging Face panel gateway
+
+Set `HF_TOKEN` (or `HUGGINGFACE_API_KEY`) on the FastAPI host. The service calls `https://router.huggingface.co/v1/chat/completions` with per-role Hub model IDs (`ROLE_*_HF_MODEL` — see `.env.example`). HF also participates in the **single-model cascade** as `HF_MODEL` (default `Qwen/Qwen3.5-9B`).
+
+Optional `ORCHESTRATION_MODE=cascade` forces legacy single-model cascade.
 
 Panel failures can fall back to cascade when `ORCHESTRATION_FALLBACK_CASCADE=true` (default).
 

@@ -9,7 +9,9 @@ from fastapi import HTTPException
 from .idea_analyst import brief as fixture_brief
 from .idea_analyst import clarify as fixture_clarify
 from .idea_analyst import questions as fixture_questions
+from .huggingface import call_huggingface_json, huggingface_configured
 from .llm import anthropic_json, gemini_json, openai_compatible_json
+from .model_roles import resolve_panel_gateway, synthesis_model as panel_synthesis_model
 from .orchestrator import orchestrate_phase, panel_available
 from .schemas import (
     BriefOutput,
@@ -23,7 +25,7 @@ from .schemas import (
 
 PROMPT_VERSION = "idea-analyst-v2-panel"
 AiMode = Literal["fixture", "live"]
-ProviderId = Literal["groq", "gemini", "openrouter", "openai", "anthropic"]
+ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
 _last_live_meta: dict[str, str] = {
     "provider": "fixture",
@@ -61,6 +63,13 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
         "gemini-2.0-flash",
         ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     ),
+    "huggingface": ProviderSpec(
+        "huggingface",
+        "huggingface",
+        "HF_MODEL",
+        "Qwen/Qwen3.5-9B",
+        ("HF_TOKEN", "HUGGINGFACE_API_KEY"),
+    ),
     "openrouter": ProviderSpec(
         "openrouter",
         "openrouter",
@@ -87,6 +96,7 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
 DEFAULT_CASCADE: tuple[ProviderId, ...] = (
     "groq",
     "gemini",
+    "huggingface",
     "openrouter",
     "openai",
     "anthropic",
@@ -106,7 +116,7 @@ def _has_provider_key(spec: ProviderSpec) -> bool:
 
 
 def any_live_key_configured() -> bool:
-    return any(_has_provider_key(PROVIDER_SPECS[p]) for p in DEFAULT_CASCADE)
+    return any(_has_provider_key(PROVIDER_SPECS[p]) for p in DEFAULT_CASCADE) or huggingface_configured()
 
 
 def ai_mode() -> AiMode:
@@ -125,7 +135,11 @@ def orchestration_strategy() -> Literal["panel", "cascade"]:
     explicit = os.getenv("ORCHESTRATION_MODE", "").strip().lower()
     if explicit in ("cascade", "single"):
         return "cascade"
-    wants_panel = explicit == "panel" or bool(_env_first("OPENROUTER_API_KEY"))
+    wants_panel = (
+        explicit == "panel"
+        or bool(_env_first("OPENROUTER_API_KEY"))
+        or huggingface_configured()
+    )
     if wants_panel and panel_available():
         return "panel"
     return "cascade"
@@ -137,7 +151,8 @@ def _require_panel_keys() -> None:
         and not panel_available()
     ):
         raise LiveProviderError(
-            "ORCHESTRATION_MODE=panel requires OPENROUTER_API_KEY and/or GEMINI_API_KEY."
+            "ORCHESTRATION_MODE=panel requires HF_TOKEN/HUGGINGFACE_API_KEY, "
+            "OPENROUTER_API_KEY, and/or GEMINI_API_KEY."
         )
 
 
@@ -150,6 +165,8 @@ def pinned_provider() -> ProviderId | None:
         "gemini": "gemini",
         "google": "gemini",
         "openrouter": "openrouter",
+        "huggingface": "huggingface",
+        "hf": "huggingface",
         "openai": "openai",
         "anthropic": "anthropic",
     }
@@ -172,7 +189,8 @@ def active_provider() -> str:
     if ai_mode() == "fixture":
         return "fixture"
     if orchestration_strategy() == "panel":
-        return "openrouter-panel"
+        gw = resolve_panel_gateway()
+        return f"{gw}-panel" if gw else "panel"
     order = live_cascade_order()
     if not order:
         return "none"
@@ -185,9 +203,8 @@ def active_model() -> str:
     if ai_mode() == "fixture":
         return "deterministic"
     if orchestration_strategy() == "panel":
-        from .model_roles import synthesis_model
-
-        return synthesis_model()
+        gw = resolve_panel_gateway() or "openrouter"
+        return panel_synthesis_model(gw)
     order = live_cascade_order()
     if not order:
         return "none"
@@ -253,6 +270,13 @@ def _call_provider(
             user=user,
             schema_hint=schema_hint,
         )
+    elif provider == "huggingface":
+        raw = call_huggingface_json(
+            model=model,
+            system=system,
+            user=user,
+            schema_hint=schema_hint,
+        )
     elif provider == "openrouter":
         raw = openai_compatible_json(
             base_url=os.getenv(
@@ -306,7 +330,8 @@ def _llm_json_cascade(system: str, user: str, schema_hint: str) -> dict[str, Any
     if not order:
         raise LiveProviderError(
             "AI_MODE=live but no LLM API keys are configured. "
-            "Add a free key: GROQ_API_KEY (https://console.groq.com), "
+            "Add a free key: HF_TOKEN (https://huggingface.co/settings/tokens), "
+            "GROQ_API_KEY (https://console.groq.com), "
             "GEMINI_API_KEY or GOOGLE_API_KEY (https://aistudio.google.com/apikey), "
             "or OPENROUTER_API_KEY (https://openrouter.ai). "
             "Paid optional: OPENAI_API_KEY / ANTHROPIC_API_KEY."

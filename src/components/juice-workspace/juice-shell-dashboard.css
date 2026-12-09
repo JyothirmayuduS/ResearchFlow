@@ -197,6 +197,12 @@
   height: 18px;
 }
 
+.juice-workspace .rf-composer-hint {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--grey-999);
+}
+
 .juice-workspace .rf-composer-error {
   margin-top: 10px;
   font-size: 13px;

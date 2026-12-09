@@ -71,22 +71,23 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
         "gemini",
         "gemini",
         "GEMINI_MODEL",
-        # gemini-2.0-flash shut down 2026-06-01
-        "gemini-4-hydrogen",
+        # Prefer capacity-friendly Flash-Lite; hydrogen can 503 under load.
+        "gemini-3.5-flash-lite",
         ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     ),
     "huggingface": ProviderSpec(
         "huggingface",
         "huggingface",
         "HF_MODEL",
-        "Qwen/Qwen3.5-9B",
+        "Qwen/Qwen2.5-7B-Instruct",
         ("HF_TOKEN", "HUGGINGFACE_API_KEY"),
     ),
     "openrouter": ProviderSpec(
         "openrouter",
         "openrouter",
         "OPENROUTER_MODEL",
-        "google/gemma-2-9b-it:free",
+        # gemma-2-9b-it:free was removed from OpenRouter
+        "google/gemma-4-31b-it:free",
         ("OPENROUTER_API_KEY",),
     ),
     "openai": ProviderSpec(
@@ -105,23 +106,49 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
     ),
 }
 
+# Tried after the primary (env or default) on 404 / 503 / retired-model errors.
+PROVIDER_MODEL_FALLBACKS: dict[ProviderId, tuple[str, ...]] = {
+    "gemini": (
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-4-hydrogen",
+    ),
+    "openrouter": (
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+        "meta/muse-ember-1.1:free",
+    ),
+    "groq": (
+        "openai/gpt-oss-20b",
+        "llama-3.1-8b-instant",
+    ),
+    "huggingface": (
+        "Qwen/Qwen2.5-7B-Instruct",
+        "meta-llama/Meta-Llama-3.1-8B-Instruct",
+    ),
+}
+
 DEFAULT_CASCADE: tuple[ProviderId, ...] = (
     "groq",
     "gemini",
-    "huggingface",
     "openrouter",
+    "huggingface",
     "openai",
     "anthropic",
 )
 
 # Chat-friendly path: race / single-call providers (no multi-role panel).
+# HF last — Inference Providers often return 402 without prepaid credits.
 FAST_PROVIDER_ORDER: tuple[ProviderId, ...] = (
     "groq",
     "gemini",
     "openrouter",
-    "huggingface",
     "openai",
     "anthropic",
+    "huggingface",
 )
 
 # panel = multi-role; cascade = serial failover; race = parallel first-wins;
@@ -309,6 +336,87 @@ def _set_live_meta(
     _last_live_meta["roles_contributed"] = roles_contributed
 
 
+def _models_to_try(provider: ProviderId) -> list[str]:
+    primary = model_for_provider(provider)
+    models = [primary]
+    for alt in PROVIDER_MODEL_FALLBACKS.get(provider, ()):
+        if alt not in models:
+            models.append(alt)
+    return models
+
+
+def _invoke_provider_model(
+    provider: ProviderId,
+    model: str,
+    system: str,
+    user: str,
+    schema_hint: str,
+    key: str,
+) -> dict[str, Any]:
+    if provider == "groq":
+        return openai_compatible_json(
+            base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+            api_key=key,
+            model=model,
+            system=system,
+            user=user,
+            schema_hint=schema_hint,
+            provider_label="groq",
+        )
+    if provider == "huggingface":
+        return call_huggingface_json(
+            model=model,
+            system=system,
+            user=user,
+            schema_hint=schema_hint,
+        )
+    if provider == "openrouter":
+        return openai_compatible_json(
+            base_url=os.getenv(
+                "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
+            ),
+            api_key=key,
+            model=model,
+            system=system,
+            user=user,
+            schema_hint=schema_hint,
+            provider_label="openrouter",
+            extra_headers={
+                "HTTP-Referer": os.getenv(
+                    "OPENROUTER_REFERER", "https://researchflow-nine.vercel.app"
+                ),
+                "X-Title": "ResearchFlow research-ai",
+            },
+        )
+    if provider == "openai":
+        return openai_compatible_json(
+            base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+            api_key=key,
+            model=model,
+            system=system,
+            user=user,
+            schema_hint=schema_hint,
+            provider_label="openai",
+        )
+    if provider == "gemini":
+        return gemini_json(
+            api_key=key,
+            model=model,
+            system=system,
+            user=user,
+            schema_hint=schema_hint,
+        )
+    if provider == "anthropic":
+        return anthropic_json(
+            api_key=key,
+            model=model,
+            system=system,
+            user=user,
+            schema_hint=schema_hint,
+        )
+    raise LiveProviderError(f"Unknown provider {provider!r}")
+
+
 def _call_provider(
     provider: ProviderId,
     system: str,
@@ -316,85 +424,34 @@ def _call_provider(
     schema_hint: str,
 ) -> tuple[dict[str, Any], str]:
     spec = PROVIDER_SPECS[provider]
-    model = model_for_provider(provider)
     key = _env_first(*spec.key_envs)
     if not key and provider != "huggingface":
         raise LiveProviderError(f"{spec.label}: API key not configured.")
 
-    try:
-        if provider == "groq":
-            raw = openai_compatible_json(
-                base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-                api_key=key,
-                model=model,
-                system=system,
-                user=user,
-                schema_hint=schema_hint,
-                provider_label="groq",
+    errors: list[str] = []
+    for model in _models_to_try(provider):
+        try:
+            raw = _invoke_provider_model(
+                provider, model, system, user, schema_hint, key
             )
-        elif provider == "huggingface":
-            raw = call_huggingface_json(
-                model=model,
-                system=system,
-                user=user,
-                schema_hint=schema_hint,
-            )
-        elif provider == "openrouter":
-            raw = openai_compatible_json(
-                base_url=os.getenv(
-                    "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
-                ),
-                api_key=key,
-                model=model,
-                system=system,
-                user=user,
-                schema_hint=schema_hint,
-                provider_label="openrouter",
-                extra_headers={
-                    "HTTP-Referer": os.getenv(
-                        "OPENROUTER_REFERER", "https://researchflow-nine.vercel.app"
-                    ),
-                    "X-Title": "ResearchFlow research-ai",
-                },
-            )
-        elif provider == "openai":
-            raw = openai_compatible_json(
-                base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
-                api_key=key,
-                model=model,
-                system=system,
-                user=user,
-                schema_hint=schema_hint,
-                provider_label="openai",
-            )
-        elif provider == "gemini":
-            raw = gemini_json(
-                api_key=key,
-                model=model,
-                system=system,
-                user=user,
-                schema_hint=schema_hint,
-            )
-        elif provider == "anthropic":
-            raw = anthropic_json(
-                api_key=key,
-                model=model,
-                system=system,
-                user=user,
-                schema_hint=schema_hint,
-            )
-        else:
-            raise LiveProviderError(f"Unknown provider {provider!r}")
-    except LlmHttpError as exc:
-        raise LiveProviderError(str(exc)) from exc
-    except LiveProviderError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise LiveProviderError(
-            f"{spec.label}: {redact_secrets(str(exc))}"
-        ) from exc
+            return raw, model
+        except LlmHttpError as exc:
+            # Retry on retired models / capacity / bad model ids.
+            if exc.status in (400, 404, 429, 503) and len(_models_to_try(provider)) > 1:
+                errors.append(f"{model}: HTTP {exc.status}")
+                continue
+            raise LiveProviderError(str(exc)) from exc
+        except LiveProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise LiveProviderError(
+                f"{spec.label}: {redact_secrets(str(exc))}"
+            ) from exc
 
-    return raw, model
+    raise LiveProviderError(
+        f"{spec.label}: all model candidates failed. "
+        + (" | ".join(errors) if errors else "No models attempted.")
+    )
 
 
 def _llm_json_cascade(system: str, user: str, schema_hint: str) -> dict[str, Any]:

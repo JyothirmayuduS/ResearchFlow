@@ -1,5 +1,6 @@
 # Optional one-click style config for Render (or similar).
-# Set env: RESEARCH_AI_SERVICE_TOKEN, AI_MODE=live, OPENROUTER_API_KEY (panel) and/or GROQ/GEMINI (cascade).
+# Snappy Idea Analyst chat: ORCHESTRATION_MODE=fast (default) + GROQ_API_KEY when possible.
+# Opt-in panel: ORCHESTRATION_MODE=panel + OPENROUTER_API_KEY and/or HF_TOKEN.
 services:
   - type: web
     name: researchflow-research-ai
@@ -13,6 +14,8 @@ services:
         sync: false
       - key: AI_MODE
         value: live
+      - key: ORCHESTRATION_MODE
+        value: fast
       - key: AI_PROVIDER
         sync: false
       - key: GROQ_API_KEY

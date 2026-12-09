@@ -14,13 +14,23 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 | `AI_MODE` | Behavior |
 | --- | --- |
 | `fixture` (default when no LLM keys) | Deterministic Idea Analyst; same HTTP contracts |
-| `live` | Multi-model **panel** when `OPENROUTER_API_KEY` is set; otherwise **provider cascade**; fails loud if all paths fail — **no silent fixture fallback** |
+| `live` | **Fast** default (one LLM call); optional **panel** via `ORCHESTRATION_MODE=panel`; fails loud — **no silent fixture fallback** |
 
 If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
-## Multi-model panel (preferred live path)
+## Fast path (default live — snappy chat)
 
-When `HF_TOKEN` and/or `OPENROUTER_API_KEY` is configured (`ORCHESTRATOR_PANEL_GATEWAY=auto` prefers HF when both are set unless `ORCHESTRATOR_PREFER_GATEWAY=openrouter`):
+Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=fast` (alias: `single`). The service makes **one** LLM request using the first configured provider in order:
+
+**Groq → Gemini → OpenRouter → Hugging Face → OpenAI → Anthropic**
+
+For production chat on free tiers, add **`GROQ_API_KEY`** on the FastAPI host when possible (fastest). Set `ORCHESTRATION_MODE=cascade` if you want multi-provider failover (still one call per attempt, but tries the next key on failure).
+
+Free **Render** web services can sleep; the first request after idle often spends **~50s** waking the instance (`GET /health` from the Idea Analyst UI helps warm the host).
+
+## Multi-model panel (opt-in — richer, slower)
+
+Set `ORCHESTRATION_MODE=panel` when `HF_TOKEN` and/or `OPENROUTER_API_KEY` is configured (`ORCHESTRATOR_PANEL_GATEWAY=auto` prefers HF when both are set unless `ORCHESTRATOR_PREFER_GATEWAY=openrouter`):
 
 1. **Parallel role panel** — Qwen (main), DeepSeek distill (alt reasoning), Gemma (creative), Llama (critic), Nemotron (research), Gemma 3 (alt ideas), Qwen 3 (technical critique). Per-phase subsets; see Project doc `docs/multi-model-orchestration.md`.
 2. **Synthesis** — main reasoning model merges role JSON into the student-facing schema.
@@ -32,11 +42,9 @@ Override models via `ROLE_*_MODEL` env vars (see [`.env.example`](.env.example))
 
 Set `HF_TOKEN` (or `HUGGINGFACE_API_KEY`) on the FastAPI host. The service calls `https://router.huggingface.co/v1/chat/completions` with per-role Hub model IDs (`ROLE_*_HF_MODEL` — see `.env.example`). HF also participates in the **single-model cascade** as `HF_MODEL` (default `Qwen/Qwen3.5-9B`).
 
-Optional `ORCHESTRATION_MODE=cascade` forces legacy single-model cascade.
-
 Panel failures can fall back to cascade when `ORCHESTRATION_FALLBACK_CASCADE=true` (default).
 
-## Live provider cascade (fallback / no OpenRouter)
+## Live provider cascade (`ORCHESTRATION_MODE=cascade`)
 
 Default order when `AI_PROVIDER` is unset — only providers with API keys are attempted:
 

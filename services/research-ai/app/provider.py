@@ -8,6 +8,7 @@ from typing import Any, Callable, Literal
 from fastapi import HTTPException
 
 from .idea_analyst import brief as fixture_brief
+from .idea_analyst import chat as fixture_chat
 from .idea_analyst import clarify as fixture_clarify
 from .idea_analyst import questions as fixture_questions
 from .huggingface import call_huggingface_json, huggingface_configured
@@ -23,6 +24,8 @@ from .orchestrator import orchestrate_phase, panel_available
 from .schemas import (
     BriefOutput,
     BriefRequest,
+    ChatOutput,
+    ChatRequest,
     ClarifyOutput,
     ClarifyRequest,
     QuestionsOutput,
@@ -588,6 +591,49 @@ def _run_with_validate(
                 LiveProviderError(f"Live {phase} JSON failed schema validation: {exc}")
             ) from exc
         return fixture_fn()
+
+
+CHAT_SCHEMA = (
+    'Shape: {"status":"ok","evidence_refs":[],"warnings":[string],"confidence":0-1,'
+    '"output":{"reply":string}} . '
+    "reply MUST be a helpful ChatGPT-style answer in markdown-friendly plain text "
+    "(2-6 short paragraphs). Directly answer the student's latest message about THEIR idea. "
+    "Be concrete: uniqueness, methods, metrics, datasets, risks, next experiments. "
+    "Do not ask a quiz of 3 formal clarification questions. You may end with 1 optional "
+    "follow-up question."
+)
+
+
+def run_chat(req: ChatRequest) -> ChatOutput:
+    history = "\n".join(
+        f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
+    )
+    user = (
+        f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
+        f"Core research idea:\n{req.raw_idea}\n\n"
+        f"Conversation so far:\n{history or '(none yet)'}\n\n"
+        f"Student's latest message:\n{req.user_message}\n\n"
+        "Answer that message helpfully and specifically. If this is the first assistant "
+        "turn, welcome the idea, explain what is interesting about it as research, and "
+        "invite follow-up questions."
+    )
+    try:
+        raw = _llm_json(
+            "You are ResearchFlow Idea Analyst in ChatGPT mode: a knowledgeable research "
+            "coach in a normal chat. Students should see their question and get a real "
+            "answer about the idea — not a form, not a brief dump unless they ask for one.",
+            user,
+            CHAT_SCHEMA,
+            "chat",
+        )
+    except LiveProviderError as exc:
+        raise live_http_error(exc) from exc
+    return _run_with_validate(
+        raw,
+        ChatOutput.model_validate,
+        lambda: fixture_chat(req),
+        "chat",
+    )
 
 
 def run_clarify(req: ClarifyRequest) -> ClarifyOutput:

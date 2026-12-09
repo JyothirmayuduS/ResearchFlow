@@ -50,10 +50,47 @@ export const QuestionsOutputSchema = ModuleResponseMeta.extend({
   }),
 });
 
+export const ChatOutputSchema = ModuleResponseMeta.extend({
+  output: z.object({
+    reply: z.string().min(1),
+  }),
+});
+
 export type BriefBody = z.infer<typeof BriefBodySchema>;
 export type ClarifyOutput = z.infer<typeof ClarifyOutputSchema>;
 export type BriefOutput = z.infer<typeof BriefOutputSchema>;
 export type QuestionsOutput = z.infer<typeof QuestionsOutputSchema>;
+export type ChatOutput = z.infer<typeof ChatOutputSchema>;
+
+export function fixtureChat(
+  rawIdea: string,
+  userMessage: string,
+  hasAssistantHistory: boolean,
+): ChatOutput {
+  const topic = rawIdea.trim().slice(0, 120) || "this research idea";
+  const reply = hasAssistantHistory
+    ? `On “${topic}”, about: ${userMessage.trim().slice(0, 200)}\n\n` +
+      "Here’s a concrete take: uniqueness usually comes from the combination of setting, " +
+      "signals/features, and evaluation protocol — not a vague claim of being first. " +
+      "Pick a metric that matches the decision (e.g. sensitivity for safety-critical cases, " +
+      "F1 for imbalance) and name a simple baseline before chasing high accuracy.\n\n" +
+      "Share constraints (time, sensors, data) and I can suggest methods and a realistic " +
+      "student-project target range."
+    : `Great seed idea — “${topic}”. Here’s a useful way to think about it.\n\n` +
+      "As research (not just an app), define who is helped, what you can measure, and what " +
+      "“better” means in one sentence. That framing unlocks methods, datasets, and evaluation.\n\n" +
+      "Ask me about uniqueness, accuracy targets, related work angles, ethics, or a first experiment — " +
+      "I’ll answer specifically for your idea.";
+  return {
+    status: "ok",
+    evidence_refs: [],
+    warnings: [
+      "Fixture conversational coach — not literature-backed.",
+    ],
+    confidence: 0.5,
+    output: { reply },
+  };
+}
 
 /** Deterministic fixture Idea Analyst — used when FastAPI is offline or in fixture mode. */
 export function fixtureClarify(rawIdea: string, domain?: string | null): ClarifyOutput {

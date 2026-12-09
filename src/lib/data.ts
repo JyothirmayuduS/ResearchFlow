@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import type {
   AuditLog,
   ClarificationItem,
+  IdeaChatMessage,
   Profile,
   ProjectInput,
   ResearchBrief,
@@ -152,14 +153,53 @@ export async function getLatestClarifySummary(
     .eq("phase", "clarify")
     .eq("status", "succeeded")
     .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  const snap = data?.output_snapshot as
-    | { output?: { summary?: string } }
-    | null
-    | undefined;
-  const summary = snap?.output?.summary?.trim();
-  return summary || null;
+    .limit(12);
+  for (const row of data || []) {
+    const snap = row.output_snapshot as
+      | { chat?: boolean; output?: { summary?: string } }
+      | null
+      | undefined;
+    if (snap?.chat) continue;
+    const summary = snap?.output?.summary?.trim();
+    if (summary) return summary;
+  }
+  return null;
+}
+
+/** Free-form Idea Analyst chat turns (user + assistant), oldest → newest. */
+export async function listIdeaChatMessages(
+  projectId: string,
+): Promise<IdeaChatMessage[]> {
+  const { supabase } = await requireUser();
+  const { data, error } = await supabase
+    .from("idea_runs")
+    .select("id, project_id, created_at, input_snapshot, output_snapshot")
+    .eq("project_id", projectId)
+    .eq("phase", "clarify")
+    .eq("status", "succeeded")
+    .order("created_at", { ascending: true });
+  if (error) {
+    console.error(error);
+    return [];
+  }
+  const messages: IdeaChatMessage[] = [];
+  for (const row of data || []) {
+    const snap = (row.input_snapshot || row.output_snapshot) as
+      | { chat?: boolean; role?: string; content?: string }
+      | null;
+    if (!snap?.chat) continue;
+    if (snap.role !== "user" && snap.role !== "assistant") continue;
+    const content = String(snap.content || "").trim();
+    if (!content) continue;
+    messages.push({
+      id: row.id as string,
+      project_id: row.project_id as string,
+      role: snap.role,
+      content,
+      created_at: row.created_at as string,
+    });
+  }
+  return messages;
 }
 
 export async function getLatestBrief(

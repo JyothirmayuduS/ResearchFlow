@@ -1,12 +1,15 @@
 import {
   BriefOutputSchema,
+  ChatOutputSchema,
   ClarifyOutputSchema,
   QuestionsOutputSchema,
   fixtureBrief,
+  fixtureChat,
   fixtureClarify,
   fixtureQuestions,
   type BriefBody,
   type BriefOutput,
+  type ChatOutput,
   type ClarifyOutput,
   type QuestionsOutput,
 } from "@/lib/idea-contracts";
@@ -26,6 +29,14 @@ type BriefRequest = {
 type QuestionsRequest = {
   brief_title: string;
   brief_body: BriefBody;
+};
+
+type ChatRequest = {
+  raw_idea: string;
+  domain?: string | null;
+  project_title?: string | null;
+  messages: { role: "user" | "assistant"; content: string }[];
+  user_message: string;
 };
 
 type RemoteEnvelope<T> = {
@@ -133,6 +144,50 @@ async function callResearchAi<T>(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function runChat(input: ChatRequest): Promise<{
+  result: ChatOutput;
+  provider: string;
+  model: string;
+  prompt_version: string;
+}> {
+  try {
+    const remote = await callResearchAi(
+      "/v1/idea/chat",
+      input,
+      ChatOutputSchema,
+    );
+    if (remote) return remote;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // Before research-ai is redeployed, /v1/idea/chat may 404 — still coach locally.
+    if (msg.includes("404") || allowLocalFixtureFallback()) {
+      console.warn("research-ai chat fallback:", err);
+      return {
+        result: fixtureChat(
+          input.raw_idea,
+          input.user_message,
+          input.messages.some((m) => m.role === "assistant"),
+        ),
+        provider: "fixture",
+        model: "deterministic",
+        prompt_version: "idea-chat-fixture-v1",
+      };
+    }
+    throw err instanceof Error ? err : new Error("research-ai chat failed");
+  }
+
+  return {
+    result: fixtureChat(
+      input.raw_idea,
+      input.user_message,
+      input.messages.some((m) => m.role === "assistant"),
+    ),
+    provider: "fixture",
+    model: "deterministic",
+    prompt_version: "idea-chat-fixture-v1",
+  };
 }
 
 export async function runClarify(input: ClarifyRequest): Promise<{

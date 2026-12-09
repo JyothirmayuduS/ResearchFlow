@@ -42,6 +42,15 @@ export type ProjectInput = {
   created_at: string;
 };
 
+/** ChatGPT-style Idea Analyst turns (stored via idea_runs chat snapshots). */
+export type IdeaChatMessage = {
+  id: string;
+  project_id: string;
+  role: "user" | "assistant";
+  content: string;
+  created_at: string;
+};
+
 export type ClarificationItem = {
   id: string;
   project_id: string;

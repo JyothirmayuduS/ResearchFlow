@@ -24,7 +24,7 @@ Cursor app vault (Dec 2025): Supabase only — add **free** LLM keys on the **Fa
 
 Paid optional (cascade last): `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
 
-Default live **`ORCHESTRATION_MODE=race`** (alias `fast`): **all configured providers race in parallel**; first valid JSON wins (not stuck on one model). Add several free keys on the host. Use **`debate`** for parallel drafts → synthesizer (quality path; aliases `synthesis`/`combine`). Use `single` for first-provider-only, `cascade` for serial failover, `panel` for the full multi-role panel (slow on free HF). Pin with `AI_PROVIDER=groq` etc.
+Default live **`ORCHESTRATION_MODE=race`** (alias `fast`): **all configured providers race in parallel**; first valid JSON wins (not stuck on one model). Add several free keys on the host. Use **`debate`** for the quality path — default **draft → critique → revise** (`DEBATE_STRATEGY=critique`; aliases `critique`/`revise`). Set `DEBATE_STRATEGY=merge` for the older parallel-merge ensemble. Use `single` / `cascade` / `panel` as needed. Pin with `AI_PROVIDER=groq` etc.
 
 Free **Render** instances sleep when idle; the first request after wake often takes **~50s** before `/health` and clarify respond. Warm the service when opening Idea Analyst chat.
 
@@ -34,9 +34,11 @@ Free **Render** instances sleep when idle; the first request after wake often ta
 | --- | --- | --- |
 | `RESEARCH_AI_SERVICE_TOKEN` | long random string | Required for non-open endpoints |
 | `AI_MODE` | `live` | Use `live` + at least one free key |
-| `ORCHESTRATION_MODE` | `race` | Default race. `debate` = parallel → synthesizer; `single` / `cascade` / `panel` as needed |
-| `DEBATE_COLLECT_TIMEOUT_SEC` | `35` | Debate only — max wait for parallel drafts |
-| `DEBATE_SYNTHESIS_PROVIDER` | `groq` | Optional synthesizer pin (free-first default) |
+| `ORCHESTRATION_MODE` | `race` | Default race. `debate` = quality path; `single` / `cascade` / `panel` as needed |
+| `DEBATE_STRATEGY` | `critique` | `critique` = draft→critique→revise (best); `merge` = parallel ensemble |
+| `DEBATE_DRAFT_PROVIDER` / `DEBATE_CRITIC_PROVIDER` / `DEBATE_REVISE_PROVIDER` | — | Optional pins for critique strategy |
+| `DEBATE_COLLECT_TIMEOUT_SEC` | `35` | Merge strategy — max wait for parallel drafts |
+| `DEBATE_SYNTHESIS_PROVIDER` | `groq` | Merge strategy synthesizer pin |
 | `AI_PROVIDER` | `groq` | Optional pin |
 | `GROQ_API_KEY` | gsk_… | Free tier primary |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` | Optional (llama-3.3 retired) |
@@ -77,7 +79,7 @@ Free-tier Render/Fly sleep still adds cold-start time on the first hit after idl
 ### Render (blueprint)
 
 1. Connect GitHub repo; use `services/research-ai/render.yaml`.
-2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `ORCHESTRATION_MODE=race` (snappy) or **`debate`** (quality), **multiple** free keys (`GROQ_API_KEY` + `GEMINI_API_KEY` + optional `HF_TOKEN` / `OPENROUTER_API_KEY`).
+2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `ORCHESTRATION_MODE=race` (snappy) or **`debate`** (quality; default critique-revise), preferably **two** free keys (`GROQ_API_KEY` + `GEMINI_API_KEY`).
 3. `GET /health` → `orchestration` shows `race` / `debate` / …; `cascade` lists configured providers.
 4. Set Vercel `RESEARCH_AI_URL` (+ `RESEARCH_AI_FETCH_TIMEOUT_MS=90000` if debate).
 

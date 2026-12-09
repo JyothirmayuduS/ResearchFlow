@@ -34,7 +34,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v4-debate"
+PROMPT_VERSION = "idea-analyst-v5-critique-revise"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -153,10 +153,10 @@ FAST_PROVIDER_ORDER: tuple[ProviderId, ...] = (
 )
 
 # panel = multi-role HF/OR roles; cascade = serial failover; race = parallel first-wins;
-# debate = parallel all answers → synthesizer (quality path); single = one provider.
+# debate = quality path (default: draft → critique → revise); single = one provider.
 OrchestrationMode = Literal["panel", "cascade", "race", "single", "debate"]
 
-# Free-first order for debate synthesizer (reuse a provider that already answered).
+# Free-first preference for draft / critic / revise / merge synthesizer.
 DEBATE_SYNTHESIS_ORDER: tuple[ProviderId, ...] = (
     "groq",
     "gemini",
@@ -164,6 +164,14 @@ DEBATE_SYNTHESIS_ORDER: tuple[ProviderId, ...] = (
     "huggingface",
     "openai",
     "anthropic",
+)
+
+CRITIQUE_SCHEMA = (
+    'Shape: {"strengths":[string],"weaknesses":[string],"missing":[string],'
+    '"keep_points":[string],"drop_points":[string],"revision_priorities":[string],'
+    '"score":1-10,"notes":string} . '
+    "Be a tough research critic: demand concrete methods, metrics, datasets, risks, "
+    "and novelty honesty. Prefer actionable revision priorities over praise."
 )
 
 
@@ -198,8 +206,9 @@ def orchestration_mode() -> OrchestrationMode:
     """
     Live Idea Analyst chat defaults to **race** (all configured providers in
     parallel; first valid JSON wins — fast and not stuck on one model).
-    Quality path: ORCHESTRATION_MODE=debate waits for parallel answers then
-    synthesizes. Multi-role panel is opt-in via ORCHESTRATION_MODE=panel.
+    Quality path: ORCHESTRATION_MODE=debate runs draft → critique → revise
+    (set DEBATE_STRATEGY=merge for the older parallel-merge path).
+    Multi-role panel is opt-in via ORCHESTRATION_MODE=panel.
     """
     if ai_mode() == "fixture":
         return "cascade"
@@ -210,12 +219,27 @@ def orchestration_mode() -> OrchestrationMode:
         return "cascade"
     if explicit == "single":
         return "single"
-    if explicit in ("debate", "synthesis", "combine", "ensemble"):
+    if explicit in (
+        "debate",
+        "synthesis",
+        "combine",
+        "ensemble",
+        "critique",
+        "revise",
+    ):
         return "debate"
     # fast / race / unset → parallel race
     if explicit in ("fast", "race", ""):
         return "race"
     return "race"
+
+
+def debate_strategy() -> Literal["critique", "merge"]:
+    """Quality path strategy: critique-revise (default) or parallel merge."""
+    raw = os.getenv("DEBATE_STRATEGY", "critique").strip().lower()
+    if raw in ("merge", "ensemble", "combine", "parallel"):
+        return "merge"
+    return "critique"
 
 
 def orchestration_strategy() -> OrchestrationMode:
@@ -595,11 +619,8 @@ def _debate_collect_timeout() -> float:
         return 35.0
 
 
-def _pick_debate_synthesizer(
-    ok_providers: list[ProviderId],
-) -> ProviderId | None:
-    pin = os.getenv("DEBATE_SYNTHESIS_PROVIDER", "").strip().lower()
-    aliases: dict[str, ProviderId] = {
+def _provider_aliases() -> dict[str, ProviderId]:
+    return {
         "groq": "groq",
         "gemini": "gemini",
         "google": "gemini",
@@ -609,26 +630,203 @@ def _pick_debate_synthesizer(
         "openai": "openai",
         "anthropic": "anthropic",
     }
-    if pin in aliases and aliases[pin] in ok_providers:
-        return aliases[pin]
+
+
+def _resolve_provider_pin(env_name: str) -> ProviderId | None:
+    pin = os.getenv(env_name, "").strip().lower()
+    aliases = _provider_aliases()
     if pin in aliases and _has_provider_key(PROVIDER_SPECS[aliases[pin]]):
         return aliases[pin]
-    for candidate in DEBATE_SYNTHESIS_ORDER:
-        if candidate in ok_providers:
-            return candidate
-    for candidate in DEBATE_SYNTHESIS_ORDER:
-        if _has_provider_key(PROVIDER_SPECS[candidate]):
-            return candidate
     return None
 
 
-def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]:
-    """
-    Parallel multi-provider answers → debate/synthesis into one final JSON.
+def _pick_debate_provider(
+    *,
+    preferred: list[ProviderId] | None = None,
+    exclude: set[ProviderId] | None = None,
+    pin_env: str | None = None,
+) -> ProviderId | None:
+    exclude = exclude or set()
+    if pin_env:
+        pinned = _resolve_provider_pin(pin_env)
+        if pinned and pinned not in exclude:
+            return pinned
+    order = preferred or list(live_cascade_order())
+    # Prefer free-first preference order among configured providers.
+    configured = [p for p in DEBATE_SYNTHESIS_ORDER if p in order and p not in exclude]
+    if configured:
+        return configured[0]
+    for p in order:
+        if p not in exclude and _has_provider_key(PROVIDER_SPECS[p]):
+            return p
+    return None
 
-    Unlike race (first valid wins), debate waits for as many providers as finish
-    within DEBATE_COLLECT_TIMEOUT_SEC, drops empty/weak payloads, then asks one
-    free synthesizer to merge only the proven points.
+
+def _pick_debate_synthesizer(
+    ok_providers: list[ProviderId],
+) -> ProviderId | None:
+    return _pick_debate_provider(
+        preferred=ok_providers,
+        pin_env="DEBATE_SYNTHESIS_PROVIDER",
+    )
+
+
+def _llm_json_debate_critique(
+    system: str, user: str, schema_hint: str
+) -> dict[str, Any]:
+    """
+    Draft → critique → revise on free providers (default quality path).
+
+    1) Draft with one free model (race-first among configured if possible).
+    2) Critic (different provider when available) scores weaknesses / priorities.
+    3) Reviser produces the final student-facing JSON from draft + critique.
+    """
+    order = live_cascade_order()
+    if not order:
+        raise LiveProviderError(
+            "AI_MODE=live but no LLM API keys are configured. "
+            "Add free keys (GROQ_API_KEY, GEMINI_API_KEY, HF_TOKEN, OPENROUTER_API_KEY, …) "
+            "so Idea Analyst can run critique-revise."
+        )
+
+    # --- 1) Draft (prefer race for a fast usable draft when 2+ keys) ---
+    draft_provider = _pick_debate_provider(pin_env="DEBATE_DRAFT_PROVIDER")
+    if draft_provider is None:
+        draft_provider = order[0]
+
+    draft_raw: dict[str, Any]
+    draft_model: str
+    if len(order) > 1 and not os.getenv("DEBATE_DRAFT_PROVIDER", "").strip():
+        # Race for the draft only — first valid JSON wins, then we deepen it.
+        try:
+            draft_raw = _llm_json_race(system, user, schema_hint)
+            # Race already set meta; capture winner from last meta then continue.
+            winner_label = (_last_live_meta.get("provider") or "").removeprefix("race:")
+            draft_model = _last_live_meta.get("model") or model_for_provider(draft_provider)
+            for p in order:
+                if PROVIDER_SPECS[p].label == winner_label:
+                    draft_provider = p
+                    break
+        except LiveProviderError:
+            draft_raw, draft_model = _call_provider(
+                draft_provider, system, user, schema_hint
+            )
+    else:
+        draft_raw, draft_model = _call_provider(
+            draft_provider, system, user, schema_hint
+        )
+
+    if not _contribution_usable(draft_raw):
+        raise LiveProviderError(
+            f"Debate draft from {PROVIDER_SPECS[draft_provider].label} was empty."
+        )
+
+    # Solo key: still try self-critique + revise on the same provider.
+    critic_provider = _pick_debate_provider(
+        exclude={draft_provider},
+        pin_env="DEBATE_CRITIC_PROVIDER",
+    )
+    if critic_provider is None:
+        critic_provider = draft_provider
+
+    revise_provider = _pick_debate_provider(
+        preferred=[draft_provider, critic_provider, *order],
+        pin_env="DEBATE_REVISE_PROVIDER",
+    )
+    if revise_provider is None:
+        revise_provider = draft_provider
+
+    critique_payload: dict[str, Any] | None = None
+    critic_model = ""
+    critique_error: str | None = None
+
+    # --- 2) Critique ---
+    critic_system = (
+        "You are a senior research critic for ResearchFlow Idea Analyst. "
+        "Judge the draft for specificity (methods, metrics, datasets, risks), "
+        "novelty honesty, focus, and actionable next steps. Output critique JSON only — "
+        "not the student-facing reply."
+    )
+    critic_user = (
+        f"Original student request / context:\n{user}\n\n"
+        f"Draft JSON from the Idea Analyst:\n"
+        f"{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
+        "Critique this draft. List keep_points and drop_points. "
+        "Give revision_priorities ordered by impact."
+    )
+    try:
+        critique_payload, critic_model = _call_provider(
+            critic_provider, critic_system, critic_user, CRITIQUE_SCHEMA
+        )
+    except Exception as exc:  # noqa: BLE001
+        critique_error = redact_secrets(str(exc))[:160]
+        _set_live_meta(
+            provider=f"debate:{PROVIDER_SPECS[draft_provider].label}",
+            model=draft_model,
+            orchestration="debate",
+            roles_contributed=(
+                f"strategy=critique;draft={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
+                f"critic_failed={critique_error};fallback=draft"
+            ),
+        )
+        return draft_raw
+
+    # --- 3) Revise ---
+    revise_system = (
+        f"{system}\n\n"
+        "You are revising after a research critique. Incorporate keep_points and "
+        "revision_priorities. Remove drop_points and vague filler. Make the answer denser "
+        "and more concrete (methods, metrics, datasets, risks) without inventing citations. "
+        "Preserve ChatGPT-style warmth when the schema is chat. Do not name providers."
+    )
+    revise_user = (
+        f"Original student request / context:\n{user}\n\n"
+        f"Draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
+        f"Critique JSON:\n{json.dumps(critique_payload, ensure_ascii=False)}\n\n"
+        "Produce ONE improved final JSON matching the required student-facing schema."
+    )
+    try:
+        revised, revise_model = _call_provider(
+            revise_provider, revise_system, revise_user, schema_hint
+        )
+        if not _contribution_usable(revised):
+            raise LiveProviderError("Critique-revise returned empty payload")
+        score = ""
+        if isinstance(critique_payload, dict) and critique_payload.get("score") is not None:
+            score = f";critic_score={critique_payload.get('score')}"
+        _set_live_meta(
+            provider=f"debate:{PROVIDER_SPECS[revise_provider].label}",
+            model=revise_model,
+            orchestration="debate",
+            roles_contributed=(
+                f"strategy=critique;"
+                f"draft={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
+                f"critic={PROVIDER_SPECS[critic_provider].label}:{critic_model};"
+                f"revise={PROVIDER_SPECS[revise_provider].label}:{revise_model}"
+                f"{score}"
+            ),
+        )
+        return revised
+    except Exception as exc:  # noqa: BLE001
+        _set_live_meta(
+            provider=f"debate:{PROVIDER_SPECS[draft_provider].label}",
+            model=draft_model,
+            orchestration="debate",
+            roles_contributed=(
+                f"strategy=critique;"
+                f"draft={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
+                f"critic={PROVIDER_SPECS[critic_provider].label}:{critic_model};"
+                f"revise_failed={redact_secrets(str(exc))[:120]};fallback=draft"
+            ),
+        )
+        return draft_raw
+
+
+def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str, Any]:
+    """
+    Legacy parallel multi-provider answers → merge synthesizer.
+
+    Enabled with DEBATE_STRATEGY=merge. Prefer critique-revise for quality.
     """
     order = live_cascade_order()
     if not order:
@@ -644,7 +842,7 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
             provider=f"debate:{PROVIDER_SPECS[order[0]].label}",
             model=model,
             orchestration="debate",
-            roles_contributed=f"solo={PROVIDER_SPECS[order[0]].label}",
+            roles_contributed=f"strategy=merge;solo={PROVIDER_SPECS[order[0]].label}",
         )
         return raw
 
@@ -689,7 +887,6 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
             dropped.append(f"{item['label']}:empty")
 
     if not usable and contributions:
-        # Schema-looking JSON that failed the length heuristic — still try synthesis.
         usable = contributions
     if not usable:
         raise LiveProviderError(
@@ -700,13 +897,12 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
     if len(usable) == 1:
         only = usable[0]
         meta_parts = [
+            "strategy=merge",
             f"kept={only['label']}",
             f"models={only['label']}:{only['model']}",
         ]
         if dropped:
             meta_parts.append(f"dropped={','.join(dropped)}")
-        if errors:
-            meta_parts.append(f"failed={len(errors)}")
         _set_live_meta(
             provider=f"debate:{only['label']}",
             model=only["model"],
@@ -745,13 +941,14 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
 
     synth_provider = _pick_debate_synthesizer([u["provider"] for u in usable])
     if synth_provider is None:
-        # Should not happen if usable is non-empty, but fall back to first draft.
         first = usable[0]
         _set_live_meta(
             provider=f"debate:{first['label']}",
             model=first["model"],
             orchestration="debate",
-            roles_contributed=f"kept={','.join(u['label'] for u in usable)};synthesis=none",
+            roles_contributed=(
+                f"strategy=merge;kept={','.join(u['label'] for u in usable)};synthesis=none"
+            ),
         )
         return first["raw"]
 
@@ -763,13 +960,12 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
             raise LiveProviderError("Debate synthesizer returned empty payload")
         kept = ",".join(u["label"] for u in usable)
         meta = [
+            "strategy=merge",
             f"kept={kept}",
             f"synthesis={PROVIDER_SPECS[synth_provider].label}:{syn_model}",
         ]
         if dropped:
             meta.append(f"dropped={','.join(dropped)}")
-        if errors:
-            meta.append(f"failed={len(errors)}")
         _set_live_meta(
             provider=f"debate:{PROVIDER_SPECS[synth_provider].label}",
             model=syn_model,
@@ -778,7 +974,6 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
         )
         return synthesized
     except Exception as exc:  # noqa: BLE001
-        # Quality fallback: longest usable draft (usually richest reply).
         def _size(item: dict[str, Any]) -> int:
             try:
                 return len(json.dumps(item["raw"], ensure_ascii=False))
@@ -791,12 +986,19 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
             model=best["model"],
             orchestration="debate",
             roles_contributed=(
-                f"kept={','.join(u['label'] for u in usable)};"
+                f"strategy=merge;kept={','.join(u['label'] for u in usable)};"
                 f"synthesis_failed={redact_secrets(str(exc))[:120]};"
                 f"fallback={best['label']}"
             ),
         )
         return best["raw"]
+
+
+def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]:
+    """Quality path: critique-revise by default; parallel merge if DEBATE_STRATEGY=merge."""
+    if debate_strategy() == "merge":
+        return _llm_json_debate_merge(system, user, schema_hint)
+    return _llm_json_debate_critique(system, user, schema_hint)
 
 
 def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str, Any] | None:

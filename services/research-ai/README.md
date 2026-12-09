@@ -36,16 +36,24 @@ Free **Render** web services can sleep; the first request after idle often spend
 
 ## Debate path (opt-in — quality over latency)
 
-Set `ORCHESTRATION_MODE=debate` (aliases: `synthesis`, `combine`, `ensemble`) when you want ResearchFlow to **not depend on one model**:
+Set `ORCHESTRATION_MODE=debate` (aliases: `critique`, `revise`, `synthesis`, …) for the **best free-tier quality path**:
 
-1. **Parallel drafts** — every configured free provider answers the same prompt (same order as race).
-2. **Filter** — drop empty / stub JSON; keep only usable contributions.
-3. **Synthesizer** — one free model (default preference: Groq → Gemini → OpenRouter → …, or `DEBATE_SYNTHESIS_PROVIDER`) debates the drafts and returns a **single** tuned JSON reply.
-4. **`_meta`** — `orchestration=debate`, `roles_contributed=kept=…;synthesis=provider:model` (never keys).
+### Default — draft → critique → revise (`DEBATE_STRATEGY=critique`)
 
-Collect window: `DEBATE_COLLECT_TIMEOUT_SEC` (default `35`). On synthesizer failure, falls back to the richest draft (then race/cascade if `ORCHESTRATION_FALLBACK_CASCADE=true`).
+1. **Draft** — race among configured free providers for a fast usable JSON draft.
+2. **Critique** — a different free provider (when available) scores weaknesses, keep/drop points, revision priorities.
+3. **Revise** — produce one denser student-facing JSON from draft + critique.
+4. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=critique;draft=…;critic=…;revise=…` (never keys).
 
-On **Render**: Environment → `ORCHESTRATION_MODE=debate` + at least two free keys. On **Vercel**, raise `RESEARCH_AI_FETCH_TIMEOUT_MS` (e.g. `90000`) so Next waits for collect + synthesis.
+Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
+
+### Legacy — parallel merge (`DEBATE_STRATEGY=merge`)
+
+All providers answer in parallel → synthesizer merges best points (`DEBATE_COLLECT_TIMEOUT_SEC`, `DEBATE_SYNTHESIS_PROVIDER`). Prefer critique-revise for quality.
+
+On critic/revise failure, returns the draft. On full failure, falls back to race/cascade when `ORCHESTRATION_FALLBACK_CASCADE=true`.
+
+On **Render**: `ORCHESTRATION_MODE=debate` + preferably **two** free keys (draft ≠ critic). On **Vercel**: `RESEARCH_AI_FETCH_TIMEOUT_MS=90000`.
 
 Idea Analyst ChatGPT-style UX is unchanged — still one student-facing reply.
 

@@ -1915,3 +1915,76 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ChatGPT-style brief / questions artifacts inside the thread */
+.juice-workspace .gpt-artifact {
+  margin-top: 10px;
+  padding: 16px 18px;
+  border: 1px solid var(--line-e5e5e5);
+  border-radius: 18px;
+  background: var(--bg-fafafa);
+}
+
+.juice-workspace .gpt-artifact-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--grey-888);
+  margin-bottom: 6px;
+}
+
+.juice-workspace .gpt-artifact-title {
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 1.25;
+  margin: 0 0 14px;
+  color: var(--ink-primary);
+}
+
+.juice-workspace .gpt-artifact-section {
+  margin-bottom: 12px;
+}
+
+.juice-workspace .gpt-artifact-section h3 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--grey-666);
+  margin: 0 0 4px;
+}
+
+.juice-workspace .gpt-artifact-section p,
+.juice-workspace .gpt-artifact-section li {
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ink-ui);
+  margin: 0;
+}
+
+.juice-workspace .gpt-artifact-section ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.juice-workspace .gpt-rq-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.juice-workspace .gpt-rq-list li {
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--ink-ui);
+}
+
+.juice-workspace .gpt-rq-why {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--grey-666);
+  font-weight: 400;
+}

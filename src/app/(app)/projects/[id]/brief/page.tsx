@@ -37,8 +37,11 @@ export default async function ProjectBriefPage({
         {brief ? <Badge className="capitalize">{brief.status}</Badge> : null}
       </div>
       <p className="mb-8 max-w-2xl text-sm text-neutral-600">
-        Review and edit the structured brief, then approve. Approved versions are
-        immutable snapshots — reject to revise without losing history.
+        Advanced editor for the research brief. Prefer drafting and approving in{" "}
+        <Link href={`/projects/${project.id}/idea`} className="font-semibold underline-offset-4 hover:underline">
+          Idea Analyst chat
+        </Link>{" "}
+        (ChatGPT-style). Approved versions here stay immutable snapshots.
       </p>
 
       <ProjectWorkflowNav

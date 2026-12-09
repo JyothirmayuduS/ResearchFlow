@@ -2,11 +2,16 @@ import { notFound } from "next/navigation";
 import type { JuiceHistoryItem } from "@/components/juice-workspace/juice-history-drawer";
 import { JuiceIdeaChatWorkspace } from "@/components/juice-workspace/juice-idea-chat-workspace";
 import { JuiceProjectTitleSync } from "@/components/juice-workspace/juice-workspace-context";
+import { BriefBodySchema } from "@/lib/idea-contracts";
 import {
+  getLatestBrief,
+  getLatestClarifySummary,
   getLatestProjectInput,
+  getLatestQuestionSet,
   getProfile,
   getProject,
   listClarifications,
+  listQuestionsForLatestSetVersion,
 } from "@/lib/data";
 
 export default async function ProjectIdeaPage({
@@ -18,14 +23,23 @@ export default async function ProjectIdeaPage({
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [latestInput, clarifications, profile] = await Promise.all([
-    getLatestProjectInput(id),
-    listClarifications(id),
-    getProfile(),
-  ]);
+  const [latestInput, clarifications, profile, clarifySummary, brief, questionSet] =
+    await Promise.all([
+      getLatestProjectInput(id),
+      listClarifications(id),
+      getProfile(),
+      getLatestClarifySummary(id),
+      getLatestBrief(id),
+      getLatestQuestionSet(id),
+    ]);
 
-  const initialIdea =
-    latestInput?.raw_idea || project.description || "";
+  const questions = questionSet
+    ? await listQuestionsForLatestSetVersion(questionSet.id)
+    : [];
+
+  const briefBody = brief ? BriefBodySchema.safeParse(brief.body) : null;
+
+  const initialIdea = latestInput?.raw_idea || project.description || "";
   const studentName = profile?.full_name || profile?.email || "You";
 
   const historyItems: JuiceHistoryItem[] = [
@@ -35,8 +49,8 @@ export default async function ProjectIdeaPage({
       time: "Current session",
       description:
         clarifications.length > 0
-          ? `${clarifications.filter((c) => c.answer).length} answers saved · Idea Analyst chat`
-          : "Initial idea capture in Idea Analyst chat",
+          ? `${clarifications.filter((c) => c.answer).length} replies in Idea Analyst chat`
+          : "Idea coaching chat",
       active: true,
     },
     {
@@ -54,8 +68,13 @@ export default async function ProjectIdeaPage({
         project={project}
         initialIdea={initialIdea}
         clarifications={clarifications}
+        clarifySummary={clarifySummary}
         studentName={studentName}
         historyItems={historyItems}
+        brief={brief}
+        briefBody={briefBody?.success ? briefBody.data : null}
+        questionSet={questionSet}
+        questions={questions}
       />
     </>
   );

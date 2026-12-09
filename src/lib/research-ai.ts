@@ -46,8 +46,17 @@ type RemoteEnvelope<T> = {
   prompt_version: string;
 };
 
-/** Cap Next→FastAPI wait so the chat never hangs ~1 minute on a dead/cold host. */
-const FETCH_TIMEOUT_MS = 22_000;
+/**
+ * Cap Next→FastAPI wait. Default ~55s so `ORCHESTRATION_MODE=debate`
+ * (parallel collect + synthesizer) can finish; override with
+ * RESEARCH_AI_FETCH_TIMEOUT_MS (e.g. 90000 on Vercel for debate).
+ */
+const FETCH_TIMEOUT_MS = (() => {
+  const raw = process.env.RESEARCH_AI_FETCH_TIMEOUT_MS?.trim();
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+  if (Number.isFinite(parsed) && parsed >= 5_000) return parsed;
+  return 55_000;
+})();
 const WAKE_TIMEOUT_MS = 8_000;
 
 /** Never surface provider API keys / query tokens in UI error toasts. */

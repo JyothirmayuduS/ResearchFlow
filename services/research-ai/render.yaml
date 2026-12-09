@@ -1,6 +1,6 @@
 # Optional one-click style config for Render (or similar).
-# Snappy Idea Analyst chat: ORCHESTRATION_MODE=race (default) + multiple free keys
-# (GROQ_API_KEY + GEMINI_API_KEY + …) so providers race; first valid wins.
+# Snappy chat: ORCHESTRATION_MODE=race (default) + multiple free keys.
+# Quality path: set ORCHESTRATION_MODE=debate (parallel drafts → synthesizer).
 # Opt-in panel: ORCHESTRATION_MODE=panel + OPENROUTER_API_KEY and/or HF_TOKEN.
 services:
   - type: web
@@ -17,6 +17,10 @@ services:
         value: live
       - key: ORCHESTRATION_MODE
         value: race
+      - key: DEBATE_COLLECT_TIMEOUT_SEC
+        value: "35"
+      - key: DEBATE_SYNTHESIS_PROVIDER
+        sync: false
       - key: AI_PROVIDER
         sync: false
       - key: GROQ_API_KEY

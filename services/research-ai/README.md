@@ -16,7 +16,7 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 | `AI_MODE` | Behavior |
 | --- | --- |
 | `fixture` (default when no LLM keys) | Deterministic Idea Analyst; same HTTP contracts |
-| `live` | **Race** default (all configured providers in parallel; first valid wins); optional **panel** via `ORCHESTRATION_MODE=panel`; fails loud — **no silent fixture fallback** |
+| `live` | **Race** default (first valid wins); **debate** for quality (parallel → synthesizer); optional **panel**; fails loud — **no silent fixture fallback** |
 
 If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
@@ -33,6 +33,21 @@ Provider order (keys only; raced together):
 - `ORCHESTRATION_MODE=cascade` — serial failover (try next key only after failure).
 
 Free **Render** web services can sleep; the first request after idle often spends **~50s** waking the instance (`GET /health` from the Idea Analyst UI helps warm the host).
+
+## Debate path (opt-in — quality over latency)
+
+Set `ORCHESTRATION_MODE=debate` (aliases: `synthesis`, `combine`, `ensemble`) when you want ResearchFlow to **not depend on one model**:
+
+1. **Parallel drafts** — every configured free provider answers the same prompt (same order as race).
+2. **Filter** — drop empty / stub JSON; keep only usable contributions.
+3. **Synthesizer** — one free model (default preference: Groq → Gemini → OpenRouter → …, or `DEBATE_SYNTHESIS_PROVIDER`) debates the drafts and returns a **single** tuned JSON reply.
+4. **`_meta`** — `orchestration=debate`, `roles_contributed=kept=…;synthesis=provider:model` (never keys).
+
+Collect window: `DEBATE_COLLECT_TIMEOUT_SEC` (default `35`). On synthesizer failure, falls back to the richest draft (then race/cascade if `ORCHESTRATION_FALLBACK_CASCADE=true`).
+
+On **Render**: Environment → `ORCHESTRATION_MODE=debate` + at least two free keys. On **Vercel**, raise `RESEARCH_AI_FETCH_TIMEOUT_MS` (e.g. `90000`) so Next waits for collect + synthesis.
+
+Idea Analyst ChatGPT-style UX is unchanged — still one student-facing reply.
 
 ## Multi-model panel (opt-in — richer, slower)
 

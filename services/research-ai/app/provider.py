@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -33,7 +34,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v3-race-models"
+PROMPT_VERSION = "idea-analyst-v4-debate"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -151,9 +152,19 @@ FAST_PROVIDER_ORDER: tuple[ProviderId, ...] = (
     "huggingface",
 )
 
-# panel = multi-role; cascade = serial failover; race = parallel first-wins;
-# single = first configured provider only (no race).
-OrchestrationMode = Literal["panel", "cascade", "race", "single"]
+# panel = multi-role HF/OR roles; cascade = serial failover; race = parallel first-wins;
+# debate = parallel all answers → synthesizer (quality path); single = one provider.
+OrchestrationMode = Literal["panel", "cascade", "race", "single", "debate"]
+
+# Free-first order for debate synthesizer (reuse a provider that already answered).
+DEBATE_SYNTHESIS_ORDER: tuple[ProviderId, ...] = (
+    "groq",
+    "gemini",
+    "openrouter",
+    "huggingface",
+    "openai",
+    "anthropic",
+)
 
 
 def _env_first(*names: str) -> str:
@@ -187,7 +198,8 @@ def orchestration_mode() -> OrchestrationMode:
     """
     Live Idea Analyst chat defaults to **race** (all configured providers in
     parallel; first valid JSON wins — fast and not stuck on one model).
-    Multi-role panel is opt-in via ORCHESTRATION_MODE=panel.
+    Quality path: ORCHESTRATION_MODE=debate waits for parallel answers then
+    synthesizes. Multi-role panel is opt-in via ORCHESTRATION_MODE=panel.
     """
     if ai_mode() == "fixture":
         return "cascade"
@@ -198,6 +210,8 @@ def orchestration_mode() -> OrchestrationMode:
         return "cascade"
     if explicit == "single":
         return "single"
+    if explicit in ("debate", "synthesis", "combine", "ensemble"):
+        return "debate"
     # fast / race / unset → parallel race
     if explicit in ("fast", "race", ""):
         return "race"
@@ -205,10 +219,12 @@ def orchestration_mode() -> OrchestrationMode:
 
 
 def orchestration_strategy() -> OrchestrationMode:
-    """Resolved mode for /health and _meta (panel only when explicitly requested)."""
+    """Resolved mode for /health and _meta (panel/debate only when requested)."""
     mode = orchestration_mode()
     if mode == "panel":
         return "panel"
+    if mode == "debate":
+        return "debate"
     if mode == "cascade":
         return "cascade"
     if mode == "single":
@@ -252,7 +268,7 @@ def live_cascade_order() -> list[ProviderId]:
     mode = orchestration_mode()
     sequence = (
         FAST_PROVIDER_ORDER
-        if mode in ("race", "single")
+        if mode in ("race", "single", "debate")
         else DEFAULT_CASCADE
     )
     configured = [p for p in sequence if _has_provider_key(PROVIDER_SPECS[p])]
@@ -281,6 +297,8 @@ def active_provider() -> str:
     labels = ",".join(PROVIDER_SPECS[p].label for p in order)
     if mode == "race":
         return f"race:{labels}"
+    if mode == "debate":
+        return f"debate:{labels}"
     if mode == "single":
         return f"single:{labels}"
     return f"cascade:{labels}"
@@ -295,7 +313,7 @@ def active_model() -> str:
     order = live_cascade_order()
     if not order:
         return "none"
-    if orchestration_mode() == "race" and len(order) > 1:
+    if orchestration_mode() in ("race", "debate") and len(order) > 1:
         return "+".join(model_for_provider(p) for p in order)
     return model_for_provider(order[0])
 
@@ -551,6 +569,236 @@ def _llm_json_race(system: str, user: str, schema_hint: str) -> dict[str, Any]:
     )
 
 
+def _contribution_usable(raw: dict[str, Any]) -> bool:
+    """Drop empty / stub JSON so debate synthesis only sees usable answers."""
+    if not isinstance(raw, dict):
+        return False
+    output = raw.get("output")
+    if isinstance(output, dict):
+        reply = output.get("reply")
+        if isinstance(reply, str):
+            return len(reply.strip()) >= 40
+        # Structured phases (brief / questions / clarify): require non-empty output.
+        return any(v not in (None, "", [], {}) for v in output.values())
+    # Fallback: any non-trivial JSON body.
+    try:
+        return len(json.dumps(raw, ensure_ascii=False)) >= 80
+    except (TypeError, ValueError):
+        return False
+
+
+def _debate_collect_timeout() -> float:
+    raw = os.getenv("DEBATE_COLLECT_TIMEOUT_SEC", "35").strip()
+    try:
+        return max(8.0, float(raw))
+    except ValueError:
+        return 35.0
+
+
+def _pick_debate_synthesizer(
+    ok_providers: list[ProviderId],
+) -> ProviderId | None:
+    pin = os.getenv("DEBATE_SYNTHESIS_PROVIDER", "").strip().lower()
+    aliases: dict[str, ProviderId] = {
+        "groq": "groq",
+        "gemini": "gemini",
+        "google": "gemini",
+        "openrouter": "openrouter",
+        "huggingface": "huggingface",
+        "hf": "huggingface",
+        "openai": "openai",
+        "anthropic": "anthropic",
+    }
+    if pin in aliases and aliases[pin] in ok_providers:
+        return aliases[pin]
+    if pin in aliases and _has_provider_key(PROVIDER_SPECS[aliases[pin]]):
+        return aliases[pin]
+    for candidate in DEBATE_SYNTHESIS_ORDER:
+        if candidate in ok_providers:
+            return candidate
+    for candidate in DEBATE_SYNTHESIS_ORDER:
+        if _has_provider_key(PROVIDER_SPECS[candidate]):
+            return candidate
+    return None
+
+
+def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]:
+    """
+    Parallel multi-provider answers → debate/synthesis into one final JSON.
+
+    Unlike race (first valid wins), debate waits for as many providers as finish
+    within DEBATE_COLLECT_TIMEOUT_SEC, drops empty/weak payloads, then asks one
+    free synthesizer to merge only the proven points.
+    """
+    order = live_cascade_order()
+    if not order:
+        raise LiveProviderError(
+            "AI_MODE=live but no LLM API keys are configured. "
+            "Add free keys (GROQ_API_KEY, GEMINI_API_KEY, HF_TOKEN, OPENROUTER_API_KEY, …) "
+            "so Idea Analyst can debate across models."
+        )
+
+    if len(order) == 1:
+        raw, model = _call_provider(order[0], system, user, schema_hint)
+        _set_live_meta(
+            provider=f"debate:{PROVIDER_SPECS[order[0]].label}",
+            model=model,
+            orchestration="debate",
+            roles_contributed=f"solo={PROVIDER_SPECS[order[0]].label}",
+        )
+        return raw
+
+    contributions: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    def _one(provider: ProviderId) -> dict[str, Any]:
+        raw, model = _call_provider(provider, system, user, schema_hint)
+        return {
+            "provider": provider,
+            "label": PROVIDER_SPECS[provider].label,
+            "model": model,
+            "raw": raw,
+        }
+
+    max_workers = min(len(order), int(os.getenv("ORCHESTRATOR_MAX_PARALLEL", "7") or "7"))
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        futures = {pool.submit(_one, p): p for p in order}
+        done, pending = wait(futures.keys(), timeout=_debate_collect_timeout())
+        for fut in pending:
+            provider = futures[fut]
+            fut.cancel()
+            errors.append(f"{PROVIDER_SPECS[provider].label}: collect timeout")
+        for fut in done:
+            provider = futures[fut]
+            try:
+                contributions.append(fut.result())
+            except LiveProviderError as exc:
+                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{PROVIDER_SPECS[provider].label}: {exc}")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    usable: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for item in contributions:
+        if _contribution_usable(item["raw"]):
+            usable.append(item)
+        else:
+            dropped.append(f"{item['label']}:empty")
+
+    if not usable and contributions:
+        # Schema-looking JSON that failed the length heuristic — still try synthesis.
+        usable = contributions
+    if not usable:
+        raise LiveProviderError(
+            "Debate collect failed — no valid provider answers. "
+            + (" | ".join(errors) if errors else "No providers attempted.")
+        )
+
+    if len(usable) == 1:
+        only = usable[0]
+        meta_parts = [
+            f"kept={only['label']}",
+            f"models={only['label']}:{only['model']}",
+        ]
+        if dropped:
+            meta_parts.append(f"dropped={','.join(dropped)}")
+        if errors:
+            meta_parts.append(f"failed={len(errors)}")
+        _set_live_meta(
+            provider=f"debate:{only['label']}",
+            model=only["model"],
+            orchestration="debate",
+            roles_contributed=";".join(meta_parts),
+        )
+        return only["raw"]
+
+    bundle = [
+        {
+            "model_id": f"model{i}",
+            "provider": item["label"],
+            "model": item["model"],
+            "answer": item["raw"],
+        }
+        for i, item in enumerate(usable, start=1)
+    ]
+    debate_user = (
+        f"Original student request / context:\n{user}\n\n"
+        f"Independent model answers (JSON bundle):\n"
+        f"{json.dumps(bundle, ensure_ascii=False)}\n\n"
+        "Debate and combine:\n"
+        "1) Compare concrete claims, methods, metrics, risks, and next steps.\n"
+        "2) Keep only the strongest well-supported points; drop vague or weak ones.\n"
+        "3) If a model's answer adds nothing valid, ignore that model entirely.\n"
+        "4) Tune ONE final student-facing JSON that matches the required schema — "
+        "clearer and denser than any single input, without inventing citations.\n"
+        "5) Do not name providers or API keys in the student-facing text."
+    )
+    synth_system = (
+        f"{system}\n\n"
+        "You are also the debate synthesizer: merge multiple model drafts into the "
+        "best single answer. Prefer specificity (methods, metrics, datasets, risks) "
+        "over generic coaching. Preserve ChatGPT-style warmth when the schema is chat."
+    )
+
+    synth_provider = _pick_debate_synthesizer([u["provider"] for u in usable])
+    if synth_provider is None:
+        # Should not happen if usable is non-empty, but fall back to first draft.
+        first = usable[0]
+        _set_live_meta(
+            provider=f"debate:{first['label']}",
+            model=first["model"],
+            orchestration="debate",
+            roles_contributed=f"kept={','.join(u['label'] for u in usable)};synthesis=none",
+        )
+        return first["raw"]
+
+    try:
+        synthesized, syn_model = _call_provider(
+            synth_provider, synth_system, debate_user, schema_hint
+        )
+        if not _contribution_usable(synthesized):
+            raise LiveProviderError("Debate synthesizer returned empty payload")
+        kept = ",".join(u["label"] for u in usable)
+        meta = [
+            f"kept={kept}",
+            f"synthesis={PROVIDER_SPECS[synth_provider].label}:{syn_model}",
+        ]
+        if dropped:
+            meta.append(f"dropped={','.join(dropped)}")
+        if errors:
+            meta.append(f"failed={len(errors)}")
+        _set_live_meta(
+            provider=f"debate:{PROVIDER_SPECS[synth_provider].label}",
+            model=syn_model,
+            orchestration="debate",
+            roles_contributed=";".join(meta),
+        )
+        return synthesized
+    except Exception as exc:  # noqa: BLE001
+        # Quality fallback: longest usable draft (usually richest reply).
+        def _size(item: dict[str, Any]) -> int:
+            try:
+                return len(json.dumps(item["raw"], ensure_ascii=False))
+            except (TypeError, ValueError):
+                return 0
+
+        best = max(usable, key=_size)
+        _set_live_meta(
+            provider=f"debate:{best['label']}",
+            model=best["model"],
+            orchestration="debate",
+            roles_contributed=(
+                f"kept={','.join(u['label'] for u in usable)};"
+                f"synthesis_failed={redact_secrets(str(exc))[:120]};"
+                f"fallback={best['label']}"
+            ),
+        )
+        return best["raw"]
+
+
 def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str, Any] | None:
     if ai_mode() == "fixture":
         return None
@@ -583,6 +831,21 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
             ):
                 raise LiveProviderError(f"Panel orchestration failed: {exc}") from exc
             # Fall through to race (faster multi-provider) then cascade.
+            try:
+                return _llm_json_race(system, user, schema_hint)
+            except LiveProviderError:
+                return _llm_json_cascade(system, user, schema_hint)
+
+    if mode == "debate":
+        try:
+            return _llm_json_debate(system, user, schema_hint)
+        except LiveProviderError:
+            if os.getenv("ORCHESTRATION_FALLBACK_CASCADE", "true").strip().lower() in (
+                "0",
+                "false",
+                "no",
+            ):
+                raise
             try:
                 return _llm_json_race(system, user, schema_hint)
             except LiveProviderError:

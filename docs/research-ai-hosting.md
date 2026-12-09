@@ -24,7 +24,7 @@ Cursor app vault (Dec 2025): Supabase only — add **free** LLM keys on the **Fa
 
 Paid optional (cascade last): `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
 
-Default live **`ORCHESTRATION_MODE=race`** (alias `fast`): **all configured providers race in parallel**; first valid JSON wins (not stuck on one model). Add several free keys on the host. Use `single` for first-provider-only, `cascade` for serial failover, `panel` for the full multi-role panel (slow on free HF). Pin with `AI_PROVIDER=groq` etc.
+Default live **`ORCHESTRATION_MODE=race`** (alias `fast`): **all configured providers race in parallel**; first valid JSON wins (not stuck on one model). Add several free keys on the host. Use **`debate`** for parallel drafts → synthesizer (quality path; aliases `synthesis`/`combine`). Use `single` for first-provider-only, `cascade` for serial failover, `panel` for the full multi-role panel (slow on free HF). Pin with `AI_PROVIDER=groq` etc.
 
 Free **Render** instances sleep when idle; the first request after wake often takes **~50s** before `/health` and clarify respond. Warm the service when opening Idea Analyst chat.
 
@@ -34,11 +34,13 @@ Free **Render** instances sleep when idle; the first request after wake often ta
 | --- | --- | --- |
 | `RESEARCH_AI_SERVICE_TOKEN` | long random string | Required for non-open endpoints |
 | `AI_MODE` | `live` | Use `live` + at least one free key |
-| `ORCHESTRATION_MODE` | `race` | Multi-provider parallel race (default). `single` = one provider; `cascade` = failover; `panel` = multi-role |
+| `ORCHESTRATION_MODE` | `race` | Default race. `debate` = parallel → synthesizer; `single` / `cascade` / `panel` as needed |
+| `DEBATE_COLLECT_TIMEOUT_SEC` | `35` | Debate only — max wait for parallel drafts |
+| `DEBATE_SYNTHESIS_PROVIDER` | `groq` | Optional synthesizer pin (free-first default) |
 | `AI_PROVIDER` | `groq` | Optional pin |
 | `GROQ_API_KEY` | gsk_… | Free tier primary |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` | Optional (llama-3.3 retired) |
-| `GEMINI_API_KEY` | AI… | Free tier race runner |
+| `GEMINI_API_KEY` | AI… | Free tier race/debate runner |
 | `GEMINI_MODEL` | `gemini-4-hydrogen` | Optional (2.0-flash shut down) |
 | `OPENROUTER_API_KEY` | sk-or-… | Optional free `:free` models |
 | `OPENROUTER_MODEL` | `google/gemma-2-9b-it:free` | Optional |
@@ -54,6 +56,7 @@ Settings → Environment Variables → **Production**:
 | --- | --- | --- |
 | `RESEARCH_AI_URL` | `https://researchflow-research-ai.onrender.com` | Remote FastAPI |
 | `RESEARCH_AI_SERVICE_TOKEN` | same secret as FastAPI host | Whenever URL is set |
+| `RESEARCH_AI_FETCH_TIMEOUT_MS` | `90000` | Recommended when Render uses `ORCHESTRATION_MODE=debate` |
 
 Do **not** put `GROQ_API_KEY`, `GEMINI_API_KEY`, `AI_MODE`, or other LLM keys on Vercel — **FastAPI host only**. Redeploy Vercel after env changes.
 
@@ -63,8 +66,8 @@ Latency budgets (so Idea Analyst chat cannot sit on “Thinking” for ~1 minute
 
 | Hop | Cap |
 | --- | --- |
-| Next → FastAPI (`FETCH_TIMEOUT_MS`) | ~22s |
-| FastAPI → each LLM provider (`httpx`) | ~12s (5s connect) |
+| Next → FastAPI (`RESEARCH_AI_FETCH_TIMEOUT_MS`) | ~55s default; use ~90s for debate |
+| FastAPI → each LLM provider (`httpx`) | ~90s per call (debate caps collect window) |
 | Idea chat mount | best-effort `GET /health` warm-up for cold hosts |
 
 Free-tier Render/Fly sleep still adds cold-start time on the first hit after idle; the warm-up ping runs when the chat opens so clarify/brief are less likely to pay that cost.
@@ -74,9 +77,9 @@ Free-tier Render/Fly sleep still adds cold-start time on the first hit after idl
 ### Render (blueprint)
 
 1. Connect GitHub repo; use `services/research-ai/render.yaml`.
-2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `ORCHESTRATION_MODE=race` (default), **multiple** free keys so race has runners (`GROQ_API_KEY` + `GEMINI_API_KEY` + optional `HF_TOKEN` / `OPENROUTER_API_KEY`).
-3. `GET /health` → `cascade` includes configured providers.
-4. Set Vercel `RESEARCH_AI_URL` to the Render URL.
+2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `ORCHESTRATION_MODE=race` (snappy) or **`debate`** (quality), **multiple** free keys (`GROQ_API_KEY` + `GEMINI_API_KEY` + optional `HF_TOKEN` / `OPENROUTER_API_KEY`).
+3. `GET /health` → `orchestration` shows `race` / `debate` / …; `cascade` lists configured providers.
+4. Set Vercel `RESEARCH_AI_URL` (+ `RESEARCH_AI_FETCH_TIMEOUT_MS=90000` if debate).
 
 ### Fly.io
 

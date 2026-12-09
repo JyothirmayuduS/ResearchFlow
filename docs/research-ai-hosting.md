@@ -24,7 +24,9 @@ Cursor app vault (Dec 2025): Supabase only — add **free** LLM keys on the **Fa
 
 Paid optional (cascade last): `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
 
-Default live cascade: **Groq → Gemini → OpenRouter → OpenAI → Anthropic** (skip providers without keys). Pin with `AI_PROVIDER=groq` etc.
+Default live **`ORCHESTRATION_MODE=fast`**: one LLM call via first configured provider **Groq → Gemini → OpenRouter → Hugging Face → paid**. Use `ORCHESTRATION_MODE=cascade` for multi-provider failover; `ORCHESTRATION_MODE=panel` only when you want the full multi-role panel (slow on free HF). Pin with `AI_PROVIDER=groq` etc.
+
+Free **Render** instances sleep when idle; the first request after wake often takes **~50s** before `/health` and clarify respond. Warm the service when opening Idea Analyst chat.
 
 ## FastAPI host env
 
@@ -32,6 +34,7 @@ Default live cascade: **Groq → Gemini → OpenRouter → OpenAI → Anthropic*
 | --- | --- | --- |
 | `RESEARCH_AI_SERVICE_TOKEN` | long random string | Required for non-open endpoints |
 | `AI_MODE` | `live` | Use `live` + at least one free key |
+| `ORCHESTRATION_MODE` | `fast` | Snappy chat (default). `cascade` = failover; `panel` = multi-role |
 | `AI_PROVIDER` | `groq` | Optional pin |
 | `GROQ_API_KEY` | gsk_… | Free tier primary |
 | `GROQ_MODEL` | `llama-3.3-70b-versatile` | Optional |
@@ -71,7 +74,7 @@ Free-tier Render/Fly sleep still adds cold-start time on the first hit after idl
 ### Render (blueprint)
 
 1. Connect GitHub repo; use `services/research-ai/render.yaml`.
-2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `GROQ_API_KEY` (and/or `GEMINI_API_KEY`).
+2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `ORCHESTRATION_MODE=fast` (or `cascade`), `GROQ_API_KEY` recommended for speed (and/or `GEMINI_API_KEY`, `HF_TOKEN` only if needed).
 3. `GET /health` → `cascade` includes configured providers.
 4. Set Vercel `RESEARCH_AI_URL` to the Render URL.
 

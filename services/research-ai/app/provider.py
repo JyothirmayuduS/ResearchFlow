@@ -102,6 +102,18 @@ DEFAULT_CASCADE: tuple[ProviderId, ...] = (
     "anthropic",
 )
 
+# Chat-friendly single-call path: one provider, no multi-role panel.
+FAST_PROVIDER_ORDER: tuple[ProviderId, ...] = (
+    "groq",
+    "gemini",
+    "openrouter",
+    "huggingface",
+    "openai",
+    "anthropic",
+)
+
+OrchestrationMode = Literal["panel", "cascade", "fast"]
+
 
 def _env_first(*names: str) -> str:
     for name in names:
@@ -128,21 +140,31 @@ def ai_mode() -> AiMode:
     return "fixture"
 
 
-def orchestration_strategy() -> Literal["panel", "cascade"]:
-    """Panel when OpenRouter is configured (or ORCHESTRATION_MODE=panel) and keys exist."""
+def orchestration_mode() -> OrchestrationMode:
+    """
+    Live Idea Analyst chat defaults to **fast** (one LLM call).
+    Multi-role panel is opt-in via ORCHESTRATION_MODE=panel.
+    """
     if ai_mode() == "fixture":
         return "cascade"
     explicit = os.getenv("ORCHESTRATION_MODE", "").strip().lower()
-    if explicit in ("cascade", "single"):
-        return "cascade"
-    wants_panel = (
-        explicit == "panel"
-        or bool(_env_first("OPENROUTER_API_KEY"))
-        or huggingface_configured()
-    )
-    if wants_panel and panel_available():
+    if explicit == "panel":
         return "panel"
-    return "cascade"
+    if explicit == "cascade":
+        return "cascade"
+    if explicit in ("fast", "single", ""):
+        return "fast"
+    return "fast"
+
+
+def orchestration_strategy() -> OrchestrationMode:
+    """Resolved mode for /health and _meta (panel only when explicitly requested)."""
+    mode = orchestration_mode()
+    if mode == "panel" and panel_available():
+        return "panel"
+    if mode == "panel":
+        return "panel"
+    return mode if mode in ("cascade", "fast") else "fast"
 
 
 def _require_panel_keys() -> None:
@@ -177,7 +199,15 @@ def live_cascade_order() -> list[ProviderId]:
     pin = pinned_provider()
     if pin:
         return [pin]
-    return [p for p in DEFAULT_CASCADE if _has_provider_key(PROVIDER_SPECS[p])]
+    sequence = (
+        FAST_PROVIDER_ORDER
+        if orchestration_mode() == "fast"
+        else DEFAULT_CASCADE
+    )
+    configured = [p for p in sequence if _has_provider_key(PROVIDER_SPECS[p])]
+    if orchestration_mode() == "fast":
+        return configured[:1]
+    return configured
 
 
 def model_for_provider(provider: ProviderId) -> str:
@@ -188,7 +218,8 @@ def model_for_provider(provider: ProviderId) -> str:
 def active_provider() -> str:
     if ai_mode() == "fixture":
         return "fixture"
-    if orchestration_strategy() == "panel":
+    mode = orchestration_strategy()
+    if mode == "panel":
         gw = resolve_panel_gateway()
         return f"{gw}-panel" if gw else "panel"
     order = live_cascade_order()
@@ -196,13 +227,14 @@ def active_provider() -> str:
         return "none"
     if pinned_provider():
         return PROVIDER_SPECS[order[0]].label
-    return f"cascade:{order[0]}"
+    prefix = "fast" if orchestration_mode() == "fast" else "cascade"
+    return f"{prefix}:{order[0]}"
 
 
 def active_model() -> str:
     if ai_mode() == "fixture":
         return "deterministic"
-    if orchestration_strategy() == "panel":
+    if orchestration_mode() == "panel":
         gw = resolve_panel_gateway() or "openrouter"
         return panel_synthesis_model(gw)
     order = live_cascade_order()
@@ -215,9 +247,7 @@ def response_meta() -> dict[str, str]:
     base = {
         "ai_mode": ai_mode(),
         "prompt_version": PROMPT_VERSION,
-        "orchestration": orchestration_strategy()
-        if ai_mode() == "live"
-        else "fixture",
+        "orchestration": orchestration_strategy() if ai_mode() == "live" else "fixture",
     }
     if ai_mode() == "fixture":
         return {
@@ -340,13 +370,15 @@ def _llm_json_cascade(system: str, user: str, schema_hint: str) -> dict[str, Any
     errors: list[str] = []
     pin = pinned_provider() is not None
 
+    orch_label = orchestration_mode() if orchestration_mode() != "panel" else "cascade"
+
     for provider in order:
         try:
             raw, model = _call_provider(provider, system, user, schema_hint)
             _set_live_meta(
                 provider=PROVIDER_SPECS[provider].label,
                 model=model,
-                orchestration="cascade",
+                orchestration=orch_label,
             )
             return raw
         except LiveProviderError as exc:
@@ -368,7 +400,7 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
 
     _require_panel_keys()
 
-    if orchestration_strategy() == "panel":
+    if orchestration_mode() == "panel":
         try:
             result = orchestrate_phase(
                 phase=phase,  # type: ignore[arg-type]

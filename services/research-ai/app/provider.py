@@ -604,6 +604,117 @@ CHAT_SCHEMA = (
 )
 
 
+def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
+    """Run the same chat prompt on every configured provider (no first-wins)."""
+    import time
+
+    history = "\n".join(
+        f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
+    )
+    user = (
+        f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
+        f"Core research idea:\n{req.raw_idea}\n\n"
+        f"Conversation so far:\n{history or '(none yet)'}\n\n"
+        f"Student's latest message:\n{req.user_message}\n\n"
+        "Answer that message helpfully and specifically. If this is the first assistant "
+        "turn, welcome the idea, explain what is interesting about it as research, and "
+        "invite follow-up questions."
+    )
+    system = (
+        "You are ResearchFlow Idea Analyst in ChatGPT mode: a knowledgeable research "
+        "coach in a normal chat. Students should see their question and get a real "
+        "answer about the idea — not a form, not a brief dump unless they ask for one."
+    )
+
+    brand = {
+        "groq": "Groq (fast open models)",
+        "gemini": "Google Gemini",
+        "openrouter": "OpenRouter",
+        "huggingface": "Hugging Face",
+        "openai": "ChatGPT (OpenAI)",
+        "anthropic": "Claude (Anthropic)",
+    }
+
+    results: list[dict[str, Any]] = []
+    order = live_cascade_order() if ai_mode() == "live" else []
+
+    if ai_mode() != "live" or not order:
+        fixture = fixture_chat(req)
+        results.append(
+            {
+                "provider": "fixture",
+                "brand": "Fixture (deterministic)",
+                "model": "deterministic",
+                "ok": True,
+                "latency_ms": 0,
+                "reply": fixture.output.get("reply")
+                if isinstance(fixture.output, dict)
+                else "",
+                "error": None,
+            }
+        )
+        return {
+            "prompt": req.user_message,
+            "raw_idea": req.raw_idea,
+            "results": results,
+            "missing_brands": [
+                "ChatGPT (OpenAI)",
+                "Claude (Anthropic)",
+            ],
+        }
+
+    def _one(provider: ProviderId) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        try:
+            raw, model = _call_provider(provider, system, user, CHAT_SCHEMA)
+            validated = ChatOutput.model_validate(raw)
+            reply = ""
+            if isinstance(validated.output, dict):
+                reply = str(validated.output.get("reply") or "")
+            return {
+                "provider": PROVIDER_SPECS[provider].label,
+                "brand": brand.get(provider, PROVIDER_SPECS[provider].label),
+                "model": model,
+                "ok": True,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                "reply": reply,
+                "error": None,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "provider": PROVIDER_SPECS[provider].label,
+                "brand": brand.get(provider, PROVIDER_SPECS[provider].label),
+                "model": model_for_provider(provider),
+                "ok": False,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                "reply": "",
+                "error": redact_secrets(str(exc))[:500],
+            }
+
+    max_workers = min(len(order), int(os.getenv("ORCHESTRATOR_MAX_PARALLEL", "7") or "7"))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = [pool.submit(_one, p) for p in order]
+        for fut in futs:
+            results.append(fut.result())
+
+    configured_ids = set(order)
+    missing = []
+    for key, label in (
+        ("openai", "ChatGPT (OpenAI)"),
+        ("anthropic", "Claude (Anthropic)"),
+    ):
+        if key not in configured_ids:
+            missing.append(label)
+
+    results.sort(key=lambda r: (0 if r.get("ok") else 1, r.get("latency_ms") or 10**9))
+    return {
+        "prompt": req.user_message,
+        "raw_idea": req.raw_idea,
+        "results": results,
+        "missing_brands": missing,
+    }
+
+
 def run_chat(req: ChatRequest) -> ChatOutput:
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]

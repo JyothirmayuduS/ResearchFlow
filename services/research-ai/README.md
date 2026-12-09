@@ -6,6 +6,8 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 | --- | --- | --- |
 | `GET` | `/health` | Liveness + `ai_mode` / orchestration / cascade |
 | `POST` | `/v1/idea/clarify` | Idea → clarification questions |
+| `POST` | `/v1/idea/chat` | Conversational reply about an idea |
+| `POST` | `/v1/idea/chat/compare` | Same chat prompt on every configured model |
 | `POST` | `/v1/idea/brief` | Idea + answers → structured brief |
 | `POST` | `/v1/idea/questions` | Approved brief → research questions |
 

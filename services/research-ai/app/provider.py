@@ -93,11 +93,12 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
     ),
 }
 
+# Chat-friendly single-call cascade: free/fast providers first; HF last (slower panel router).
 DEFAULT_CASCADE: tuple[ProviderId, ...] = (
     "groq",
     "gemini",
-    "huggingface",
     "openrouter",
+    "huggingface",
     "openai",
     "anthropic",
 )
@@ -129,18 +130,13 @@ def ai_mode() -> AiMode:
 
 
 def orchestration_strategy() -> Literal["panel", "cascade"]:
-    """Panel when OpenRouter is configured (or ORCHESTRATION_MODE=panel) and keys exist."""
+    """Default live path is fast single-provider cascade; panel only when explicitly enabled."""
     if ai_mode() == "fixture":
         return "cascade"
     explicit = os.getenv("ORCHESTRATION_MODE", "").strip().lower()
     if explicit in ("cascade", "single"):
         return "cascade"
-    wants_panel = (
-        explicit == "panel"
-        or bool(_env_first("OPENROUTER_API_KEY"))
-        or huggingface_configured()
-    )
-    if wants_panel and panel_available():
+    if explicit == "panel" and panel_available():
         return "panel"
     return "cascade"
 

@@ -39,6 +39,19 @@ type RemoteEnvelope<T> = {
 const FETCH_TIMEOUT_MS = 22_000;
 const WAKE_TIMEOUT_MS = 8_000;
 
+/** Never surface provider API keys / query tokens in UI error toasts. */
+function redactSecrets(text: string): string {
+  return text
+    .replace(/([?&]key=)[^&\s"']+/gi, "$1[REDACTED]")
+    .replace(/(api[_-]?key=)[^&\s"']+/gi, "$1[REDACTED]")
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1[REDACTED]")
+    .replace(/\bgsk_[A-Za-z0-9]+/g, "[REDACTED]")
+    .replace(/\bAIza[A-Za-z0-9_-]+/g, "[REDACTED]")
+    .replace(/\bAQ\.[A-Za-z0-9_-]+/g, "[REDACTED]")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "[REDACTED]")
+    .replace(/https?:\/\/\S+/g, "[url]");
+}
+
 function researchAiConfigured(): boolean {
   return Boolean(process.env.RESEARCH_AI_URL?.replace(/\/$/, ""));
 }
@@ -102,7 +115,7 @@ async function callResearchAi<T>(
       let detail = "";
       try {
         const errBody = (await res.json()) as { detail?: string };
-        if (errBody?.detail) detail = `: ${errBody.detail}`;
+        if (errBody?.detail) detail = `: ${redactSecrets(errBody.detail)}`;
       } catch {
         /* ignore */
       }

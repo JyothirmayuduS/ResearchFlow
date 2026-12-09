@@ -11,7 +11,13 @@ from .idea_analyst import brief as fixture_brief
 from .idea_analyst import clarify as fixture_clarify
 from .idea_analyst import questions as fixture_questions
 from .huggingface import call_huggingface_json, huggingface_configured
-from .llm import anthropic_json, gemini_json, openai_compatible_json
+from .llm import (
+    LlmHttpError,
+    anthropic_json,
+    gemini_json,
+    openai_compatible_json,
+    redact_secrets,
+)
 from .model_roles import resolve_panel_gateway, synthesis_model as panel_synthesis_model
 from .orchestrator import orchestrate_phase, panel_available
 from .schemas import (
@@ -24,7 +30,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v3-race"
+PROMPT_VERSION = "idea-analyst-v3-race-models"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -54,14 +60,16 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
         "groq",
         "groq",
         "GROQ_MODEL",
-        "llama-3.3-70b-versatile",
+        # llama-3.3-70b-versatile retired for free/dev tiers (2026-08-16)
+        "openai/gpt-oss-20b",
         ("GROQ_API_KEY",),
     ),
     "gemini": ProviderSpec(
         "gemini",
         "gemini",
         "GEMINI_MODEL",
-        "gemini-2.0-flash",
+        # gemini-2.0-flash shut down 2026-06-01
+        "gemini-4-hydrogen",
         ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     ),
     "huggingface": ProviderSpec(
@@ -75,7 +83,7 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
         "openrouter",
         "openrouter",
         "OPENROUTER_MODEL",
-        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemma-2-9b-it:free",
         ("OPENROUTER_API_KEY",),
     ),
     "openai": ProviderSpec(
@@ -307,69 +315,81 @@ def _call_provider(
     spec = PROVIDER_SPECS[provider]
     model = model_for_provider(provider)
     key = _env_first(*spec.key_envs)
-    if not key:
+    if not key and provider != "huggingface":
         raise LiveProviderError(f"{spec.label}: API key not configured.")
 
-    if provider == "groq":
-        raw = openai_compatible_json(
-            base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-            api_key=key,
-            model=model,
-            system=system,
-            user=user,
-            schema_hint=schema_hint,
-        )
-    elif provider == "huggingface":
-        raw = call_huggingface_json(
-            model=model,
-            system=system,
-            user=user,
-            schema_hint=schema_hint,
-        )
-    elif provider == "openrouter":
-        raw = openai_compatible_json(
-            base_url=os.getenv(
-                "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
-            ),
-            api_key=key,
-            model=model,
-            system=system,
-            user=user,
-            schema_hint=schema_hint,
-            extra_headers={
-                "HTTP-Referer": os.getenv(
-                    "OPENROUTER_REFERER", "https://researchflow-nine.vercel.app"
+    try:
+        if provider == "groq":
+            raw = openai_compatible_json(
+                base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+                api_key=key,
+                model=model,
+                system=system,
+                user=user,
+                schema_hint=schema_hint,
+                provider_label="groq",
+            )
+        elif provider == "huggingface":
+            raw = call_huggingface_json(
+                model=model,
+                system=system,
+                user=user,
+                schema_hint=schema_hint,
+            )
+        elif provider == "openrouter":
+            raw = openai_compatible_json(
+                base_url=os.getenv(
+                    "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
                 ),
-                "X-Title": "ResearchFlow research-ai",
-            },
-        )
-    elif provider == "openai":
-        raw = openai_compatible_json(
-            base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
-            api_key=key,
-            model=model,
-            system=system,
-            user=user,
-            schema_hint=schema_hint,
-        )
-    elif provider == "gemini":
-        raw = gemini_json(
-            api_key=key,
-            model=model,
-            system=system,
-            user=user,
-            schema_hint=schema_hint,
-        )
-    elif provider == "anthropic":
-        raw = anthropic_json(
-            api_key=key,
-            model=model,
-            system=system,
-            user=user,
-            schema_hint=schema_hint,
-        )
-    else:
-        raise LiveProviderError(f"Unknown provider {provider!r}")
+                api_key=key,
+                model=model,
+                system=system,
+                user=user,
+                schema_hint=schema_hint,
+                provider_label="openrouter",
+                extra_headers={
+                    "HTTP-Referer": os.getenv(
+                        "OPENROUTER_REFERER", "https://researchflow-nine.vercel.app"
+                    ),
+                    "X-Title": "ResearchFlow research-ai",
+                },
+            )
+        elif provider == "openai":
+            raw = openai_compatible_json(
+                base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+                api_key=key,
+                model=model,
+                system=system,
+                user=user,
+                schema_hint=schema_hint,
+                provider_label="openai",
+            )
+        elif provider == "gemini":
+            raw = gemini_json(
+                api_key=key,
+                model=model,
+                system=system,
+                user=user,
+                schema_hint=schema_hint,
+            )
+        elif provider == "anthropic":
+            raw = anthropic_json(
+                api_key=key,
+                model=model,
+                system=system,
+                user=user,
+                schema_hint=schema_hint,
+            )
+        else:
+            raise LiveProviderError(f"Unknown provider {provider!r}")
+    except LlmHttpError as exc:
+        raise LiveProviderError(str(exc)) from exc
+    except LiveProviderError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise LiveProviderError(
+            f"{spec.label}: {redact_secrets(str(exc))}"
+        ) from exc
 
     return raw, model
 
@@ -515,7 +535,7 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
 
 
 def live_http_error(exc: LiveProviderError) -> HTTPException:
-    detail = str(exc)
+    detail = redact_secrets(str(exc))
     lower = detail.lower()
     status = (
         503

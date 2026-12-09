@@ -52,14 +52,16 @@ Panel failures can fall back to cascade when `ORCHESTRATION_FALLBACK_CASCADE=tru
 
 Default order when `AI_PROVIDER` is unset — only providers with API keys are attempted:
 
-1. **Groq** (free tier) — `GROQ_API_KEY`, model `GROQ_MODEL` or `llama-3.3-70b-versatile`  
+1. **Groq** (free tier) — `GROQ_API_KEY`, model `GROQ_MODEL` or `openai/gpt-oss-20b`  
    Sign up: [Groq console](https://console.groq.com)  
-   OpenAI-compatible base: `https://api.groq.com/openai/v1`
+   OpenAI-compatible base: `https://api.groq.com/openai/v1`  
+   Note: `llama-3.3-70b-versatile` was retired for free/dev tiers (2026-08-16).
 
-2. **Google Gemini** (free tier) — `GEMINI_API_KEY` or `GOOGLE_API_KEY`, model `GEMINI_MODEL` or `gemini-2.0-flash`  
-   Sign up: [Google AI Studio](https://aistudio.google.com/apikey)
+2. **Google Gemini** (free tier) — `GEMINI_API_KEY` or `GOOGLE_API_KEY`, model `GEMINI_MODEL` or `gemini-4-hydrogen`  
+   Sign up: [Google AI Studio](https://aistudio.google.com/apikey)  
+   Note: `gemini-2.0-flash` shut down 2026-06-01.
 
-3. **OpenRouter** (optional free models) — `OPENROUTER_API_KEY`, model `OPENROUTER_MODEL` or `meta-llama/llama-3.3-70b-instruct:free`  
+3. **OpenRouter** (optional free models) — `OPENROUTER_API_KEY`, model `OPENROUTER_MODEL` or `google/gemma-2-9b-it:free`  
    Sign up: [OpenRouter](https://openrouter.ai)
 
 4. **OpenAI** (paid optional) — `OPENAI_API_KEY`

@@ -65,7 +65,7 @@ ROLE_SPECS: dict[RoleId, RoleSpec] = {
         "Critical reviewer (Llama)",
         "Weaknesses, assumptions, contradictions.",
         "ROLE_CRITICAL_REVIEWER_MODEL",
-        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemma-2-9b-it:free",
         "ROLE_CRITICAL_REVIEWER_HF_MODEL",
         "meta-llama/Llama-3.3-70B-Instruct",
     ),
@@ -130,7 +130,7 @@ SYNTHESIS_HF_MODEL_ENV = "ORCHESTRATOR_SYNTHESIS_HF_MODEL"
 SYNTHESIS_HF_MODEL_DEFAULT = "Qwen/Qwen3.5-9B"
 
 GEMINI_SYNTHESIS_MODEL_ENV = "ORCHESTRATOR_GEMINI_SYNTHESIS_MODEL"
-GEMINI_SYNTHESIS_MODEL_DEFAULT = "gemini-2.0-flash"
+GEMINI_SYNTHESIS_MODEL_DEFAULT = "gemini-4-hydrogen"
 
 
 def model_for_role(role: RoleId, gateway: PanelGateway) -> str:

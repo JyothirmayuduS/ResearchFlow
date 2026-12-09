@@ -20,6 +20,7 @@ import {
   generateBrief,
   skipClarificationItem,
   startClarification,
+  wakeIdeaAnalystService,
   type IdeaActionState,
 } from "@/lib/actions/idea";
 import {
@@ -142,6 +143,11 @@ export function JuiceIdeaChatWorkspace({
     setHeldItems(snapItems);
     setThinking(true);
   }
+
+  // Wake cold research-ai host as soon as the Idea Analyst chat mounts.
+  useEffect(() => {
+    void wakeIdeaAnalystService();
+  }, []);
 
   useEffect(() => {
     if (pending) {

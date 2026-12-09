@@ -5,12 +5,17 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { BriefBodySchema } from "@/lib/idea-contracts";
 import { isClarificationPending } from "@/lib/clarification";
-import { runBrief, runClarify, runQuestions } from "@/lib/research-ai";
+import { runBrief, runClarify, runQuestions, wakeResearchAi } from "@/lib/research-ai";
 
 export type IdeaActionState = {
   error?: string;
   success?: string;
 };
+
+/** Fire-and-forget warm-up for a cold research-ai host (Render free tier). */
+export async function wakeIdeaAnalystService(): Promise<void> {
+  await wakeResearchAi();
+}
 
 async function requireUser() {
   const supabase = await createClient();

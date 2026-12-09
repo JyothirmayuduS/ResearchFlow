@@ -16,46 +16,44 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 | `AI_MODE` | Behavior |
 | --- | --- |
 | `fixture` (default when no LLM keys) | Deterministic Idea Analyst; same HTTP contracts |
-| `live` | **Race** default (first valid wins); **debate** for quality (parallel → synthesizer); optional **panel**; fails loud — **no silent fixture fallback** |
+| `live` | **Debate** default (multi-draft → judge → critique → revise); **race** only if explicitly set; optional **panel**; fails loud — **no silent fixture fallback** |
 
 If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
-## Race path (default live — snappy multi-model chat)
+## Quality path (default live — beat shallow race answers)
 
-Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=race` (aliases: `fast`). The service **fires every configured provider in parallel** and returns the **first valid JSON** — so chat does not wait on a single slow model.
+Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critique`, `quality`, …). **Never first-wins.**
 
-Provider order (keys only; raced together):
+### Default — multi-draft → judge → critique → revise (`DEBATE_STRATEGY=critique`)
 
-**Groq → Gemini → OpenRouter → Hugging Face → OpenAI → Anthropic**
+1. **Multi-draft** — every configured free provider answers the same prompt (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
+2. **Judge** — pick the strongest draft (novelty honesty + metric rigor + baselines/ablation).
+3. **Critique** — different free provider scores at a Claude-level bar (forced novelty claim, ≤3%-class accuracy, multi-soil credibility).
+4. **Revise** — one denser student-facing JSON.
+5. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=critique;drafts=…;chosen=…;critic=…;revise=…` (never keys).
 
-- Put **multiple** free keys on the FastAPI host (`GROQ_API_KEY`, `GEMINI_API_KEY`, `HF_TOKEN`, `OPENROUTER_API_KEY`, …) so race has more than one runner.
-- `ORCHESTRATION_MODE=single` — first configured provider only (old one-call behavior).
-- `ORCHESTRATION_MODE=cascade` — serial failover (try next key only after failure).
+Hard research rules are baked into drafts/critic/revise: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility.
 
-Free **Render** web services can sleep; the first request after idle often spends **~50s** waking the instance (`GET /health` from the Idea Analyst UI helps warm the host).
-
-## Debate path (opt-in — quality over latency)
-
-Set `ORCHESTRATION_MODE=debate` (aliases: `critique`, `revise`, `synthesis`, …) for the **best free-tier quality path**:
-
-### Default — draft → critique → revise (`DEBATE_STRATEGY=critique`)
-
-1. **Draft** — race among configured free providers for a fast usable JSON draft.
-2. **Critique** — a different free provider (when available) scores weaknesses, keep/drop points, revision priorities.
-3. **Revise** — produce one denser student-facing JSON from draft + critique.
-4. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=critique;draft=…;critic=…;revise=…` (never keys).
-
-Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
+Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_JUDGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
 
 ### Legacy — parallel merge (`DEBATE_STRATEGY=merge`)
 
-All providers answer in parallel → synthesizer merges best points (`DEBATE_COLLECT_TIMEOUT_SEC`, `DEBATE_SYNTHESIS_PROVIDER`). Prefer critique-revise for quality.
+All providers answer → synthesizer merges. Prefer critique strategy for quality.
 
-On critic/revise failure, returns the draft. On full failure, falls back to race/cascade when `ORCHESTRATION_FALLBACK_CASCADE=true`.
+On critic/revise failure, returns the chosen draft. On full failure, falls back to **cascade** (not race) when `ORCHESTRATION_FALLBACK_CASCADE=true`.
 
-On **Render**: `ORCHESTRATION_MODE=debate` + preferably **two** free keys (draft ≠ critic). On **Vercel**: `RESEARCH_AI_FETCH_TIMEOUT_MS=90000`.
+On **Render**: leave `ORCHESTRATION_MODE=debate` + preferably **two+** free keys. On **Vercel**: `RESEARCH_AI_FETCH_TIMEOUT_MS=90000`.
 
 Idea Analyst ChatGPT-style UX is unchanged — still one student-facing reply.
+
+## Race path (opt-in only — snappy, lower quality)
+
+Set `ORCHESTRATION_MODE=race` (alias `fast`) only if you want **first valid JSON wins**. Not recommended for research quality.
+
+- `ORCHESTRATION_MODE=single` — first configured provider only.
+- `ORCHESTRATION_MODE=cascade` — serial failover.
+
+Free **Render** web services can sleep; warm with `GET /health` when opening Idea Analyst.
 
 ## Multi-model panel (opt-in — richer, slower)
 

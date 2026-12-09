@@ -56,6 +56,16 @@ Do **not** put `GROQ_API_KEY`, `GEMINI_API_KEY`, `AI_MODE`, or other LLM keys on
 
 When `RESEARCH_AI_URL` is set, Next fails loud on FastAPI errors (no silent fixture).
 
+Latency budgets (so Idea Analyst chat cannot sit on “Thinking” for ~1 minute):
+
+| Hop | Cap |
+| --- | --- |
+| Next → FastAPI (`FETCH_TIMEOUT_MS`) | ~22s |
+| FastAPI → each LLM provider (`httpx`) | ~12s (5s connect) |
+| Idea chat mount | best-effort `GET /health` warm-up for cold hosts |
+
+Free-tier Render/Fly sleep still adds cold-start time on the first hit after idle; the warm-up ping runs when the chat opens so clarify/brief are less likely to pay that cost.
+
 ## Deploy options
 
 ### Render (blueprint)

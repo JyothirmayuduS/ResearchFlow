@@ -4,12 +4,18 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { BriefBodySchema } from "@/lib/idea-contracts";
-import { runBrief, runClarify, runQuestions } from "@/lib/research-ai";
+import { isClarificationPending } from "@/lib/clarification";
+import { runBrief, runClarify, runQuestions, wakeResearchAi } from "@/lib/research-ai";
 
 export type IdeaActionState = {
   error?: string;
   success?: string;
 };
+
+/** Fire-and-forget warm-up for a cold research-ai host (Render free tier). */
+export async function wakeIdeaAnalystService(): Promise<void> {
+  await wakeResearchAi();
+}
 
 async function requireUser() {
   const supabase = await createClient();
@@ -233,7 +239,7 @@ export async function submitClarificationAnswers(
 
   for (const item of items) {
     const answer = String(formData.get(`answer_${item.id}`) || "").trim();
-    if (item.required && !answer) {
+    if (item.required && !answer && isClarificationPending(item)) {
       return { error: "Please answer all required clarification questions." };
     }
     const { error } = await supabase
@@ -249,6 +255,79 @@ export async function submitClarificationAnswers(
   await writeAudit(supabase, user.id, projectId, "idea.clarify.answered");
   revalidateIdeaPaths(projectId);
   return { success: "Answers saved. You can generate a research brief." };
+}
+
+export async function beginIdeaAnalystChat(
+  prev: IdeaActionState,
+  formData: FormData,
+): Promise<IdeaActionState> {
+  const saved = await saveIdea(prev, formData);
+  if (saved.error) return saved;
+  return startClarification(prev, formData);
+}
+
+export async function answerClarificationItem(
+  _prev: IdeaActionState,
+  formData: FormData,
+): Promise<IdeaActionState> {
+  const projectId = String(formData.get("project_id") || "");
+  const itemId = String(formData.get("item_id") || "");
+  const answer = String(formData.get("answer") || "").trim();
+  if (!projectId || !itemId) return { error: "Missing project or question." };
+  if (!answer) return { error: "Type an answer or skip this question." };
+
+  const { supabase, user } = await requireUser();
+  const { data: item } = await supabase
+    .from("clarification_items")
+    .select("*")
+    .eq("id", itemId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+  if (!item) return { error: "Question not found." };
+
+  const { error } = await supabase
+    .from("clarification_items")
+    .update({
+      answer,
+      answered_at: new Date().toISOString(),
+    })
+    .eq("id", itemId);
+  if (error) return { error: error.message };
+
+  await writeAudit(supabase, user.id, projectId, "idea.clarify.answered");
+  revalidateIdeaPaths(projectId);
+  return { success: "Answer saved." };
+}
+
+export async function skipClarificationItem(
+  _prev: IdeaActionState,
+  formData: FormData,
+): Promise<IdeaActionState> {
+  const projectId = String(formData.get("project_id") || "");
+  const itemId = String(formData.get("item_id") || "");
+  if (!projectId || !itemId) return { error: "Missing project or question." };
+
+  const { supabase, user } = await requireUser();
+  const { data: item } = await supabase
+    .from("clarification_items")
+    .select("*")
+    .eq("id", itemId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+  if (!item) return { error: "Question not found." };
+
+  const { error } = await supabase
+    .from("clarification_items")
+    .update({
+      answer: null,
+      answered_at: new Date().toISOString(),
+    })
+    .eq("id", itemId);
+  if (error) return { error: error.message };
+
+  await writeAudit(supabase, user.id, projectId, "idea.clarify.skipped");
+  revalidateIdeaPaths(projectId);
+  return { success: "Question skipped." };
 }
 
 export async function generateBrief(
@@ -280,9 +359,15 @@ export async function generateBrief(
     .eq("project_id", projectId)
     .order("sort_order", { ascending: true });
 
-  const missing = (items || []).filter((i) => i.required && !String(i.answer || "").trim());
-  if (missing.length) {
-    return { error: "Answer required clarification questions before generating a brief." };
+  const allowPartial = formData.get("allow_partial") === "1";
+  const missing = (items || []).filter(
+    (i) => i.required && isClarificationPending(i),
+  );
+  if (!allowPartial && missing.length) {
+    return {
+      error:
+        "Answer required clarification questions before generating a brief, or use Analyze now to continue with partial context.",
+    };
   }
 
   const rawIdea =

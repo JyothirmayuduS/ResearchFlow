@@ -16,6 +16,7 @@ from .provider import (
     response_meta,
     run_brief,
     run_chat,
+    run_chat_compare,
     run_clarify,
     run_questions,
 )
@@ -89,6 +90,17 @@ def idea_chat(
     _: None = Depends(verify_token),
 ):
     payload = run_chat(req).model_dump()
+    payload["_meta"] = _meta()
+    return payload
+
+
+@app.post("/v1/idea/chat/compare")
+def idea_chat_compare(
+    req: ChatRequest,
+    _: None = Depends(verify_token),
+):
+    """Same prompt on every configured model — for side-by-side quality checks."""
+    payload = run_chat_compare(req)
     payload["_meta"] = _meta()
     return payload
 

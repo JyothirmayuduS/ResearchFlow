@@ -73,6 +73,13 @@ export default function ModelComparePage() {
         OpenRouter, Hugging Face, …). ChatGPT/Claude appear only if those API keys
         are set on the Render host.
       </p>
+      <p style={{ color: "#777", marginBottom: 20, lineHeight: 1.5, fontSize: 14 }}>
+        If a card fails: OpenRouter needs a current free model id; Gemini may 503 under
+        load (we auto-fallback); Hugging Face Inference Providers need prepaid credits
+        (HTTP 402). On Render, clear stale{" "}
+        <code>OPENROUTER_MODEL</code> / <code>GEMINI_MODEL</code> env overrides so code
+        defaults apply.
+      </p>
 
       <label style={{ display: "block", fontWeight: 600, marginBottom: 6 }}>
         Research idea

@@ -1,5 +1,5 @@
 # Optional one-click style config for Render (or similar).
-# Set env: RESEARCH_AI_SERVICE_TOKEN, AI_MODE=live, GROQ_API_KEY and/or GEMINI_API_KEY (free tier).
+# Set env: RESEARCH_AI_SERVICE_TOKEN, AI_MODE=live, OPENROUTER_API_KEY (panel) and/or GROQ/GEMINI (cascade).
 services:
   - type: web
     name: researchflow-research-ai

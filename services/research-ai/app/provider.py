@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
-import httpx
 from fastapi import HTTPException
 
 from .idea_analyst import brief as fixture_brief
 from .idea_analyst import clarify as fixture_clarify
 from .idea_analyst import questions as fixture_questions
+from .huggingface import call_huggingface_json, huggingface_configured
+from .llm import anthropic_json, gemini_json, openai_compatible_json
+from .model_roles import resolve_panel_gateway, synthesis_model as panel_synthesis_model
+from .orchestrator import orchestrate_phase, panel_available
 from .schemas import (
     BriefOutput,
     BriefRequest,
@@ -21,14 +23,15 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v1"
+PROMPT_VERSION = "idea-analyst-v2-panel"
 AiMode = Literal["fixture", "live"]
-ProviderId = Literal["groq", "gemini", "openrouter", "openai", "anthropic"]
+ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
-# Updated after each successful live LLM call (for response _meta).
 _last_live_meta: dict[str, str] = {
     "provider": "fixture",
     "model": "deterministic",
+    "orchestration": "fixture",
+    "roles_contributed": "",
 }
 
 
@@ -60,6 +63,13 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
         "gemini-2.0-flash",
         ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     ),
+    "huggingface": ProviderSpec(
+        "huggingface",
+        "huggingface",
+        "HF_MODEL",
+        "Qwen/Qwen3.5-9B",
+        ("HF_TOKEN", "HUGGINGFACE_API_KEY"),
+    ),
     "openrouter": ProviderSpec(
         "openrouter",
         "openrouter",
@@ -83,10 +93,10 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
     ),
 }
 
-# Default live cascade: free tiers first, paid optional last.
 DEFAULT_CASCADE: tuple[ProviderId, ...] = (
     "groq",
     "gemini",
+    "huggingface",
     "openrouter",
     "openai",
     "anthropic",
@@ -106,7 +116,7 @@ def _has_provider_key(spec: ProviderSpec) -> bool:
 
 
 def any_live_key_configured() -> bool:
-    return any(_has_provider_key(PROVIDER_SPECS[p]) for p in DEFAULT_CASCADE)
+    return any(_has_provider_key(PROVIDER_SPECS[p]) for p in DEFAULT_CASCADE) or huggingface_configured()
 
 
 def ai_mode() -> AiMode:
@@ -118,6 +128,34 @@ def ai_mode() -> AiMode:
     return "fixture"
 
 
+def orchestration_strategy() -> Literal["panel", "cascade"]:
+    """Panel when OpenRouter is configured (or ORCHESTRATION_MODE=panel) and keys exist."""
+    if ai_mode() == "fixture":
+        return "cascade"
+    explicit = os.getenv("ORCHESTRATION_MODE", "").strip().lower()
+    if explicit in ("cascade", "single"):
+        return "cascade"
+    wants_panel = (
+        explicit == "panel"
+        or bool(_env_first("OPENROUTER_API_KEY"))
+        or huggingface_configured()
+    )
+    if wants_panel and panel_available():
+        return "panel"
+    return "cascade"
+
+
+def _require_panel_keys() -> None:
+    if (
+        os.getenv("ORCHESTRATION_MODE", "").strip().lower() == "panel"
+        and not panel_available()
+    ):
+        raise LiveProviderError(
+            "ORCHESTRATION_MODE=panel requires HF_TOKEN/HUGGINGFACE_API_KEY, "
+            "OPENROUTER_API_KEY, and/or GEMINI_API_KEY."
+        )
+
+
 def pinned_provider() -> ProviderId | None:
     explicit = os.getenv("AI_PROVIDER", "").strip().lower()
     if explicit == "fixture":
@@ -127,6 +165,8 @@ def pinned_provider() -> ProviderId | None:
         "gemini": "gemini",
         "google": "gemini",
         "openrouter": "openrouter",
+        "huggingface": "huggingface",
+        "hf": "huggingface",
         "openai": "openai",
         "anthropic": "anthropic",
     }
@@ -148,6 +188,9 @@ def model_for_provider(provider: ProviderId) -> str:
 def active_provider() -> str:
     if ai_mode() == "fixture":
         return "fixture"
+    if orchestration_strategy() == "panel":
+        gw = resolve_panel_gateway()
+        return f"{gw}-panel" if gw else "panel"
     order = live_cascade_order()
     if not order:
         return "none"
@@ -159,6 +202,9 @@ def active_provider() -> str:
 def active_model() -> str:
     if ai_mode() == "fixture":
         return "deterministic"
+    if orchestration_strategy() == "panel":
+        gw = resolve_panel_gateway() or "openrouter"
+        return panel_synthesis_model(gw)
     order = live_cascade_order()
     if not order:
         return "none"
@@ -166,153 +212,41 @@ def active_model() -> str:
 
 
 def response_meta() -> dict[str, str]:
-    """Meta for the last successful generation (or health snapshot)."""
     base = {
         "ai_mode": ai_mode(),
         "prompt_version": PROMPT_VERSION,
+        "orchestration": orchestration_strategy()
+        if ai_mode() == "live"
+        else "fixture",
     }
     if ai_mode() == "fixture":
         return {
             **base,
             "provider": "fixture",
             "model": "deterministic",
+            "roles_contributed": "",
         }
-    # After a live call, _last_live_meta has the winner.
     if _last_live_meta.get("provider") not in ("fixture", ""):
         return {**base, **_last_live_meta}
     return {
         **base,
         "provider": active_provider(),
         "model": active_model(),
+        "roles_contributed": "",
     }
 
 
-def _set_live_meta(provider: ProviderId, model: str) -> None:
-    _last_live_meta["provider"] = PROVIDER_SPECS[provider].label
+def _set_live_meta(
+    *,
+    provider: str,
+    model: str,
+    orchestration: str,
+    roles_contributed: str = "",
+) -> None:
+    _last_live_meta["provider"] = provider
     _last_live_meta["model"] = model
-
-
-def _system_text(system: str, schema_hint: str) -> str:
-    return (
-        system
-        + " Respond with a single JSON object only. "
-        + schema_hint
-        + " Never invent citations, DOIs, or paper titles. "
-        "Use candidate/provisional language. evidence_refs must be []."
-    )
-
-
-def _parse_json_content(text: str) -> dict[str, Any]:
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.startswith("json"):
-            text = text[4:].strip()
-    return json.loads(text)
-
-
-# Per-provider HTTP budget. Cascade can still try the next key, but one hung
-# vendor must not burn a full minute before failover / error.
-_PROVIDER_HTTP_TIMEOUT = httpx.Timeout(12.0, connect=5.0)
-
-
-def _openai_compatible_json(
-    *,
-    base_url: str,
-    api_key: str,
-    model: str,
-    system: str,
-    user: str,
-    schema_hint: str,
-    extra_headers: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    payload = {
-        "model": model,
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": _system_text(system, schema_hint)},
-            {"role": "user", "content": user},
-        ],
-    }
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        **(extra_headers or {}),
-    }
-    with httpx.Client(timeout=_PROVIDER_HTTP_TIMEOUT) as client:
-        res = client.post(
-            f"{base_url.rstrip('/')}/chat/completions",
-            headers=headers,
-            json=payload,
-        )
-        res.raise_for_status()
-        content = res.json()["choices"][0]["message"]["content"]
-    return _parse_json_content(content)
-
-
-def _gemini_json(
-    *,
-    api_key: str,
-    model: str,
-    system: str,
-    user: str,
-    schema_hint: str,
-) -> dict[str, Any]:
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent"
-    )
-    payload = {
-        "systemInstruction": {"parts": [{"text": _system_text(system, schema_hint)}]},
-        "contents": [{"role": "user", "parts": [{"text": user}]}],
-        "generationConfig": {
-            "temperature": 0.2,
-            "responseMimeType": "application/json",
-        },
-    }
-    with httpx.Client(timeout=_PROVIDER_HTTP_TIMEOUT) as client:
-        res = client.post(url, params={"key": api_key}, json=payload)
-        res.raise_for_status()
-        data = res.json()
-        parts = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [])
-        )
-        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-    return _parse_json_content(text)
-
-
-def _anthropic_json(
-    *,
-    api_key: str,
-    model: str,
-    system: str,
-    user: str,
-    schema_hint: str,
-) -> dict[str, Any]:
-    payload = {
-        "model": model,
-        "max_tokens": 2000,
-        "temperature": 0.2,
-        "system": _system_text(system, schema_hint),
-        "messages": [{"role": "user", "content": user}],
-    }
-    with httpx.Client(timeout=_PROVIDER_HTTP_TIMEOUT) as client:
-        res = client.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-        res.raise_for_status()
-        blocks = res.json().get("content") or []
-        text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
-    return _parse_json_content(text)
+    _last_live_meta["orchestration"] = orchestration
+    _last_live_meta["roles_contributed"] = roles_contributed
 
 
 def _call_provider(
@@ -328,7 +262,7 @@ def _call_provider(
         raise LiveProviderError(f"{spec.label}: API key not configured.")
 
     if provider == "groq":
-        raw = _openai_compatible_json(
+        raw = openai_compatible_json(
             base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
             api_key=key,
             model=model,
@@ -336,8 +270,15 @@ def _call_provider(
             user=user,
             schema_hint=schema_hint,
         )
+    elif provider == "huggingface":
+        raw = call_huggingface_json(
+            model=model,
+            system=system,
+            user=user,
+            schema_hint=schema_hint,
+        )
     elif provider == "openrouter":
-        raw = _openai_compatible_json(
+        raw = openai_compatible_json(
             base_url=os.getenv(
                 "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
             ),
@@ -347,12 +288,14 @@ def _call_provider(
             user=user,
             schema_hint=schema_hint,
             extra_headers={
-                "HTTP-Referer": os.getenv("OPENROUTER_REFERER", "https://researchflow-nine.vercel.app"),
+                "HTTP-Referer": os.getenv(
+                    "OPENROUTER_REFERER", "https://researchflow-nine.vercel.app"
+                ),
                 "X-Title": "ResearchFlow research-ai",
             },
         )
     elif provider == "openai":
-        raw = _openai_compatible_json(
+        raw = openai_compatible_json(
             base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
             api_key=key,
             model=model,
@@ -361,7 +304,7 @@ def _call_provider(
             schema_hint=schema_hint,
         )
     elif provider == "gemini":
-        raw = _gemini_json(
+        raw = gemini_json(
             api_key=key,
             model=model,
             system=system,
@@ -369,7 +312,7 @@ def _call_provider(
             schema_hint=schema_hint,
         )
     elif provider == "anthropic":
-        raw = _anthropic_json(
+        raw = anthropic_json(
             api_key=key,
             model=model,
             system=system,
@@ -382,18 +325,15 @@ def _call_provider(
     return raw, model
 
 
-def _llm_json(system: str, user: str, schema_hint: str) -> dict[str, Any] | None:
-    """Return LLM JSON, or None in fixture mode. Live errors raise after cascade."""
-    if ai_mode() == "fixture":
-        return None
-
+def _llm_json_cascade(system: str, user: str, schema_hint: str) -> dict[str, Any]:
     order = live_cascade_order()
     if not order:
         raise LiveProviderError(
             "AI_MODE=live but no LLM API keys are configured. "
-            "Add a free key: GROQ_API_KEY (https://console.groq.com), "
+            "Add a free key: HF_TOKEN (https://huggingface.co/settings/tokens), "
+            "GROQ_API_KEY (https://console.groq.com), "
             "GEMINI_API_KEY or GOOGLE_API_KEY (https://aistudio.google.com/apikey), "
-            "or optional OPENROUTER_API_KEY (https://openrouter.ai). "
+            "or OPENROUTER_API_KEY (https://openrouter.ai). "
             "Paid optional: OPENAI_API_KEY / ANTHROPIC_API_KEY."
         )
 
@@ -403,7 +343,11 @@ def _llm_json(system: str, user: str, schema_hint: str) -> dict[str, Any] | None
     for provider in order:
         try:
             raw, model = _call_provider(provider, system, user, schema_hint)
-            _set_live_meta(provider, model)
+            _set_live_meta(
+                provider=PROVIDER_SPECS[provider].label,
+                model=model,
+                orchestration="cascade",
+            )
             return raw
         except LiveProviderError as exc:
             errors.append(str(exc))
@@ -416,6 +360,39 @@ def _llm_json(system: str, user: str, schema_hint: str) -> dict[str, Any] | None
         "All configured live providers failed. "
         + (" | ".join(errors) if errors else "No providers attempted.")
     )
+
+
+def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str, Any] | None:
+    if ai_mode() == "fixture":
+        return None
+
+    _require_panel_keys()
+
+    if orchestration_strategy() == "panel":
+        try:
+            result = orchestrate_phase(
+                phase=phase,  # type: ignore[arg-type]
+                user_context=user,
+                schema_hint=schema_hint,
+                synthesis_system=system,
+            )
+            gateway = result.gateway
+            _set_live_meta(
+                provider=f"{gateway}-panel",
+                model=result.synthesis_model,
+                orchestration="panel",
+                roles_contributed=result.meta_roles(),
+            )
+            return result.raw
+        except Exception as exc:
+            if os.getenv("ORCHESTRATION_FALLBACK_CASCADE", "true").strip().lower() in (
+                "0",
+                "false",
+                "no",
+            ):
+                raise LiveProviderError(f"Panel orchestration failed: {exc}") from exc
+
+    return _llm_json_cascade(system, user, schema_hint)
 
 
 def live_http_error(exc: LiveProviderError) -> HTTPException:
@@ -471,11 +448,16 @@ def _run_with_validate(
 
 
 def run_clarify(req: ClarifyRequest) -> ClarifyOutput:
+    user = (
+        f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
+        f"Idea:\n{req.raw_idea}"
+    )
     try:
         raw = _llm_json(
-            "You are ResearchFlow Idea Analyst (clarification phase).",
-            f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\nIdea:\n{req.raw_idea}",
+            "You are ResearchFlow Idea Analyst (clarification phase) lead synthesizer.",
+            user,
             CLARIFY_SCHEMA,
+            "clarify",
         )
     except LiveProviderError as exc:
         raise live_http_error(exc) from exc
@@ -489,11 +471,16 @@ def run_clarify(req: ClarifyRequest) -> ClarifyOutput:
 
 def run_brief(req: BriefRequest) -> BriefOutput:
     answers = "\n".join(f"Q: {a.question}\nA: {a.answer}" for a in req.answers)
+    user = (
+        f"Domain: {req.domain or ''}\nIdea:\n{req.raw_idea}\n\n"
+        f"Clarification answers:\n{answers}"
+    )
     try:
         raw = _llm_json(
-            "You are ResearchFlow Idea Analyst (research brief phase).",
-            f"Domain: {req.domain or ''}\nIdea:\n{req.raw_idea}\n\nClarification answers:\n{answers}",
+            "You are ResearchFlow Idea Analyst (research brief phase) lead synthesizer.",
+            user,
             BRIEF_SCHEMA,
+            "brief",
         )
     except LiveProviderError as exc:
         raise live_http_error(exc) from exc
@@ -506,11 +493,16 @@ def run_brief(req: BriefRequest) -> BriefOutput:
 
 
 def run_questions(req: QuestionsRequest) -> QuestionsOutput:
+    user = (
+        f"Brief title: {req.brief_title}\n"
+        f"Brief body JSON:\n{req.brief_body.model_dump_json()}"
+    )
     try:
         raw = _llm_json(
-            "You are ResearchFlow Idea Analyst (research questions phase).",
-            f"Brief title: {req.brief_title}\nBrief body JSON:\n{req.brief_body.model_dump_json()}",
+            "You are ResearchFlow Idea Analyst (research questions phase) lead synthesizer.",
+            user,
             QUESTIONS_SCHEMA,
+            "questions",
         )
     except LiveProviderError as exc:
         raise live_http_error(exc) from exc

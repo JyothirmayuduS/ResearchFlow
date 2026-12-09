@@ -12,6 +12,7 @@ from .provider import (
     active_provider,
     ai_mode,
     live_cascade_order,
+    orchestration_strategy,
     response_meta,
     run_brief,
     run_clarify,
@@ -21,7 +22,7 @@ from .schemas import BriefRequest, ClarifyRequest, QuestionsRequest
 
 app = FastAPI(
     title="ResearchFlow research-ai",
-    version="0.4.0",
+    version="0.5.0",
     description="Stage 2 Idea Analyst module — structured clarify/brief/questions endpoints.",
 )
 
@@ -64,6 +65,9 @@ def health() -> dict[str, str]:
         "provider": active_provider(),
         "model": active_model(),
         "cascade": ",".join(cascade) if cascade else "",
+        "orchestration": orchestration_strategy()
+        if ai_mode() == "live"
+        else "fixture",
         "prompt_version": PROMPT_VERSION,
     }
 

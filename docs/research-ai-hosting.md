@@ -37,11 +37,11 @@ Free **Render** instances sleep when idle; the first request after wake often ta
 | `ORCHESTRATION_MODE` | `race` | Multi-provider parallel race (default). `single` = one provider; `cascade` = failover; `panel` = multi-role |
 | `AI_PROVIDER` | `groq` | Optional pin |
 | `GROQ_API_KEY` | gsk_… | Free tier primary |
-| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Optional |
-| `GEMINI_API_KEY` | AI… | Free tier fallback |
-| `GEMINI_MODEL` | `gemini-2.0-flash` | Optional |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Optional (llama-3.3 retired) |
+| `GEMINI_API_KEY` | AI… | Free tier race runner |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | Optional (2.0-flash shut down) |
 | `OPENROUTER_API_KEY` | sk-or-… | Optional free `:free` models |
-| `OPENROUTER_MODEL` | `meta-llama/llama-3.3-70b-instruct:free` | Optional |
+| `OPENROUTER_MODEL` | `google/gemma-2-9b-it:free` | Optional |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | — | Paid optional |
 | `RESEARCH_AI_CORS_ORIGINS` | prod + localhost | Optional |
 

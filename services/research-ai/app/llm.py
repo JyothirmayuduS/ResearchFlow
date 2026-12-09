@@ -3,7 +3,40 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+
+
+class LlmHttpError(RuntimeError):
+    """Provider HTTP failure with secrets stripped from the message."""
+
+    def __init__(self, provider: str, status: int | None, detail: str):
+        self.provider = provider
+        self.status = status
+        self.detail = detail
+        status_bit = f" HTTP {status}" if status is not None else ""
+        super().__init__(f"{provider}:{status_bit} {detail}".strip())
+
+
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)([?&]key=)[^&\s\"']+"),
+    re.compile(r"(?i)(api[_-]?key=)[^&\s\"']+"),
+    re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]+"),
+    re.compile(r"(?i)(x-api-key[\"']?\s*[:=]\s*[\"']?)[^\"'\s]+"),
+    re.compile(r"(?i)(sk-[A-Za-z0-9\-_]{8,})"),
+    re.compile(r"(?i)(gsk_[A-Za-z0-9]{8,})"),
+    re.compile(r"(?i)(AIza[A-Za-z0-9_\-]{8,})"),
+    re.compile(r"(?i)(AQ\.[A-Za-z0-9_\-]{8,})"),
+)
+
+
+def redact_secrets(text: str) -> str:
+    out = text
+    for pat in _SECRET_PATTERNS:
+        out = pat.sub(r"\1[REDACTED]", out)
+    # Drop full request URLs that often embed keys
+    out = re.sub(r"https?://\S+", "[url]", out)
+    return out
 
 
 def system_text(system: str, schema_hint: str) -> str:
@@ -25,6 +58,25 @@ def parse_json_content(text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
+def _raise_http(provider: str, res: Any) -> None:
+    detail = ""
+    try:
+        body = res.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict):
+                detail = str(err.get("message") or err.get("code") or err)
+            elif err:
+                detail = str(err)
+            else:
+                detail = str(body.get("detail") or body)[:300]
+        else:
+            detail = str(body)[:300]
+    except Exception:  # noqa: BLE001
+        detail = (res.text or "")[:300]
+    raise LlmHttpError(provider, res.status_code, redact_secrets(detail or "request failed"))
+
+
 def openai_compatible_json(
     *,
     base_url: str,
@@ -35,18 +87,21 @@ def openai_compatible_json(
     schema_hint: str,
     extra_headers: dict[str, str] | None = None,
     timeout: float = 90.0,
+    provider_label: str = "openai-compatible",
+    use_json_object: bool = True,
 ) -> dict[str, Any]:
     import httpx
 
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "temperature": 0.2,
-        "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_text(system, schema_hint)},
             {"role": "user", "content": user},
         ],
     }
+    if use_json_object:
+        payload["response_format"] = {"type": "json_object"}
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -58,7 +113,22 @@ def openai_compatible_json(
             headers=headers,
             json=payload,
         )
-        res.raise_for_status()
+        if res.status_code >= 400:
+            # Some free models reject response_format — retry once without it.
+            if use_json_object and res.status_code in (400, 422):
+                return openai_compatible_json(
+                    base_url=base_url,
+                    api_key=api_key,
+                    model=model,
+                    system=system,
+                    user=user,
+                    schema_hint=schema_hint,
+                    extra_headers=extra_headers,
+                    timeout=timeout,
+                    provider_label=provider_label,
+                    use_json_object=False,
+                )
+            _raise_http(provider_label, res)
         content = res.json()["choices"][0]["message"]["content"]
     return parse_json_content(content)
 
@@ -86,9 +156,15 @@ def gemini_json(
             "responseMimeType": "application/json",
         },
     }
+    # Prefer header so keys never appear in request URLs / httpx error strings.
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
     with httpx.Client(timeout=timeout) as client:
-        res = client.post(url, params={"key": api_key}, json=payload)
-        res.raise_for_status()
+        res = client.post(url, headers=headers, json=payload)
+        if res.status_code >= 400:
+            _raise_http("gemini", res)
         data = res.json()
         parts = (
             data.get("candidates", [{}])[0]
@@ -127,7 +203,8 @@ def anthropic_json(
             },
             json=payload,
         )
-        res.raise_for_status()
+        if res.status_code >= 400:
+            _raise_http("anthropic", res)
         blocks = res.json().get("content") or []
         text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
     return parse_json_content(text)

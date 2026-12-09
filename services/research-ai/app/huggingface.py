@@ -39,5 +39,6 @@ def call_huggingface_json(
         system=system,
         user=user,
         schema_hint=schema_hint,
+        provider_label="huggingface",
         extra_headers={"X-Title": "ResearchFlow research-ai"},
     )

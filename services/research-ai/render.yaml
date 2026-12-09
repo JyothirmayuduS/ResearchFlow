@@ -12,7 +12,7 @@ services:
       - key: RESEARCH_AI_SERVICE_TOKEN
         sync: false
       - key: AI_MODE
-        value: fixture
+        value: live
       - key: AI_PROVIDER
         sync: false
       - key: GROQ_API_KEY

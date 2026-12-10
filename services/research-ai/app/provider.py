@@ -203,6 +203,9 @@ RESEARCH_QUALITY_RULES = (
     "If you name a paper, you must be confident it exists; otherwise write "
     "'representative line of work (verify)' without a fake citation. Do not name providers "
     "or API keys.\n"
+    "10) Never paste prompt instructions, schema hints, or template meta-text into the "
+    "student reply (e.g. do not write 'One-sentence novelty claim (NOT the enabling stack)'). "
+    "Only write the coaching answer itself.\n"
 )
 
 STUDENT_REPLY_SHAPE = (

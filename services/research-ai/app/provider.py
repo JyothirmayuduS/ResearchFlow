@@ -8,6 +8,11 @@ from typing import Any, Callable, Literal
 
 from fastapi import HTTPException
 
+from .academic_hooks import (
+    format_literature_for_prompt,
+    literature_discovery_available,
+    prefetch_literature_context,
+)
 from .idea_analyst import brief as fixture_brief
 from .idea_analyst import chat as fixture_chat
 from .idea_analyst import clarify as fixture_clarify
@@ -34,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v6-novelty-paper-coach"
+PROMPT_VERSION = "idea-analyst-v7-lit-retrieval"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -198,70 +203,49 @@ RESEARCH_QUALITY_RULES = (
     "Use °C and % as plain text — never LaTeX.\n"
     "8) Hardware honesty: never invent sensor modalities or units the student did not "
     "name (no upgrading capacitive→impedance; salinity in dS/m or µS/cm, not 'ppm EC').\n"
-    "9) CITATION HONESTY: never invent papers, DOIs, authors, or years. Prefer describing "
-    "well-known research lines and telling the student to verify on Google Scholar/IEEE. "
-    "If you name a paper, you must be confident it exists; otherwise write "
-    "'representative line of work (verify)' without a fake citation. Do not name providers "
-    "or API keys.\n"
+    "9) CITATION HONESTY: never invent papers, DOIs, authors, or years. You MAY cite "
+    "titles/DOIs from the RETRIEVED LITERATURE block when provided. If retrieval is empty, "
+    "give Scholar/OpenAlex/IEEE search queries instead of fake citations. Do not name "
+    "providers or API keys.\n"
     "10) Never paste prompt instructions, schema hints, or template meta-text into the "
-    "student reply (e.g. do not write 'One-sentence novelty claim (NOT the enabling stack)'). "
-    "Only write the coaching answer itself.\n"
+    "student reply. Only write the coaching answer itself.\n"
 )
 
-STUDENT_REPLY_SHAPE = (
-    "For uniqueness/accuracy questions, structure the student-facing markdown reply as:\n"
-    "## What is actually unique\n"
-    "**Novelty claim (one pure sentence):** contribution ONLY — no LoRa/cost/edge/battery "
-    "words in this sentence. Then 2–4 sentences: what typical agri-IoT already does, "
-    "why the stack is enabling not novel, and what YOUR contribution must be.\n"
-    "## Accuracy targets\n"
-    "A real multiline markdown table (Metric | Target | Baseline to beat), then WHY ≤3% "
-    "VWC RMSE vs oven-dry gravimetric is the bar.\n"
-    "## What makes the result credible\n"
-    "Short paragraphs covering named soils, wet-dry cycles, temp/salinity sweep, "
-    "multi-week field trial, and ablation — each with a WHY.\n"
-    "## Resource & reliability targets\n"
-    "Compact table for RAM, battery, unit cost, packet delivery, fault detection when relevant.\n"
-    "## One clarifying question\n"
-    "A single optional follow-up — no invented hardware.\n"
-    "\n"
-    "For implement / write-a-paper questions, ALSO use this structure (in addition to purity):\n"
-    "## Prior accuracy in the literature (typical ranges)\n"
-    "Table of what prior work usually reports (raw capacitive error, commercial probes, "
-    "calibrated low-cost probes) — ranges OK; mark uncertain numbers as approximate; "
-    "do not invent specific paper results.\n"
-    "## Where you should target\n"
-    "Clear recommendation (e.g. ≤3% VWC RMSE vs gravimetric, stretch ≤2%) and WHY.\n"
-    "## Models / methods used in prior publications\n"
-    "What people typically use (linear/polynomial calibration, ANN/RF/SVM, TinyML on MCU) "
-    "and which are realistic on-node vs cloud.\n"
-    "## What prior work usually misses (your gap)\n"
-    "Multi-soil transfer, drift, salinity/temp, field weeks, ablation, fault detection, etc.\n"
-    "## What you should implement\n"
-    "Concrete build + experiment plan for a student paper (hardware + firmware + protocol).\n"
-    "## Datasets & how to collect them\n"
-    "Public options if any (name only if confident) PLUS how to build your own gravimetric "
-    "dataset (soils, wet-dry cycles, labels).\n"
-    "## Prior publications summary & how to find references\n"
-    "Summarize the research lines (capacitive soil moisture calibration; LoRa agri sensing; "
-    "edge TinyML irrigation). Give Scholar search queries. Only list specific citations you "
-    "are sure exist; otherwise say verify — never fabricate DOIs.\n"
+# Adaptive coaching — NOT a fixed section template for every question.
+ADAPTIVE_COACHING = (
+    "ANSWER THE QUESTION THE STUDENT ACTUALLY ASKED. Do not force a fixed uniqueness "
+    "or paper outline onto unrelated questions (methods, ethics, timeline, tools, etc.).\n"
+    "Use Claude/ChatGPT-quality markdown: ## headings that fit THIS ask, short teaching "
+    "paragraphs (WHY), and real multiline tables when comparing numbers/options.\n"
+    "When (and only when) the ask involves novelty/uniqueness: one contribution-pure "
+    "novelty sentence (no LoRa/cost/edge/TinyML/battery words in that sentence) then "
+    "explain enabling stack separately.\n"
+    "When (and only when) the ask involves implement/write-a-paper/literature: use "
+    "RETRIEVED LITERATURE for prior accuracy/methods/gaps/refs; recommend targets; "
+    "propose what to implement and how to collect data; list retrieved papers with DOI.\n"
+    "When moisture sensing accuracy is discussed: prefer falsifiable VWC RMSE vs "
+    "gravimetric (≤3%, stretch ≤2%), baselines/ablation, multi-soil credibility.\n"
+    "End with at most one optional clarifying question.\n"
 )
+
+# Back-compat alias for older call sites / docs strings.
+STUDENT_REPLY_SHAPE = ADAPTIVE_COACHING
 
 CRITIQUE_SCHEMA = (
-    'Shape: {"novelty_honesty":0-10,"novelty_sentence_purity":0-10,'
+    'Shape: {"answers_the_ask":0-10,"novelty_honesty":0-10,"novelty_sentence_purity":0-10,'
     '"metric_rigor":0-10,"baseline_ablation":0-10,'
-    '"methodology":0-10,"farm_realism":0-10,"signal_density":0-10,'
+    '"methodology":0-10,"literature_use":0-10,"signal_density":0-10,'
     '"paper_readiness":0-10,'
     '"strengths":[string],"weaknesses":[string],"missing":[string],'
     '"keep_points":[string],"drop_points":[string],"revision_priorities":[string],'
     '"forced_novelty_claim":string,"accuracy_targets_fix":string,'
     '"score":1-10,"notes":string} . '
-    "Score harshly like a top research coach (Claude-level bar). Cap novelty_sentence_purity "
-    "at 5 if the novelty sentence contains LoRa/cost/edge/TinyML/battery. Penalize treating "
-    "stack as uniqueness. Demand ≤3% VWC RMSE-class targets, baselines, ablation, multi-soil "
-    "credibility. For paper/implement asks, demand prior-accuracy ranges, gaps, datasets, "
-    "and honest (non-fabricated) reference guidance. revision_priorities ordered by impact."
+    "Score harshly like a top research coach. First check answers_the_ask — penalize "
+    "generic uniqueness templates that ignore the student's actual question. "
+    "Cap novelty_sentence_purity at 5 if a novelty sentence contains LoRa/cost/edge/TinyML/"
+    "battery when uniqueness is discussed. For paper/lit asks, demand use of retrieved "
+    "papers (or honest search queries), gaps, datasets, and non-fabricated refs. "
+    "revision_priorities ordered by impact."
 )
 
 JUDGE_SCHEMA = (
@@ -782,7 +766,53 @@ def _pick_debate_synthesizer(
 
 
 def _quality_system(system: str) -> str:
-    return f"{system}\n\n{RESEARCH_QUALITY_RULES}\n\n{STUDENT_REPLY_SHAPE}"
+    return f"{system}\n\n{RESEARCH_QUALITY_RULES}\n\n{ADAPTIVE_COACHING}"
+
+
+def _pick_strong_reviser(
+    *,
+    preferred: list[ProviderId] | None = None,
+    exclude: set[ProviderId] | None = None,
+) -> ProviderId | None:
+    """
+    Prefer the strongest configured provider for the final revise pass.
+    Order: explicit pin → anthropic → openai → gemini → groq → openrouter → hf → preferred.
+    """
+    pinned = _resolve_provider_pin("DEBATE_REVISE_PROVIDER")
+    if pinned is not None and (not exclude or pinned not in exclude):
+        return pinned
+    strength: tuple[ProviderId, ...] = (
+        "anthropic",
+        "openai",
+        "gemini",
+        "groq",
+        "openrouter",
+        "huggingface",
+    )
+    ban = exclude or set()
+    for pid in strength:
+        if pid in ban:
+            continue
+        if _has_provider_key(PROVIDER_SPECS[pid]):
+            return pid
+    if preferred:
+        for pid in preferred:
+            if pid not in ban and _has_provider_key(PROVIDER_SPECS[pid]):
+                return pid
+    return None
+
+
+def _literature_block_for_user(user: str) -> tuple[str, int]:
+    """Prefetch OpenAlex/S2 papers for this student turn; return prompt block + count."""
+    if not literature_discovery_available():
+        return ("", 0)
+    try:
+        ctx = prefetch_literature_context(query=user)
+        block = format_literature_for_prompt(ctx)
+        n = len(ctx.get("papers") or []) if isinstance(ctx, dict) else 0
+        return (block, n)
+    except Exception:  # noqa: BLE001
+        return ("", 0)
 
 
 def _normalize_student_markdown(text: str) -> str:
@@ -1090,28 +1120,35 @@ def _llm_json_debate_critique(
     if critic_provider is None:
         critic_provider = draft_provider
 
-    revise_provider = _pick_debate_provider(
+    revise_provider = _pick_strong_reviser(
         preferred=[draft_provider, critic_provider, *order],
-        pin_env="DEBATE_REVISE_PROVIDER",
+        exclude=set(),
     )
     if revise_provider is None:
         revise_provider = draft_provider
+
+    lit_block, lit_n = _literature_block_for_user(user)
+    lit_meta = f";lit={lit_n}" if lit_n else ";lit=0"
 
     # --- Critique ---
     critic_system = (
         "You are a senior research critic for ResearchFlow Idea Analyst. "
         "Apply a Claude-level bar. Output critique JSON only — not the student reply.\n"
         + RESEARCH_QUALITY_RULES
+        + "\n"
+        + ADAPTIVE_COACHING
     )
     critic_user = (
         f"Original student request / context:\n{user}\n\n"
+        f"{lit_block}\n\n"
         f"Draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
-        "Score the draft harshly. Write forced_novelty_claim as ONE PURE contribution "
-        "sentence with ZERO LoRa/cost/edge/TinyML/battery words. Write "
-        "accuracy_targets_fix the revision must include. "
+        "Score the draft harshly. First: does it answer THIS student ask, or dump a "
+        "generic uniqueness template? "
+        "If uniqueness is in scope, write forced_novelty_claim as ONE PURE contribution "
+        "sentence with ZERO LoRa/cost/edge/TinyML/battery words. "
         "List keep_points, drop_points, revision_priorities (impact order). "
-        "If the student asked about implementing or writing a paper, also flag missing "
-        "prior-accuracy ranges, literature gaps, datasets, and citation honesty."
+        "If literature/paper/implement is in scope, require using retrieved papers "
+        "(or honest search queries), gaps, datasets, and citation honesty."
     )
     try:
         critique_payload, critic_model = _call_provider(
@@ -1126,7 +1163,7 @@ def _llm_json_debate_critique(
             roles_contributed=(
                 f"strategy=critique;drafts={draft_ids};"
                 f"chosen={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
-                f"critic_failed={critique_error};fallback=draft"
+                f"critic_failed={critique_error};fallback=draft{lit_meta}"
             ),
         )
         return draft_raw
@@ -1134,27 +1171,24 @@ def _llm_json_debate_critique(
     # --- Revise ---
     revise_system = (
         f"{quality_system}\n\n"
-        "You are the final reviser after a harsh research critique. "
-        "Write like Claude/ChatGPT coaching a student: clear markdown, real tables, "
-        "and deep explanations — not a terse checklist. "
-        "Force one novelty claim (stack ≠ contribution), falsifiable ≤3% VWC RMSE-class "
-        "targets when moisture sensing is discussed, baselines/ablation, and multi-soil "
-        "credibility. Incorporate keep_points and revision_priorities; remove drop_points. "
+        "You are the FINAL strong reviser after critique + literature retrieval. "
+        "Write like Claude coaching a student: clear markdown, real tables when useful, "
+        "deep WHY explanations. Answer the student's actual question — never force an "
+        "unrelated uniqueness/paper template. "
+        "When literature is provided, ground prior work / methods / refs in those papers "
+        "only. Incorporate keep_points and revision_priorities; remove drop_points. "
         "Clarity for students > brevity."
     )
     revise_user = (
         f"Original student request / context:\n{user}\n\n"
+        f"{lit_block}\n\n"
         f"Chosen draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
         f"Critique JSON:\n{json.dumps(critique_payload, ensure_ascii=False)}\n\n"
         "Produce ONE improved final JSON matching the required student-facing schema. "
-        "The reply field (if present) MUST be student-readable markdown with ## headings, "
-        "REAL multiline tables, and teaching paragraphs. "
-        "forced_novelty_claim / opening novelty sentence MUST be contribution-pure "
-        "(no LoRa/cost/edge/TinyML/battery words in that sentence). "
-        "If the student asked implement/write-a-paper, follow the paper sections in "
-        "STUDENT_REPLY_SHAPE (prior accuracy, target, prior models, gaps, implement plan, "
-        "datasets, reference-finding guidance — no fabricated citations). "
-        "Follow STUDENT_REPLY_SHAPE. Never smash tables onto one line."
+        "The reply (if present) must directly answer the student ask with adaptive "
+        "markdown structure. Use retrieved literature when the ask needs prior work / "
+        "refs / methods — cite only those titles/DOIs. Never smash tables onto one line. "
+        "Never paste instruction meta-text."
     )
     try:
         revised, revise_model = _call_provider(
@@ -1175,7 +1209,7 @@ def _llm_json_debate_critique(
                 f"chosen={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
                 f"critic={PROVIDER_SPECS[critic_provider].label}:{critic_model};"
                 f"revise={PROVIDER_SPECS[revise_provider].label}:{revise_model}"
-                f"{score}"
+                f"{score}{lit_meta}"
             ),
         )
         return revised
@@ -1188,7 +1222,7 @@ def _llm_json_debate_critique(
                 f"strategy=critique;drafts={draft_ids};"
                 f"chosen={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
                 f"critic={PROVIDER_SPECS[critic_provider].label}:{critic_model};"
-                f"revise_failed={redact_secrets(str(exc))[:120]};fallback=draft"
+                f"revise_failed={redact_secrets(str(exc))[:120]};fallback=draft{lit_meta}"
             ),
         )
         return _normalize_chat_payload(draft_raw)
@@ -1238,26 +1272,35 @@ def _llm_json_debate_ensemble(
     if critic_provider is None:
         critic_provider = draft_provider
 
-    revise_provider = _pick_debate_provider(
+    revise_provider = _pick_strong_reviser(
         preferred=[draft_provider, critic_provider, *order],
-        pin_env="DEBATE_REVISE_PROVIDER",
+        exclude=set(),
     )
     if revise_provider is None:
         revise_provider = draft_provider
 
+    lit_block, lit_n = _literature_block_for_user(user)
+    lit_meta = f";lit={lit_n}" if lit_n else ";lit=0"
+
     critic_system = (
         "You are a senior research critic for ResearchFlow Idea Analyst. "
-        "Apply a bar stricter than Claude. Output critique JSON only — not the student reply.\n"
+        "Apply a Claude-level bar. Output critique JSON only — not the student reply.\n"
         + RESEARCH_QUALITY_RULES
+        + "\n"
+        + ADAPTIVE_COACHING
     )
     critic_user = (
         f"Original student request / context:\n{user}\n\n"
+        f"{lit_block}\n\n"
         f"Ensemble-merged draft JSON (built from drafts: {draft_ids}):\n"
         f"{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
-        "Score harshly. Require named soils, ≤3% gravimetric-class metrics, ablation, "
-        "unit-cost, and fault-detection when hardware/sensing is discussed. "
-        "Write forced_novelty_claim and accuracy_targets_fix. "
-        "List keep_points, drop_points, revision_priorities (impact order)."
+        "Score the draft harshly. First: does it answer THIS student ask, or dump a "
+        "generic uniqueness template? "
+        "If uniqueness is in scope, write forced_novelty_claim as ONE PURE contribution "
+        "sentence with ZERO LoRa/cost/edge/TinyML/battery words. "
+        "List keep_points, drop_points, revision_priorities (impact order). "
+        "If literature/paper/implement is in scope, require using retrieved papers "
+        "(or honest search queries), gaps, datasets, and citation honesty."
     )
     try:
         critique_payload, critic_model = _call_provider(
@@ -1272,28 +1315,31 @@ def _llm_json_debate_ensemble(
             roles_contributed=(
                 f"strategy=ensemble;drafts={draft_ids};"
                 f"merged={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
-                f"critic_failed={critique_error};fallback=merged"
+                f"critic_failed={critique_error};fallback=merged{lit_meta}"
             ),
         )
         return draft_raw
 
     revise_system = (
         f"{quality_system}\n\n"
-        "You are the final ResearchFlow reviser after ensemble merge + harsh critique. "
-        "Beat Claude-level coaching: one novelty claim, falsifiable ≤3% VWC RMSE vs "
-        "gravimetric when moisture sensing is discussed, named soils, baselines/ablation, "
-        "unit-cost, fault-detection when relevant. "
-        "Incorporate keep_points and revision_priorities; remove drop_points. "
-        "Preserve ChatGPT-style warmth for chat schemas. Dense > long. Plain markdown only."
+        "You are the FINAL strong reviser after ensemble merge + critique + literature "
+        "retrieval. Write like Claude coaching a student: clear markdown, real tables "
+        "when useful, deep WHY explanations. Answer the student's actual question — "
+        "never force an unrelated uniqueness/paper template. "
+        "When literature is provided, ground prior work / methods / refs in those papers "
+        "only. Incorporate keep_points and revision_priorities; remove drop_points. "
+        "Clarity for students > brevity."
     )
     revise_user = (
         f"Original student request / context:\n{user}\n\n"
+        f"{lit_block}\n\n"
         f"Ensemble-merged draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
         f"Critique JSON:\n{json.dumps(critique_payload, ensure_ascii=False)}\n\n"
         "Produce ONE improved final JSON matching the required student-facing schema. "
-        "If the student asked about uniqueness/accuracy, lead with: (1) one-sentence "
-        "novelty claim, (2) accuracy target table, (3) credibility protocol "
-        "(named soils, ablation, field weeks, cost/fault targets), (4) one clarifying question."
+        "The reply (if present) must directly answer the student ask with adaptive "
+        "markdown structure. Use retrieved literature when the ask needs prior work / "
+        "refs / methods — cite only those titles/DOIs. Never smash tables onto one line. "
+        "Never paste instruction meta-text."
     )
     try:
         revised, revise_model = _call_provider(
@@ -1314,7 +1360,7 @@ def _llm_json_debate_ensemble(
                 f"merged={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
                 f"critic={PROVIDER_SPECS[critic_provider].label}:{critic_model};"
                 f"revise={PROVIDER_SPECS[revise_provider].label}:{revise_model}"
-                f"{score}"
+                f"{score}{lit_meta}"
             ),
         )
         return revised
@@ -1327,7 +1373,7 @@ def _llm_json_debate_ensemble(
                 f"strategy=ensemble;drafts={draft_ids};"
                 f"merged={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
                 f"critic={PROVIDER_SPECS[critic_provider].label}:{critic_model};"
-                f"revise_failed={redact_secrets(str(exc))[:120]};fallback=merged"
+                f"revise_failed={redact_secrets(str(exc))[:120]};fallback=merged{lit_meta}"
             ),
         )
         return _normalize_chat_payload(draft_raw)
@@ -1637,11 +1683,9 @@ CHAT_SCHEMA = (
     "words in that one sentence; put stack in the next paragraph). "
     "Explain deeply enough that an undergrad understands WHY each target/protocol matters. "
     "Directly answer the student's latest message about THEIR idea. "
-    "When they ask uniqueness/accuracy: pure novelty + framing + accuracy table "
-    "(prefer ≤3% VWC RMSE vs gravimetric) + ablation + credibility. "
-    "When they ask implement/write-a-paper: also cover prior accuracy ranges, where to "
-    "target, models/methods from prior work, what papers usually miss, what to implement, "
-    "datasets/collection plan, and how to find real references — NEVER fabricate citations. "
+    "Adapt structure to THEIR question and domain — never a fixed section template. "
+    "When literature is retrieved, cite those papers with titles/years/DOIs and do not "
+    "invent other citations. "
     "End with at most 1 optional follow-up."
 )
 
@@ -1653,19 +1697,24 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
+    lit_block, _lit_n = _literature_block_for_user(
+        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}"
+    )
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
-        "Answer that message helpfully and specifically. If this is the first assistant "
-        "turn, welcome the idea, explain what is interesting about it as research, and "
-        "invite follow-up questions."
+        f"{lit_block}\n\n"
+        "Answer that message helpfully and specifically. Adapt structure to THEIR ask — "
+        "never a fixed uniqueness/paper template. Cite retrieved papers only. "
+        "If this is the first assistant turn, welcome the idea and invite follow-ups."
     )
     system = (
         "You are ResearchFlow Idea Analyst in ChatGPT mode: a knowledgeable research "
         "coach in a normal chat. Students should see their question and get a real "
-        "answer about the idea — not a form, not a brief dump unless they ask for one."
+        "answer about the idea — not a form, not a brief dump unless they ask for one.\n"
+        + ADAPTIVE_COACHING
     )
 
     brand = {
@@ -1761,14 +1810,19 @@ def run_chat(req: ChatRequest) -> ChatOutput:
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
+    lit_block, _lit_n = _literature_block_for_user(
+        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}"
+    )
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{lit_block}\n\n"
         "Answer that message like Claude/ChatGPT for a student: clear markdown, real "
         "tables, and deep explanations of WHY. If this is the first assistant turn, "
-        "welcome the idea, explain what is interesting as research, and invite follow-ups."
+        "welcome the idea, explain what is interesting as research, and invite follow-ups. "
+        "Cite retrieved papers only; never invent citations."
     )
     try:
         raw = _llm_json(
@@ -1779,6 +1833,8 @@ def run_chat(req: ChatRequest) -> ChatOutput:
             "metric rigor, and experiment design. Stack (LoRa/edge/cost) is never the "
             "contribution by itself.\n\n"
             + RESEARCH_QUALITY_RULES
+            + "\n"
+            + ADAPTIVE_COACHING
             + "\n"
             + STUDENT_REPLY_SHAPE,
             user,

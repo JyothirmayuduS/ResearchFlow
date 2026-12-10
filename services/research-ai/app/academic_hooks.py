@@ -1,8 +1,12 @@
 """
-Literature retrieval for Idea Analyst (OpenAlex primary; Semantic Scholar optional).
+Literature retrieval for Idea Analyst — free multi-source scholarly search.
 
-Free-only path: domain-adaptive OpenAlex queries, extract RMSE/R² from abstracts,
-and inject a matching free dataset pack — no paid API keys required.
+Providers (no paid keys): OpenAlex, Europe PMC, Crossref, Semantic Scholar,
+arXiv, PubMed/NCBI. Google Scholar has no free API — OpenAlex covers much of
+the same scholarly graph; we still emit Scholar search queries for the student.
+
+Path: domain-adaptive queries → multi-source merge → abstract backfill →
+machine-extract RMSE/R² from abstracts → free dataset pack + coaching priors.
 """
 
 from __future__ import annotations
@@ -13,8 +17,9 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 
 USER_AGENT = os.getenv(
@@ -25,6 +30,8 @@ OPENALEX_BASE = "https://api.openalex.org"
 S2_BASE = "https://api.semanticscholar.org/graph/v1"
 CROSSREF_BASE = "https://api.crossref.org"
 EUROPEPMC_BASE = "https://www.ebi.ac.uk/europepmc/webservices/rest"
+ARXIV_BASE = "http://export.arxiv.org/api/query"
+PUBMED_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 
 DomainId = Literal["soil", "air", "general"]
 
@@ -392,17 +399,26 @@ def accuracy_priors_for_query(query: str) -> str:
     return GENERAL_ACCURACY_PRIORS
 
 
-def _openalex_search(query: str, *, limit: int) -> list[dict[str, Any]]:
-    params = urllib.parse.urlencode(
-        {
-            "search": query,
-            "per_page": str(max(limit, 8)),
-            "sort": "relevance_score:desc",
-            "select": "id,doi,title,publication_year,authorships,primary_location,cited_by_count,abstract_inverted_index",
-            "mailto": _openalex_mailto(),
-        }
-    )
-    data = _http_get_json(f"{OPENALEX_BASE}/works?{params}")
+def _openalex_search(
+    query: str,
+    *,
+    limit: int,
+    require_abstract: bool = False,
+) -> list[dict[str, Any]]:
+    params: dict[str, str] = {
+        "search": query,
+        "per_page": str(max(limit, 8)),
+        "sort": "relevance_score:desc",
+        "select": (
+            "id,doi,title,publication_year,authorships,primary_location,"
+            "cited_by_count,abstract_inverted_index"
+        ),
+        "mailto": _openalex_mailto(),
+    }
+    # Prefer works with abstracts so we can machine-extract RMSE/R².
+    if require_abstract or re.search(r"\b(rmse|r\s*²|r2|accuracy|calibration)\b", query, re.I):
+        params["filter"] = "has_abstract:true"
+    data = _http_get_json(f"{OPENALEX_BASE}/works?{urllib.parse.urlencode(params)}")
     out: list[dict[str, Any]] = []
     for r in data.get("results") or []:
         if not isinstance(r, dict):
@@ -594,27 +610,236 @@ def _europepmc_search(query: str, *, limit: int) -> list[dict[str, Any]]:
     return out
 
 
+def _arxiv_search(query: str, *, limit: int) -> list[dict[str, Any]]:
+    """arXiv Atom API — free full abstracts for ML / sensing preprints."""
+    # Keep query short; arXiv all: search is brittle with long phrases.
+    short = re.sub(r"\s+", " ", query).strip()[:120]
+    params = urllib.parse.urlencode(
+        {
+            "search_query": f"all:{short}",
+            "start": "0",
+            "max_results": str(max(limit, 8)),
+            "sortBy": "relevance",
+            "sortOrder": "descending",
+        }
+    )
+    req = urllib.request.Request(
+        f"{ARXIV_BASE}?{params}",
+        headers={"User-Agent": USER_AGENT, "Accept": "application/atom+xml"},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
+        raw = resp.read()
+    root = ET.fromstring(raw)
+    ns = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+    out: list[dict[str, Any]] = []
+    for entry in root.findall("a:entry", ns):
+        title_el = entry.find("a:title", ns)
+        title = re.sub(r"\s+", " ", (title_el.text or "").strip()) if title_el is not None else ""
+        if not title:
+            continue
+        summary_el = entry.find("a:summary", ns)
+        abstract = re.sub(r"\s+", " ", (summary_el.text or "").strip())[:1200] if summary_el is not None else ""
+        authors = []
+        for a in entry.findall("a:author", ns)[:6]:
+            name_el = a.find("a:name", ns)
+            if name_el is not None and (name_el.text or "").strip():
+                authors.append(name_el.text.strip())
+        published = entry.find("a:published", ns)
+        year = None
+        if published is not None and published.text:
+            try:
+                year = int(published.text[:4])
+            except ValueError:
+                year = None
+        doi = None
+        doi_el = entry.find("arxiv:doi", ns)
+        if doi_el is not None and (doi_el.text or "").strip():
+            doi = doi_el.text.strip()
+        id_el = entry.find("a:id", ns)
+        arxiv_url = (id_el.text or "").strip() if id_el is not None else ""
+        arxiv_id = arxiv_url.rsplit("/", 1)[-1] if arxiv_url else ""
+        out.append(
+            {
+                "source": "arxiv",
+                "title": title,
+                "year": year,
+                "doi": doi,
+                "url": arxiv_url or (f"https://doi.org/{doi}" if doi else None),
+                "authors": authors,
+                "venue": f"arXiv:{arxiv_id}" if arxiv_id else "arXiv",
+                "cited_by_count": None,
+                "abstract": abstract,
+            }
+        )
+    return out
+
+
+def _pubmed_search(query: str, *, limit: int) -> list[dict[str, Any]]:
+    """NCBI E-utilities (PubMed) — free biomedical/env sensing literature."""
+    search_params = urllib.parse.urlencode(
+        {
+            "db": "pubmed",
+            "term": query[:200],
+            "retmax": str(max(limit, 8)),
+            "retmode": "json",
+            "sort": "relevance",
+        }
+    )
+    search = _http_get_json(f"{PUBMED_BASE}/esearch.fcgi?{search_params}", timeout=20.0)
+    ids = ((search.get("esearchresult") or {}).get("idlist")) or []
+    if not ids:
+        return []
+    fetch_params = urllib.parse.urlencode(
+        {
+            "db": "pubmed",
+            "id": ",".join(ids[: max(limit, 8)]),
+            "retmode": "xml",
+        }
+    )
+    req = urllib.request.Request(
+        f"{PUBMED_BASE}/efetch.fcgi?{fetch_params}",
+        headers={"User-Agent": USER_AGENT, "Accept": "application/xml"},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=25) as resp:  # noqa: S310
+        raw = resp.read()
+    root = ET.fromstring(raw)
+    out: list[dict[str, Any]] = []
+    for article in root.findall(".//PubmedArticle"):
+        medline = article.find("MedlineCitation")
+        if medline is None:
+            continue
+        art = medline.find("Article")
+        if art is None:
+            continue
+        title_el = art.find("ArticleTitle")
+        title = "".join(title_el.itertext()).strip() if title_el is not None else ""
+        if not title:
+            continue
+        abstract_bits = []
+        abstract_el = art.find("Abstract")
+        if abstract_el is not None:
+            for part in abstract_el.findall("AbstractText"):
+                abstract_bits.append("".join(part.itertext()).strip())
+        abstract = re.sub(r"\s+", " ", " ".join(abstract_bits)).strip()[:1200]
+        authors = []
+        for a in (art.find("AuthorList") or []):
+            if a.tag != "Author":
+                continue
+            last = (a.findtext("LastName") or "").strip()
+            fore = (a.findtext("ForeName") or "").strip()
+            collective = (a.findtext("CollectiveName") or "").strip()
+            name = f"{fore} {last}".strip() or collective
+            if name:
+                authors.append(name)
+            if len(authors) >= 6:
+                break
+        year = None
+        date_el = art.find("Journal/JournalIssue/PubDate")
+        if date_el is not None:
+            y = (date_el.findtext("Year") or "").strip()
+            if y.isdigit():
+                year = int(y)
+        doi = None
+        for aid in article.findall(".//ArticleId"):
+            if (aid.get("IdType") or "").lower() == "doi" and (aid.text or "").strip():
+                doi = aid.text.strip()
+                break
+        pmid = medline.findtext("PMID")
+        venue = art.findtext("Journal/Title")
+        out.append(
+            {
+                "source": "pubmed",
+                "title": title,
+                "year": year,
+                "doi": doi,
+                "url": (
+                    f"https://doi.org/{doi}"
+                    if doi
+                    else (f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid else None)
+                ),
+                "authors": authors,
+                "venue": venue,
+                "cited_by_count": None,
+                "abstract": abstract,
+            }
+        )
+    return out
+
+
+def _europepmc_abstract_by_doi(doi: str) -> str:
+    """Backfill a missing abstract from Europe PMC using DOI."""
+    if not doi:
+        return ""
+    params = urllib.parse.urlencode(
+        {
+            "query": f'DOI:"{doi}"',
+            "format": "json",
+            "pageSize": "1",
+            "resultType": "core",
+        }
+    )
+    try:
+        data = _http_get_json(f"{EUROPEPMC_BASE}/search?{params}", timeout=15.0, retries=2)
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        json.JSONDecodeError,
+        ValueError,
+        OSError,
+    ):
+        return ""
+    result_list = data.get("resultList") if isinstance(data, dict) else None
+    results = (result_list or {}).get("result") if isinstance(result_list, dict) else None
+    if not results:
+        return ""
+    first = results[0] if isinstance(results[0], dict) else {}
+    return str(first.get("abstractText") or "")[:1200]
+
+
+def _backfill_missing_abstracts(papers: list[dict[str, Any]], *, max_fills: int = 6) -> list[dict[str, Any]]:
+    """Fill empty abstracts via Europe PMC so metric extraction can run."""
+    filled = 0
+    out: list[dict[str, Any]] = []
+    for p in papers:
+        item = dict(p)
+        if not (item.get("abstract") or "").strip() and item.get("doi") and filled < max_fills:
+            abs_ = _europepmc_abstract_by_doi(str(item["doi"]))
+            if abs_:
+                item["abstract"] = abs_
+                item["abstract_source"] = "europepmc_doi"
+                filled += 1
+        out.append(item)
+    return out
+
+
 def _soil_sensing_ask(query: str) -> bool:
     """True only for soil/ag sensing — NOT every paper/implement ask."""
     return detect_domain(query) == "soil"
 
 
 def _focused_queries_for_domain(domain: DomainId) -> list[str]:
+    # Bias toward abstracts that report numeric accuracy (RMSE / R² / calibration).
     if domain == "soil":
         return [
             "capacitive soil moisture sensor calibration RMSE gravimetric",
-            "low-cost soil water content sensor field calibration RMSE",
-            "soil moisture capacitive probe temperature salinity compensation accuracy",
+            "soil moisture machine learning calibration RMSE capacitive probe",
+            "low-cost soil water content sensor field validation R2 accuracy",
+            "soil moisture dielectric sensor temperature salinity compensation RMSE",
         ]
     if domain == "air":
         return [
-            "low-cost PM2.5 sensor calibration RMSE collocation",
-            "Plantower PMS5003 SDS011 air quality calibration humidity",
-            "indoor classroom air quality low-cost particulate sensor accuracy",
+            "low-cost PM2.5 sensor calibration RMSE collocation machine learning",
+            "Plantower PMS5003 SDS011 humidity correction RMSE R2",
+            "indoor classroom air quality low-cost particulate sensor calibration accuracy",
+            "low-cost air quality sensor Random Forest calibration RMSE",
         ]
     return [
-        "low-cost sensor calibration RMSE field validation",
-        "edge machine learning sensor calibration accuracy",
+        "low-cost sensor calibration RMSE field validation machine learning",
+        "edge TinyML sensor calibration accuracy RMSE",
+        "IoT sensor drift compensation RMSE R2",
     ]
 
 
@@ -652,24 +877,30 @@ def _merge_papers(
 
 
 def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]:
+    # Metric-bearing abstracts first — this is what moves prior_accuracy_grounding.
     ranked = sorted(
         papers,
         key=lambda p: (
-            float(p.get("relevance") or 0.0),
             len(p.get("extracted_metrics") or []),
+            1 if (p.get("abstract") or "").strip() else 0,
+            float(p.get("relevance") or 0.0),
             float(p.get("cited_by_count") or 0),
         ),
         reverse=True,
     )
-    # Soft-drop strongly negative off-topic hits when we have enough on-topic ones.
     on_topic = [p for p in ranked if float(p.get("relevance") or 0) >= 2.0]
     if len(on_topic) >= max(3, limit // 2):
         ranked = on_topic + [p for p in ranked if p not in on_topic]
+    with_metrics = [p for p in ranked if p.get("extracted_metrics")]
+    # Guarantee metric papers surface when we found any.
+    if with_metrics:
+        rest = [p for p in ranked if p not in with_metrics]
+        ranked = with_metrics + rest
     return ranked[:limit]
 
 
 def _safe_provider_search(
-    fn,
+    fn: Callable[..., list[dict[str, Any]]],
     search_q: str,
     *,
     limit: int,
@@ -683,6 +914,7 @@ def _safe_provider_search(
         json.JSONDecodeError,
         ValueError,
         OSError,
+        ET.ParseError,
     ):
         return []
 
@@ -692,19 +924,19 @@ def search_literature(
     *,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return normalized, ranked paper dicts (may be empty on total network failure)."""
+    """Return normalized, ranked paper dicts from free multi-source search."""
     if not literature_discovery_available():
         return []
     seed = _idea_seed_query(query)
     if len(seed) < 8 and len(_clean_query(query)) < 8:
         return []
-    n = limit or int(os.getenv("LITERATURE_RETRIEVAL_LIMIT", "6") or "6")
-    n = max(1, min(n, 10))
+    n = limit or int(os.getenv("LITERATURE_RETRIEVAL_LIMIT", "8") or "8")
+    n = max(1, min(n, 12))
     domain = detect_domain(query)
     papers: list[dict[str, Any]] = []
     queries = _search_queries(query)
-    # Serial-first: Render/shared cloud IPs often 429 when 4 OpenAlex calls fire at once.
-    # Parallel remains an optional speed path when explicitly enabled.
+    pool_cap = max(n * 3, 12)
+    # Serial-first OpenAlex (cloud IPs 429 under parallel bursts).
     parallel = os.getenv("LITERATURE_PARALLEL", "0").strip().lower() in (
         "1",
         "true",
@@ -715,40 +947,59 @@ def search_literature(
     def _openalex_one(search_q: str) -> list[dict[str, Any]]:
         return _safe_provider_search(_openalex_search, search_q, limit=n)
 
+    def _metric_count(rows: list[dict[str, Any]]) -> int:
+        return sum(1 for p in rows if extract_abstract_metrics(str(p.get("abstract") or "")))
+
     if parallel:
         try:
-            with ThreadPoolExecutor(max_workers=min(4, len(queries))) as pool:
-                futs = [pool.submit(_openalex_one, sq) for sq in queries]
+            with ThreadPoolExecutor(max_workers=min(3, len(queries))) as pool:
+                futs = [pool.submit(_openalex_one, sq) for sq in queries[:3]]
                 for fut in as_completed(futs):
-                    papers = _merge_papers(papers, fut.result(), limit=n)
+                    papers = _merge_papers(papers, fut.result(), limit=pool_cap)
         except Exception:  # noqa: BLE001
             papers = []
 
-    if len(papers) < n:
-        for sq in queries:
-            papers = _merge_papers(papers, _openalex_one(sq), limit=n)
-            if len(papers) >= n:
-                break
+    # Two focused OpenAlex queries is usually enough when has_abstract is on.
+    for sq in queries[:2]:
+        papers = _merge_papers(papers, _openalex_one(sq), limit=pool_cap)
+        if _metric_count(papers) >= max(3, n // 2):
+            break
 
-    # Multi-provider free fallbacks when OpenAlex is empty/thin (Render throttle case).
-    if len(papers) < max(3, n // 2):
-        provider_fns = (
-            _semanticscholar_search,
+    # Parallel diversify on the best metric query only (latency budget).
+    # Europe PMC + PubMed + S2 tend to return abstract text; arXiv/Crossref as backup.
+    primary_q = queries[0]
+    diversify_fns: tuple[Callable[..., list[dict[str, Any]]], ...] = (
+        _europepmc_search,
+        _pubmed_search,
+        _semanticscholar_search,
+    )
+    if _metric_count(papers) < max(3, n // 2):
+        diversify_fns = (
+            *diversify_fns,
             _crossref_search,
-            _europepmc_search,
+            _arxiv_search,
         )
-        for sq in (queries[0], seed, *queries[1:3]):
-            for fn in provider_fns:
-                papers = _merge_papers(
-                    papers,
-                    _safe_provider_search(fn, sq, limit=n),
-                    limit=n,
-                )
-                if len(papers) >= n:
-                    break
-            if len(papers) >= n:
-                break
 
+    def _run_pair(fn: Callable[..., list[dict[str, Any]]], sq: str) -> list[dict[str, Any]]:
+        return _safe_provider_search(fn, sq, limit=n)
+
+    try:
+        with ThreadPoolExecutor(max_workers=min(4, len(diversify_fns))) as pool:
+            futs = [pool.submit(_run_pair, fn, primary_q) for fn in diversify_fns]
+            for fut in as_completed(futs):
+                papers = _merge_papers(papers, fut.result(), limit=pool_cap)
+    except Exception:  # noqa: BLE001
+        for fn in diversify_fns:
+            papers = _merge_papers(papers, _run_pair(fn, primary_q), limit=pool_cap)
+
+    # One more seed pass on Europe PMC if still thin on metrics.
+    if _metric_count(papers) < 2 and seed != primary_q:
+        papers = _merge_papers(
+            papers, _safe_provider_search(_europepmc_search, seed, limit=n), limit=pool_cap
+        )
+
+    need_fill = sum(1 for p in papers if not (p.get("abstract") or "").strip() and p.get("doi"))
+    papers = _backfill_missing_abstracts(papers, max_fills=min(5, need_fill))
     papers = [_enrich_paper(p, domain=domain) for p in papers]
     return _rank_and_trim(papers, limit=n)
 
@@ -850,13 +1101,24 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
             parts.extend(["", str(datasets)])
         return "\n".join(parts)
 
+    sources = sorted(
+        {
+            str(p.get("source") or "")
+            for p in (papers or [])
+            if isinstance(p, dict) and p.get("source")
+        }
+    )
     lines = [
         "Retrieved literature (cite ONLY these — do not invent others):",
         f"Query: {ctx.get('query') or ''}",
         f"Detected domain: {ctx.get('domain') or 'general'}",
+        f"Free sources used: {', '.join(sources) or 'n/a'} "
+        "(OpenAlex / Europe PMC / PubMed / arXiv / Crossref / Semantic Scholar; "
+        "Google Scholar has no free API — give the student Scholar queries too).",
         f"Papers with abstract-extracted metrics: {ctx.get('papers_with_metrics', 0)}",
         "RULE: Per-paper accuracy numbers MUST come from 'Extracted metrics from abstract'. "
-        "If (none), say 'abstract does not report <metric> — verify full text'. "
+        "If a paper has extracted metrics, QUOTE them in the reply (that is how you beat "
+        "generic coaching). If (none), say 'abstract does not report <metric> — verify full text'. "
         "Do not invent RMSE/R²/model names onto a real DOI. "
         "Stay on the student's domain (air ≠ soil). "
         "Use COACHING ACCURACY PRIORS for overall targets when abstracts lack numbers.",

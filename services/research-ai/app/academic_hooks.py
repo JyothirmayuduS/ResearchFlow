@@ -312,6 +312,14 @@ def _enrich_paper(paper: dict[str, Any], *, domain: DomainId = "general") -> dic
     return out
 
 
+def _openalex_mailto() -> str:
+    """OpenAlex polite-pool contact (query param). Override with OPENALEX_MAILTO."""
+    return (
+        os.getenv("OPENALEX_MAILTO", "").strip()
+        or "researchflow-dev@localhost"
+    )
+
+
 def _openalex_search(query: str, *, limit: int) -> list[dict[str, Any]]:
     params = urllib.parse.urlencode(
         {
@@ -319,6 +327,7 @@ def _openalex_search(query: str, *, limit: int) -> list[dict[str, Any]]:
             "per_page": str(max(limit, 8)),
             "sort": "relevance_score:desc",
             "select": "id,doi,title,publication_year,authorships,primary_location,cited_by_count,abstract_inverted_index",
+            "mailto": _openalex_mailto(),
         }
     )
     data = _http_get_json(f"{OPENALEX_BASE}/works?{params}")

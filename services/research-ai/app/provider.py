@@ -817,6 +817,10 @@ def _literature_block_for_user(user: str) -> tuple[str, int]:
     """Prefetch OpenAlex/S2 papers for this student turn; return prompt block + count."""
     if not literature_discovery_available():
         return ("", 0)
+    # Avoid re-searching a prompt that already contains a retrieved-lit dump
+    # (chat injects lit, then debate may call this again on the same user string).
+    if "Retrieved literature" in (user or "") and "Extracted metrics from abstract" in (user or ""):
+        return ("", 0)
     try:
         ctx = prefetch_literature_context(query=user)
         block = format_literature_for_prompt(ctx)

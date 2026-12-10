@@ -26,23 +26,24 @@ Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critiqu
 
 ### Default — multi-draft → judge → critique → revise (`DEBATE_STRATEGY=critique`)
 
-This is the **debate v6** path (~9.0 on soil/LoRa), with student-first markdown (real tables + WHY),
-**novelty-sentence purity** (contribution-only claim), and paper/implement coaching
-(prior accuracy ranges, gaps, datasets, honest reference guidance).
+This is the **debate v7** path: adaptive coaching (no fixed section template), **OpenAlex
+literature retrieval** (optional Semantic Scholar), novelty-sentence purity when uniqueness
+is in scope, and a **strong reviser** (Anthropic → OpenAI → Gemini → … when keys exist).
 
 1. **Multi-draft** — every configured free provider answers (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
-2. **Judge** — pick the single strongest draft (novelty honesty + metrics + ablation). Never first-wins.
-3. **Critique** — different free provider scores at a Claude-level bar.
-4. **Revise** — one ChatGPT/Claude-style student reply (`##` headings, multiline tables, teaching paragraphs).
-5. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=critique;drafts=…;chosen=…;critic=…;revise=…` (never keys).
+2. **Judge** — pick the single strongest draft. Never first-wins.
+3. **Critique** — different provider scores at a Claude-level bar; checks that the reply answers *this* ask.
+4. **Literature** — prefetch real papers (OpenAlex; S2 optional) and inject titles/DOIs into critique + revise.
+5. **Strong revise** — prefer the strongest configured model; answer the student's actual question with adaptive markdown; cite only retrieved papers.
+6. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=critique;…;lit=N` (never keys).
 
-Hard research rules: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility, student-readable GFM markdown.
+Hard research rules: stack ≠ contribution, falsifiable metrics when sensing is discussed, citation honesty, student-readable GFM markdown. Structure follows the question — not a uniqueness/paper outline for every turn.
 
-Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_JUDGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
+Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_JUDGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`. Toggle lit with `LITERATURE_RETRIEVAL=on|off`.
 
 ### Opt-in — ensemble best-points (`DEBATE_STRATEGY=ensemble`)
 
-All drafts → merge best points → critique → revise. Checklist-heavy; default remains judge→critique→revise for coaching quality. Pin: `DEBATE_MERGE_PROVIDER`.
+All drafts → merge best points → critique → revise (same lit + strong reviser wiring). Pin: `DEBATE_MERGE_PROVIDER`.
 
 ### Legacy — merge only (`DEBATE_STRATEGY=merge` / `merge_only`)
 

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .academic_hooks import prefetch_literature_context
+from .academic_hooks import format_literature_for_prompt, prefetch_literature_context
 from .huggingface import call_huggingface_json, huggingface_configured
 from .llm import gemini_json, openai_compatible_json
 from .model_roles import (
@@ -208,14 +208,16 @@ def synthesize_structured(
         query=user_context[:500],
         domain=None,
     )
+    lit_block = format_literature_for_prompt(lit)
     panel_text = _panel_bundle(contributions)
     user = (
         f"Phase: {phase}\n\nOriginal context:\n{user_context}\n\n"
-        f"Literature hook (stub): {json.dumps(lit)}\n\n"
+        f"{lit_block}\n\n"
         f"Role panel JSON bundle:\n{panel_text}\n\n"
         "Synthesize ONE final student-facing JSON object matching the required schema. "
         "Merge the best ideas; fold critical concerns into warnings where appropriate. "
-        "Do not invent citations."
+        "Cite ONLY retrieved literature titles/DOIs — never invent citations. "
+        "Answer the student's actual ask; do not force a fixed uniqueness/paper template."
     )
 
     errors: list[str] = []

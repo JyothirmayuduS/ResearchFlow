@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   JuiceHistoryDrawer,
   type JuiceHistoryItem,
@@ -655,7 +656,9 @@ export function JuiceIdeaChatWorkspace({
                     }
                   >
                     <div className="gpt-prose gpt-md">
-                      <ReactMarkdown>{msg.content}</ReactMarkdown>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        {msg.content}
+                      </ReactMarkdown>
                     </div>
                   </AssistantTurn>
                 ),

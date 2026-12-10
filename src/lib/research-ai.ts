@@ -47,15 +47,14 @@ type RemoteEnvelope<T> = {
 };
 
 /**
- * Cap Next→FastAPI wait. Default ~55s so `ORCHESTRATION_MODE=debate`
- * (parallel collect + synthesizer) can finish; override with
- * RESEARCH_AI_FETCH_TIMEOUT_MS (e.g. 90000 on Vercel for debate).
+ * Cap Next→FastAPI wait. Default 120s so debate + multi-source lit can finish;
+ * override with RESEARCH_AI_FETCH_TIMEOUT_MS (e.g. 90000 on tighter hosts).
  */
 const FETCH_TIMEOUT_MS = (() => {
   const raw = process.env.RESEARCH_AI_FETCH_TIMEOUT_MS?.trim();
   const parsed = raw ? Number.parseInt(raw, 10) : NaN;
   if (Number.isFinite(parsed) && parsed >= 5_000) return parsed;
-  return 55_000;
+  return 120_000;
 })();
 const WAKE_TIMEOUT_MS = 8_000;
 

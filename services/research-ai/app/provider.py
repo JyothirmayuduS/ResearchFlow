@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v8-domain-adaptive-lit"
+PROMPT_VERSION = "idea-analyst-v8-lit-resilient"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -821,9 +821,21 @@ def _literature_block_for_user(user: str) -> tuple[str, int]:
         ctx = prefetch_literature_context(query=user)
         block = format_literature_for_prompt(ctx)
         n = len(ctx.get("papers") or []) if isinstance(ctx, dict) else 0
+        # Never return a fully empty block — datasets / verify guidance still help.
+        if not block.strip():
+            block = format_literature_for_prompt(
+                {"papers": [], "datasets": ctx.get("datasets") if isinstance(ctx, dict) else ""}
+            )
         return (block, n)
-    except Exception:  # noqa: BLE001
-        return ("", 0)
+    except Exception as exc:  # noqa: BLE001
+        # Keep coaching usable even if OpenAlex is unreachable from the host.
+        fallback = (
+            "Retrieved literature: (none — lookup failed). "
+            "Do NOT invent paper titles, DOIs, or years. "
+            "Give Google Scholar / IEEE / OpenAlex search queries instead. "
+            f"(lookup_error={redact_secrets(str(exc))[:80]})"
+        )
+        return (fallback, 0)
 
 
 def _normalize_student_markdown(text: str) -> str:

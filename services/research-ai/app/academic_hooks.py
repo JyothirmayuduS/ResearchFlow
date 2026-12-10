@@ -161,6 +161,32 @@ def _clean_query(query: str) -> str:
     return q[:220]
 
 
+def _idea_seed_query(query: str) -> str:
+    """
+    Prefer the short research-idea line for OpenAlex — full chat/debate prompts
+    are noisy and truncate poorly at 220 chars.
+    """
+    raw = (query or "").strip()
+    m = re.search(
+        r"Research idea:\s*(.+?)(?:\n\s*\n|If I want to implement|Question:|$)",
+        raw,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if m:
+        seed = re.sub(r"\s+", " ", m.group(1)).strip()
+        if len(seed) >= 12:
+            return seed[:180]
+    # Fallback: first non-empty line that isn't boilerplate.
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.lower().startswith(("if i want", "project title", "domain:", "conversation")):
+            continue
+        s = re.sub(r"^Research idea:\s*", "", s, flags=re.IGNORECASE)
+        if len(s) >= 12:
+            return s[:180]
+    return _clean_query(raw)
+
+
 def extract_abstract_metrics(abstract: str) -> list[str]:
     """
     Pull grounded accuracy figures from an abstract snippet (no LLM).
@@ -398,18 +424,17 @@ def _focused_queries_for_domain(domain: DomainId) -> list[str]:
 
 
 def _search_queries(query: str) -> list[str]:
-    q = _clean_query(query)
-    domain = detect_domain(q)
-    queries = [q]
-    queries.extend(_focused_queries_for_domain(domain))
-    # Deduplicate while preserving order.
+    seed = _idea_seed_query(query)
+    domain = detect_domain(query)
+    # Focused domain queries first (most reliable), then the short idea seed.
+    queries = [*_focused_queries_for_domain(domain), seed]
     seen: set[str] = set()
     out: list[str] = []
     for item in queries:
-        key = item.lower()
+        key = (item or "").lower().strip()
         if key and key not in seen:
             seen.add(key)
-            out.append(item)
+            out.append(item.strip())
     return out
 
 
@@ -456,14 +481,14 @@ def search_literature(
     """Return normalized, ranked paper dicts (may be empty on network/API failure)."""
     if not literature_discovery_available():
         return []
-    q = _clean_query(query)
-    if len(q) < 8:
+    seed = _idea_seed_query(query)
+    if len(seed) < 8 and len(_clean_query(query)) < 8:
         return []
     n = limit or int(os.getenv("LITERATURE_RETRIEVAL_LIMIT", "6") or "6")
     n = max(1, min(n, 10))
-    domain = detect_domain(q)
+    domain = detect_domain(query)
     papers: list[dict[str, Any]] = []
-    queries = _search_queries(q)
+    queries = _search_queries(query)
 
     def _one(search_q: str) -> list[dict[str, Any]]:
         try:
@@ -474,25 +499,44 @@ def search_literature(
             TimeoutError,
             json.JSONDecodeError,
             ValueError,
+            OSError,
         ):
             return []
 
-    with ThreadPoolExecutor(max_workers=min(4, len(queries))) as pool:
-        futs = [pool.submit(_one, sq) for sq in queries]
-        for fut in as_completed(futs):
-            papers = _merge_papers(papers, fut.result(), limit=n)
+    # Parallel first (fast path).
+    try:
+        with ThreadPoolExecutor(max_workers=min(4, len(queries))) as pool:
+            futs = [pool.submit(_one, sq) for sq in queries]
+            for fut in as_completed(futs):
+                papers = _merge_papers(papers, fut.result(), limit=n)
+    except Exception:  # noqa: BLE001
+        papers = []
 
+    # Serial fallback if parallel yielded nothing (common under tight host limits).
+    if not papers:
+        for sq in queries:
+            papers = _merge_papers(papers, _one(sq), limit=n)
+            if len(papers) >= n:
+                break
+
+    # Always try Semantic Scholar when still thin (no key required; may 429).
     if len(papers) < max(2, n // 2):
-        try:
-            papers = _merge_papers(papers, _semanticscholar_search(q, limit=n), limit=n)
-        except (
-            urllib.error.URLError,
-            urllib.error.HTTPError,
-            TimeoutError,
-            json.JSONDecodeError,
-            ValueError,
-        ):
-            pass
+        for sq in (seed, *queries[:2]):
+            try:
+                papers = _merge_papers(
+                    papers, _semanticscholar_search(sq, limit=n), limit=n
+                )
+            except (
+                urllib.error.URLError,
+                urllib.error.HTTPError,
+                TimeoutError,
+                json.JSONDecodeError,
+                ValueError,
+                OSError,
+            ):
+                continue
+            if len(papers) >= n:
+                break
 
     papers = [_enrich_paper(p, domain=domain) for p in papers]
     return _rank_and_trim(papers, limit=n)

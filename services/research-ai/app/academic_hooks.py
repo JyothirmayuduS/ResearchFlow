@@ -69,11 +69,20 @@ _TOPIC_POS_BY_DOMAIN: dict[str, tuple[str, ...]] = {
     "general": (
         "calibration",
         "rmse",
+        "mae",
         "validation",
         "field",
         "sensor",
         "machine learning",
         "edge",
+        "ppg",
+        "photoplethysmograph",
+        "heart rate",
+        "motion artifact",
+        "wearable",
+        "ecg",
+        "imu",
+        "fall detection",
     ),
 }
 _TOPIC_NEG = (
@@ -82,6 +91,21 @@ _TOPIC_NEG = (
     "connectivity for iot",
     "research topic",
     "localization and tracking",
+    "autonomous agricultural systems",
+    "precision control for autonomous",
+    "soil organic carbon",
+    "landsat",
+    "ginseng",
+    "water balance model",
+    "pywbm",
+    "indian agriculture review",
+    "image-based soil",
+    "hyperspectral imaging",
+    "remote sensing of soil",
+    "tensiometer network",
+    "blockchain",
+    "smart city survey",
+    "literature review only",
 )
 
 SOIL_DATASET_PACK = (
@@ -119,9 +143,11 @@ GENERAL_DATASET_PACK = (
     "FREE DATASETS (name concrete portals in the reply; verify access terms):\n"
     "1. Zenodo / Figshare / Mendeley Data — search modality + 'calibration' / 'dataset'.\n"
     "2. UCI Machine Learning Repository — https://archive.ics.uci.edu/\n"
-    "3. Open government / agency portals for reference instruments in your domain.\n"
-    "4. Collect your own labeled set under reviewer conditions "
-    "(multiple sites/seasons, reference instrument, held-out validation).\n"
+    "3. PhysioNet / MIMIC (if biomedical signals) — https://physionet.org/ "
+    "(PPG-DaLiA, Wrist PPG during exercise, etc. — check license).\n"
+    "4. Open government / agency portals for reference instruments in your domain.\n"
+    "5. Collect your own labeled set under reviewer conditions "
+    "(multiple sites/subjects/seasons, reference instrument, held-out validation).\n"
 )
 
 # Coaching priors — NEVER treat as per-paper abstract claims. Used so empty OpenAlex
@@ -149,9 +175,15 @@ AIR_ACCURACY_PRIORS = (
 )
 
 GENERAL_ACCURACY_PRIORS = (
-    "COACHING ACCURACY PRIORS (not retrieved per-paper claims): state falsifiable "
-    "reference-instrument metrics for THIS sensing modality; separate coaching targets "
-    "from any per-paper abstract numbers; never invent DOIs.\n"
+    "COACHING ACCURACY PRIORS (not retrieved per-paper claims — label as coaching "
+    "targets; never attach these numbers to a DOI):\n"
+    "- Wearable PPG heart-rate under motion: raw MAE often several bpm worse than "
+    "rest; publishable target typically ≤3–5 bpm MAE vs ECG reference with subject- "
+    "held-out validation (verify full text of any paper you cite).\n"
+    "- Motion-artifact robust pipelines usually need IMU fusion + activity-aware "
+    "windows; resting-only numbers overstate field performance.\n"
+    "- For other sensing modalities: state a falsifiable reference-instrument metric "
+    "and separate coaching targets from per-paper abstract numbers; never invent DOIs.\n"
 )
 
 # Back-compat alias used by older imports/tests.
@@ -220,7 +252,7 @@ def _reconstruct_abstract(inverted: dict[str, Any] | None) -> str:
                 continue
     pairs.sort(key=lambda t: t[0])
     text = " ".join(w for _, w in pairs)
-    return re.sub(r"\s+", " ", text).strip()[:1200]
+    return re.sub(r"\s+", " ", text).strip()[:2000]
 
 
 def _clean_query(query: str) -> str:
@@ -261,13 +293,83 @@ def _idea_seed_query(query: str) -> str:
     return _clean_query(raw)
 
 
+_METHOD_CATALOG: tuple[tuple[str, str], ...] = (
+    ("densenet121", "DenseNet121"),
+    ("densenet", "DenseNet"),
+    ("resnet", "ResNet"),
+    ("efficientnet", "EfficientNet"),
+    ("random forest", "Random Forest"),
+    ("random forests", "Random Forest"),
+    ("xgboost", "XGBoost"),
+    ("gradient boosting", "gradient boosting"),
+    ("woa-bpnn", "WOA-BPNN"),
+    ("bpnn", "BPNN"),
+    ("spiking neural", "Spiking Neural Network"),
+    ("support vector", "SVM/SVR"),
+    ("svr", "SVR"),
+    ("svm", "SVM"),
+    ("neural network", "neural network"),
+    ("mlp", "MLP"),
+    ("lstm", "LSTM"),
+    ("cnn", "CNN"),
+    ("tinyml", "TinyML"),
+    ("linear regression", "linear regression"),
+    ("multiple linear regression", "multiple linear regression"),
+    ("ridge", "Ridge"),
+    ("lasso", "Lasso"),
+    ("polynomial", "polynomial regression"),
+    ("kalman", "Kalman filter"),
+    ("gaussian process", "Gaussian process"),
+    ("k-nearest", "k-NN"),
+    ("knn", "k-NN"),
+    ("decision tree", "decision tree"),
+    ("quantiz", "quantization"),
+    ("uncalibrat", "uncalibrated baseline"),
+)
+
+
+def _methods_near(text: str, center: int, *, radius: int = 90) -> list[str]:
+    """Return method labels nearest to a metric span (closest first, not catalog order)."""
+    lo = max(0, center - radius)
+    hi = min(len(text), center + radius)
+    window = text[lo:hi].lower()
+    # Offset of metric start inside the window.
+    local_center = center - lo
+    scored: list[tuple[int, int, str]] = []  # (distance, needle_len desc, label)
+    seen_labels: set[str] = set()
+    for needle, label in _METHOD_CATALOG:
+        start = 0
+        while True:
+            idx = window.find(needle, start)
+            if idx < 0:
+                break
+            # Distance from method mention to metric; prefer mentions before the metric.
+            dist = abs(idx - local_center)
+            # Slight preference for the mention immediately preceding the metric.
+            if idx + len(needle) <= local_center:
+                dist = max(0, dist - 5)
+            scored.append((dist, -len(needle), label))
+            start = idx + 1
+    scored.sort()
+    found: list[str] = []
+    for _, __, label in scored:
+        if label in seen_labels:
+            continue
+        seen_labels.add(label)
+        found.append(label)
+        if len(found) >= 3:
+            break
+    return found
+
+
 def extract_abstract_metrics(abstract: str) -> list[str]:
     """
     Pull grounded accuracy figures from an abstract snippet (no LLM).
 
-    Each hit keeps a short LEFT CONTEXT so separate experiments are not merged
-    into one fake range (e.g. soil RMSE 1.08 vs salinity RMSE 3.02).
-    Never synthesize a min–max across different matches.
+    Each hit is labeled with nearby method when present:
+      method=DenseNet121 | ctx → RMSE = 4.14
+    If no method is nearby: method=(unspecified in window) | …
+    Never synthesize a min–max across different matches, and never invent pairings.
     """
     if not abstract or not abstract.strip():
         return []
@@ -276,38 +378,53 @@ def extract_abstract_metrics(abstract: str) -> list[str]:
     patterns = [
         r"(?:RMSE|RMSEP|root[- ]mean[- ]square(?:d)? error)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(?:–|-|to)\s*(\d+(?:\.\d+)?)\s*"
-        r"(%|percent|percentage points?|m³/m³|m3/m3|cm³/cm³|cm3/cm3|v/v|µg/m³|ug/m3)?",
+        r"(%|percent|percentage points?|pp|m³/m³|m3/m3|cm³/cm³|cm3/cm3|v/v|µg/m³|ug/m3|bpm)?",
         r"(?:RMSE|RMSEP|root[- ]mean[- ]square(?:d)? error)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(\d+(?:\.\d+)?)\s*"
-        r"(%|percent|percentage points?|m³/m³|m3/m3|cm³/cm³|cm3/cm3|v/v|µg/m³|ug/m3)?",
+        r"(%|percent|percentage points?|pp|m³/m³|m3/m3|cm³/cm³|cm3/cm3|v/v|µg/m³|ug/m3|bpm)?",
+        # Number-first: "4.14% RMSE" / "achieved 3.2 bpm MAE"
+        r"(\d+(?:\.\d+)?)\s*(%|percent|pp|m³/m³|cm³/cm³|µg/m³|ug/m3|bpm|v/v)?\s*"
+        r"(?:RMSE|RMSEP|root[- ]mean[- ]square(?:d)? error)",
+        r"(\d+(?:\.\d+)?)\s*(%|percent|pp|m³/m³|cm³/cm³|µg/m³|bpm)?\s*"
+        r"(?:MAE|mean absolute error)",
         r"(?:R\s*²|R2|R\^2|coefficient of determination)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(\d+(?:\.\d+)?)",
         r"(?:MAE|mean absolute error)\s*(?:of|[=:]|was|were)?\s*"
-        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(%|percent|m³/m³|cm³/cm³|µg/m³)?",
+        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(%|percent|m³/m³|cm³/cm³|µg/m³|bpm|pp)?",
         r"(?:MAPE)\s*(?:of|[=:]|was|were|below|under)?\s*[≈~]?\s*(\d+(?:\.\d+)?)\s*%?",
+        r"(?:accuracy|classification accuracy)\s*(?:of|[=:]|was|were)?\s*"
+        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*%",
+        r"(?:\br\b|correlation(?:\s+coefficient)?)\s*(?:of|[=:]|was|were)?\s*"
+        r"[≈~]?\s*(0?\.\d+|\d+\.\d+)",
+        # Heart-rate / PPG style: "MAE of 2.1 bpm"
+        r"(?:error|mae|rmse)\s*(?:of|[=:]|was|were)?\s*"
+        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*bpm",
     ]
     spans: list[tuple[int, int]] = []
     for pat in patterns:
         for m in re.finditer(pat, text, flags=re.IGNORECASE):
-            # Skip overlaps (e.g. single "RMSE 1.08" inside "RMSE 1.08–1.66").
             if any(not (m.end() <= a or m.start() >= b) for a, b in spans):
                 continue
             snippet = re.sub(r"\s+", " ", m.group(0).strip())
-            # Keep ~50 chars of left context so the coach knows WHICH experiment.
-            start = max(0, m.start() - 50)
+            start = max(0, m.start() - 55)
             ctx = text[start : m.start()].strip()
             ctx = re.sub(r"^[,:;.\s]+", "", ctx)
-            # Prefer the last clause fragment as context label.
             if "," in ctx:
                 ctx = ctx.rsplit(",", 1)[-1].strip()
             if ";" in ctx:
                 ctx = ctx.rsplit(";", 1)[-1].strip()
-            labeled = f"{ctx} → {snippet}" if ctx else snippet
-            labeled = re.sub(r"\s+", " ", labeled).strip()[:160]
-            if len(snippet) > 8 and labeled not in found:
+            near = _methods_near(text, m.start())
+            method_tag = near[0] if near else "(unspecified in window)"
+            labeled = (
+                f"method={method_tag} | {ctx} → {snippet}"
+                if ctx
+                else f"method={method_tag} | {snippet}"
+            )
+            labeled = re.sub(r"\s+", " ", labeled).strip()[:180]
+            if len(snippet) > 6 and labeled not in found:
                 found.append(labeled)
                 spans.append((m.start(), m.end()))
-            if len(found) >= 8:
+            if len(found) >= 10:
                 return found
     return found
 
@@ -316,38 +433,12 @@ def extract_abstract_methods(abstract: str) -> list[str]:
     """Detect method/model names that literally appear in the abstract (no invention)."""
     if not abstract or not abstract.strip():
         return []
-    text = abstract
-    low = text.lower()
-    catalog = [
-        ("random forest", "Random Forest"),
-        ("random forests", "Random Forest"),
-        ("xgboost", "XGBoost"),
-        ("gradient boosting", "gradient boosting"),
-        ("support vector", "SVM/SVR"),
-        ("svr", "SVR"),
-        ("svm", "SVM"),
-        ("neural network", "neural network"),
-        ("mlp", "MLP"),
-        ("lstm", "LSTM"),
-        ("cnn", "CNN"),
-        ("tinyml", "TinyML"),
-        ("linear regression", "linear regression"),
-        ("multiple linear regression", "multiple linear regression"),
-        ("ridge", "Ridge"),
-        ("lasso", "Lasso"),
-        ("polynomial", "polynomial regression"),
-        ("kalman", "Kalman filter"),
-        ("gaussian process", "Gaussian process"),
-        ("k-nearest", "k-NN"),
-        ("knn", "k-NN"),
-        ("decision tree", "decision tree"),
-        ("quantiz", "quantization"),
-    ]
+    low = abstract.lower()
     found: list[str] = []
-    for needle, label in catalog:
-        if needle in low and label not in found:
+    for needle, label in _METHOD_CATALOG:
+        if needle in low and label not in found and label != "uncalibrated baseline":
             found.append(label)
-        if len(found) >= 6:
+        if len(found) >= 8:
             break
     return found
 
@@ -444,11 +535,32 @@ def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> 
             score += 2.5
         if "gravimetric" in blob:
             score += 1.5
+        # Off-topic soil-adjacent work that hijacks retrieval.
+        if "image-based" in blob or "ginseng" in blob or "landsat" in blob:
+            score -= 6.0
+        if "organic carbon" in blob or "water balance" in blob:
+            score -= 5.0
+        if "tensiometer" in blob and "capacitive" not in blob and "fdr" not in blob:
+            score -= 3.0
     if domain == "air":
         if "calibration" in blob and ("pm" in blob or "air" in blob or "particle" in blob):
             score += 3.0
         if "collocation" in blob or "low-cost sensor" in blob:
             score += 2.5
+    # Wearable / PPG / HR ideas land in general — boost matching terms.
+    if domain == "general":
+        for k in (
+            "ppg",
+            "photoplethysmograph",
+            "heart rate",
+            "motion artifact",
+            "wearable",
+            "ecg",
+            "imu",
+            "fall detection",
+        ):
+            if k in blob:
+                score += 2.5
     cites = paper.get("cited_by_count")
     try:
         score += min(float(cites or 0) / 200.0, 1.5)
@@ -578,7 +690,7 @@ def _semanticscholar_search(query: str, *, limit: int) -> list[dict[str, Any]]:
                 "authors": authors,
                 "venue": r.get("venue"),
                 "cited_by_count": r.get("citationCount"),
-                "abstract": (r.get("abstract") or "")[:1200],
+                "abstract": (r.get("abstract") or "")[:2000],
             }
         )
     return out
@@ -630,7 +742,7 @@ def _crossref_search(query: str, *, limit: int) -> list[dict[str, Any]]:
         abstract = r.get("abstract") or ""
         if isinstance(abstract, str) and abstract:
             abstract = re.sub(r"<[^>]+>", " ", abstract)
-            abstract = re.sub(r"\s+", " ", abstract).strip()[:1200]
+            abstract = re.sub(r"\s+", " ", abstract).strip()[:2000]
         else:
             abstract = ""
         out.append(
@@ -677,7 +789,7 @@ def _europepmc_search(query: str, *, limit: int) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             year = None
         doi = r.get("doi")
-        abstract = (r.get("abstractText") or "")[:1200]
+        abstract = (r.get("abstractText") or "")[:2000]
         out.append(
             {
                 "source": "europepmc",
@@ -727,7 +839,7 @@ def _arxiv_search(query: str, *, limit: int) -> list[dict[str, Any]]:
         if not title:
             continue
         summary_el = entry.find("a:summary", ns)
-        abstract = re.sub(r"\s+", " ", (summary_el.text or "").strip())[:1200] if summary_el is not None else ""
+        abstract = re.sub(r"\s+", " ", (summary_el.text or "").strip())[:2000] if summary_el is not None else ""
         authors = []
         for a in entry.findall("a:author", ns)[:6]:
             name_el = a.find("a:name", ns)
@@ -810,7 +922,7 @@ def _pubmed_search(query: str, *, limit: int) -> list[dict[str, Any]]:
         if abstract_el is not None:
             for part in abstract_el.findall("AbstractText"):
                 abstract_bits.append("".join(part.itertext()).strip())
-        abstract = re.sub(r"\s+", " ", " ".join(abstract_bits)).strip()[:1200]
+        abstract = re.sub(r"\s+", " ", " ".join(abstract_bits)).strip()[:2000]
         authors = []
         for a in (art.find("AuthorList") or []):
             if a.tag != "Author":
@@ -884,7 +996,7 @@ def _europepmc_abstract_by_doi(doi: str) -> str:
     if not results:
         return ""
     first = results[0] if isinstance(results[0], dict) else {}
-    return str(first.get("abstractText") or "")[:1200]
+    return str(first.get("abstractText") or "")[:2000]
 
 
 def _backfill_missing_abstracts(papers: list[dict[str, Any]], *, max_fills: int = 6) -> list[dict[str, Any]]:
@@ -931,11 +1043,29 @@ def _focused_queries_for_domain(domain: DomainId) -> list[str]:
     ]
 
 
+def _modality_queries(query: str) -> list[str]:
+    """Extra focused queries when the idea is wearable/PPG/etc. (general domain)."""
+    low = (query or "").lower()
+    if any(k in low for k in ("ppg", "photoplethysmograph", "heart rate", "wearable")):
+        return [
+            "PPG heart rate estimation motion artifact MAE bpm wearable",
+            "photoplethysmography IMU fusion heart rate RMSE during exercise",
+            "wrist PPG DaLiA heart rate deep learning MAE",
+        ]
+    if any(k in low for k in ("fall detection", "imu", "accelerometer")):
+        return [
+            "wearable IMU fall detection accuracy machine learning",
+            "smartphone accelerometer fall detection F1 score",
+        ]
+    return []
+
+
 def _search_queries(query: str) -> list[str]:
     seed = _idea_seed_query(query)
     domain = detect_domain(query)
-    # Focused domain queries first (most reliable), then the short idea seed.
-    queries = [*_focused_queries_for_domain(domain), seed]
+    # Seed + modality queries first so retrieval stays on the student's idea;
+    # domain packs fill gaps for soil/air calibration asks.
+    queries = [seed, *_modality_queries(query), *_focused_queries_for_domain(domain)]
     seen: set[str] = set()
     out: list[str] = []
     for item in queries:
@@ -965,7 +1095,7 @@ def _merge_papers(
 
 
 def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]:
-    # Metrics + named ML methods first (prior_accuracy + methods_from_literature).
+    # Drop strongly off-topic hits when we have enough on-topic candidates.
     ranked = sorted(
         papers,
         key=lambda p: (
@@ -977,9 +1107,13 @@ def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str
         ),
         reverse=True,
     )
-    on_topic = [p for p in ranked if float(p.get("relevance") or 0) >= 2.0]
+    on_topic = [p for p in ranked if float(p.get("relevance") or 0) >= 3.0]
+    weak = [p for p in ranked if 0.5 <= float(p.get("relevance") or 0) < 3.0]
+    junk = [p for p in ranked if float(p.get("relevance") or 0) < 0.5]
     if len(on_topic) >= max(3, limit // 2):
-        ranked = on_topic + [p for p in ranked if p not in on_topic]
+        ranked = on_topic + weak  # junk dropped when on-topic pool is healthy
+    elif len(on_topic) + len(weak) >= 3:
+        ranked = on_topic + weak + junk[:2]
     # Prefer papers that have BOTH metrics and methods, then metrics, then methods.
     both = [p for p in ranked if p.get("extracted_metrics") and p.get("extracted_methods")]
     metrics_only = [
@@ -1130,6 +1264,15 @@ def should_include_dataset_pack(query: str) -> bool:
             "literature",
             "previous papers",
             "references",
+            "prior work",
+            "related work",
+            "accuracy",
+            "rmse",
+            "baseline",
+            "compare",
+            "comparison",
+            "how to write",
+            "paper",
         )
     )
 
@@ -1171,10 +1314,10 @@ def prefetch_literature_context(
         "accuracy_priors": priors,
         "note": (
             "Cite ONLY papers from this list (by title/DOI). "
-            "QUOTE each 'Extracted metrics' line SEPARATELY — never merge two RMSE hits "
-            "from one abstract into one range (different experiments). "
-            "Name methods ONLY from 'Extracted methods from abstract'. "
-            "If metrics/methods say (none), write verify full text — never invent. "
+            "QUOTE each 'Extracted metrics' line SEPARATELY — never merge RMSE hits. "
+            "Keep each metric's method= tag glued to that metric; never re-pair methods. "
+            "If metrics say (none), write verify full text — never invent numbers. "
+            "If metrics exist, quote them (do not mark verify-full-text). "
             "Name FREE DATASETS with URLs. Use COACHING ACCURACY PRIORS only as labeled "
             "coaching targets, never as 'Paper X reports…'."
             if papers
@@ -1222,16 +1365,24 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
         "Google Scholar has no free API — give the student Scholar queries too).",
         f"Papers with abstract-extracted metrics: {ctx.get('papers_with_metrics', 0)}",
         f"Papers with abstract-extracted methods: {ctx.get('papers_with_methods', 0)}",
-        "RULES (citation honesty):",
-        "- Quote EACH 'Extracted metrics' item separately (context → figure). "
-        "NEVER merge two different RMSE/MAE hits into one min–max range.",
-        "- Name models/methods ONLY from 'Extracted methods from abstract' for that paper.",
-        "- If (none), say 'abstract does not report <metric/method> — verify full text'.",
+        "RULES (citation honesty — critical):",
+        "- Quote EACH 'Extracted metrics' item SEPARATELY. NEVER merge two RMSE/MAE hits "
+        "into one min–max range.",
+        "- Each metric already has `method=...`. Copy that pairing VERBATIM into your "
+        "table. NEVER re-pair a method from the paper's method list onto a different "
+        "metric (e.g. never put Random Forest next to a DenseNet RMSE).",
+        "- If method=(unspecified in window), write 'method unspecified in abstract "
+        "window' — do NOT guess RF/XGBoost/etc.",
+        "- 'Extracted methods from abstract' is an inventory ONLY — not a license to "
+        "attach every method to every metric.",
+        "- Mark verify-full-text ONLY when Extracted metrics is (none). If metrics exist, "
+        "quote them (do not under-claim as verify-full-text).",
         "- Put a literature comparison as a REAL multiline markdown table: "
-        "Paper | DOI | Extracted metric(s) | Method(s) | Gap.",
+        "Paper | DOI | Metric (keep method= tag) | Other methods in abstract | Gap.",
         "- Name FREE DATASETS with URLs in their own short section.",
-        "- Use COACHING ACCURACY PRIORS only as labeled coaching targets.",
-        "- Stay on the student's domain (air ≠ soil).",
+        "- Use COACHING ACCURACY PRIORS only as labeled coaching targets — never as "
+        "'Paper X reports…'.",
+        "- Drop off-topic papers; stay on the student's modality (air ≠ soil ≠ PPG).",
     ]
     for i, p in enumerate(papers, 1):
         authors = ", ".join(p.get("authors") or [])[:160]
@@ -1257,7 +1408,7 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
         lines.append(f"   Extracted metrics from abstract: {metric_line}")
         lines.append(f"   Extracted methods from abstract: {method_line}")
         if abs_:
-            lines.append(f"   Abstract snippet: {abs_[:700]}")
+            lines.append(f"   Abstract snippet: {abs_[:1100]}")
         else:
             lines.append(
                 "   Abstract snippet: (none retrieved) — cite title/DOI only; "

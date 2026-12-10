@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v8-lit-resilient"
+PROMPT_VERSION = "idea-analyst-v8-lit-never-empty"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -210,9 +210,11 @@ RESEARCH_QUALITY_RULES = (
     "snippet. If the abstract does not state the metric, write "
     "'abstract does not report <metric> — verify full text' and do NOT invent a number. "
     "Never attach Random Forest / XGBoost / ablation results to a paper unless the "
-    "snippet says so. Prefer more honest 'typical ranges + search queries' over "
-    "looks-sourced-but-wrong tables. If retrieval is empty, give Scholar/OpenAlex/IEEE "
-    "search queries instead of fake citations. Do not name providers or API keys.\n"
+    "snippet says so. Use COACHING ACCURACY PRIORS for typical ranges/targets and label "
+    "them as coaching — never as 'Paper X reports…'. If retrieval is empty, still teach "
+    "with priors + datasets + Scholar/OpenAlex/IEEE search queries — never fake citations "
+    "and never imply unsourced RMSE came from retrieved papers. Do not name providers "
+    "or API keys.\n"
     "10) Never paste prompt instructions, schema hints, or template meta-text into the "
     "student reply. Only write the coaching answer itself.\n"
 )
@@ -230,8 +232,11 @@ ADAPTIVE_COACHING = (
     "RETRIEVED LITERATURE for prior accuracy/methods/gaps/refs; recommend targets; "
     "propose what to implement and how to collect data; list retrieved papers with DOI. "
     "Per-paper RMSE/R² MUST come from 'Extracted metrics from abstract' lines only; "
-    "if (none), say verify full text. Include the FREE DATASETS block when present. "
-    "Never fabricate metrics onto real DOIs. Plain text ≤ and % — never LaTeX.\n"
+    "if (none), say verify full text. Use COACHING ACCURACY PRIORS for overall targets "
+    "when abstracts lack numbers (label as coaching). Include FREE DATASETS when present. "
+    "If Retrieved literature is (none): still answer accuracy/targets/implement/datasets "
+    "using coaching priors — do NOT invent paper titles/DOIs, and do NOT phrase coaching "
+    "ranges as 'previous papers typically report'. Plain text ≤ and % — never LaTeX.\n"
     "When moisture sensing accuracy is discussed: prefer falsifiable VWC RMSE vs "
     "gravimetric (≤3%, stretch ≤2%), baselines/ablation, multi-soil credibility.\n"
     "End with at most one optional clarifying question.\n"
@@ -814,31 +819,50 @@ def _pick_strong_reviser(
 
 
 def _literature_block_for_user(user: str) -> tuple[str, int]:
-    """Prefetch OpenAlex/S2 papers for this student turn; return prompt block + count."""
+    """Prefetch OpenAlex/S2/Crossref/EuropePMC papers; return prompt block + count."""
     if not literature_discovery_available():
         return ("", 0)
     # Avoid re-searching a prompt that already contains a retrieved-lit dump
     # (chat injects lit, then debate may call this again on the same user string).
-    if "Retrieved literature" in (user or "") and "Extracted metrics from abstract" in (user or ""):
-        return ("", 0)
+    if "Retrieved literature" in (user or "") and (
+        "Extracted metrics from abstract" in (user or "")
+        or "COACHING ACCURACY PRIORS" in (user or "")
+    ):
+        # Count papers already present so callers still see lit_n > 0 when possible.
+        n_existing = (user or "").count("DOI:")
+        return ("", n_existing)
     try:
+        from .academic_hooks import accuracy_priors_for_query, dataset_pack_for_query
+
         ctx = prefetch_literature_context(query=user)
         block = format_literature_for_prompt(ctx)
         n = len(ctx.get("papers") or []) if isinstance(ctx, dict) else 0
-        # Never return a fully empty block — datasets / verify guidance still help.
+        # Never return a fully empty block — priors + datasets still keep rating up.
         if not block.strip():
             block = format_literature_for_prompt(
-                {"papers": [], "datasets": ctx.get("datasets") if isinstance(ctx, dict) else ""}
+                {
+                    "papers": [],
+                    "datasets": dataset_pack_for_query(user),
+                    "accuracy_priors": accuracy_priors_for_query(user),
+                }
             )
         return (block, n)
     except Exception as exc:  # noqa: BLE001
-        # Keep coaching usable even if OpenAlex is unreachable from the host.
+        from .academic_hooks import accuracy_priors_for_query, dataset_pack_for_query
+
+        priors = accuracy_priors_for_query(user)
+        datasets = dataset_pack_for_query(user)
         fallback = (
             "Retrieved literature: (none — lookup failed). "
             "Do NOT invent paper titles, DOIs, or years. "
             "Give Google Scholar / IEEE / OpenAlex search queries instead. "
+            "Use COACHING ACCURACY PRIORS for typical ranges (label as coaching). "
             f"(lookup_error={redact_secrets(str(exc))[:80]})"
         )
+        if priors:
+            fallback = f"{fallback}\n\n{priors}"
+        if datasets:
+            fallback = f"{fallback}\n\n{datasets}"
         return (fallback, 0)
 
 

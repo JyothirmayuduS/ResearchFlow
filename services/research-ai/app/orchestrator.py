@@ -204,8 +204,10 @@ def synthesize_structured(
     synthesis_system: str,
     gateway: PanelGateway,
 ) -> PanelResult:
+    # Prefer the raw student ask (idea seed), not a truncated debate bundle —
+    # truncating to 500 chars previously dropped the idea line and emptied OpenAlex.
     lit = prefetch_literature_context(
-        query=user_context[:500],
+        query=user_context[:2500],
         domain=None,
     )
     lit_block = format_literature_for_prompt(lit)

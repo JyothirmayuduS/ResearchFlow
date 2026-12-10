@@ -19,10 +19,12 @@ from typing import Any, Literal
 
 USER_AGENT = os.getenv(
     "OPENALEX_USER_AGENT",
-    "ResearchFlow-IdeaAnalyst/1.0 (mailto:researchflow-dev@localhost)",
+    "ResearchFlow-IdeaAnalyst/1.0 (mailto:researchflow.openalex@gmail.com)",
 )
 OPENALEX_BASE = "https://api.openalex.org"
 S2_BASE = "https://api.semanticscholar.org/graph/v1"
+CROSSREF_BASE = "https://api.crossref.org"
+EUROPEPMC_BASE = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 
 DomainId = Literal["soil", "air", "general"]
 
@@ -108,6 +110,36 @@ GENERAL_DATASET_PACK = (
     "(multiple sites/seasons, reference instrument, held-out validation).\n"
 )
 
+# Coaching priors — NEVER treat as per-paper abstract claims. Used so empty OpenAlex
+# cannot wipe prior-accuracy coaching (Render cloud-IP throttling caused 8.2→7.4).
+SOIL_ACCURACY_PRIORS = (
+    "COACHING ACCURACY PRIORS (not retrieved per-paper abstract claims — label them as "
+    "coaching targets / typical engineering ranges; never attach these numbers to a DOI):\n"
+    "- Raw uncalibrated low-cost capacitive probes: often ~8–15% VWC error across soils.\n"
+    "- Per-soil polynomial / lightweight regression: often ~3–6% VWC RMSE vs gravimetric "
+    "in careful lab/field studies (verify full text of any paper you cite).\n"
+    "- Publishable on-device ML target: ≤3% VWC RMSE vs oven-dry gravimetric "
+    "(stretch ≤2%, commercial-class).\n"
+    "- Demand multi-soil + temp/salinity sweeps; single-soil bucket tests get rejected.\n"
+)
+
+AIR_ACCURACY_PRIORS = (
+    "COACHING ACCURACY PRIORS (not retrieved per-paper abstract claims — label them as "
+    "coaching targets / typical engineering ranges; never attach these numbers to a DOI):\n"
+    "- Raw low-cost optical PM2.5 (Plantower/SDS011 class): often poor absolute error "
+    "vs FEM/FRM, especially above ~70% RH (hygroscopic growth).\n"
+    "- Publishable calibrated target (classroom/indoor): aim ≤5 µg/m³ RMSE vs reference "
+    "(stretch ≤3 µg/m³) and R² ≥0.85 over multi-week collocation.\n"
+    "- Always include RH/T correction + multi-week collocation; overnight low-concentration "
+    "baselines expose overfit models.\n"
+)
+
+GENERAL_ACCURACY_PRIORS = (
+    "COACHING ACCURACY PRIORS (not retrieved per-paper claims): state falsifiable "
+    "reference-instrument metrics for THIS sensing modality; separate coaching targets "
+    "from any per-paper abstract numbers; never invent DOIs.\n"
+)
+
 # Back-compat alias used by older imports/tests.
 FREE_DATASET_PACK = SOIL_DATASET_PACK
 
@@ -118,18 +150,46 @@ def literature_discovery_available() -> bool:
     return raw not in ("0", "false", "off", "no")
 
 
-def _http_get_json(url: str, *, headers: dict[str, str] | None = None) -> dict[str, Any]:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/json",
-            **(headers or {}),
-        },
-        method="GET",
-    )
-    with urllib.request.urlopen(req, timeout=12) as resp:  # noqa: S310
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+def _http_get_json(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 18.0,
+    retries: int = 3,
+) -> dict[str, Any]:
+    """GET JSON with short retries — cloud hosts often 429/timeout OpenAlex on first hit."""
+    import time
+
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/json",
+                **(headers or {}),
+            },
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            # Retry rate-limits / transient gateway errors.
+            if exc.code in (408, 425, 429, 500, 502, 503, 504) and attempt + 1 < retries:
+                time.sleep(0.4 * (2**attempt))
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                time.sleep(0.4 * (2**attempt))
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    return {}
 
 
 def _reconstruct_abstract(inverted: dict[str, Any] | None) -> str:
@@ -313,11 +373,23 @@ def _enrich_paper(paper: dict[str, Any], *, domain: DomainId = "general") -> dic
 
 
 def _openalex_mailto() -> str:
-    """OpenAlex polite-pool contact (query param). Override with OPENALEX_MAILTO."""
+    """OpenAlex/Crossref polite-pool contact. Override with OPENALEX_MAILTO."""
     return (
         os.getenv("OPENALEX_MAILTO", "").strip()
-        or "researchflow-dev@localhost"
+        or "researchflow.openalex@gmail.com"
     )
+
+
+def accuracy_priors_for_query(query: str) -> str:
+    """Domain coaching priors — safe when retrieval is empty or abstracts lack metrics."""
+    if not should_include_dataset_pack(query):
+        return ""
+    domain = detect_domain(query)
+    if domain == "soil":
+        return SOIL_ACCURACY_PRIORS
+    if domain == "air":
+        return AIR_ACCURACY_PRIORS
+    return GENERAL_ACCURACY_PRIORS
 
 
 def _openalex_search(query: str, *, limit: int) -> list[dict[str, Any]]:
@@ -408,6 +480,120 @@ def _semanticscholar_search(query: str, *, limit: int) -> list[dict[str, Any]]:
     return out
 
 
+def _crossref_search(query: str, *, limit: int) -> list[dict[str, Any]]:
+    """Free Crossref works search — strong cloud-IP fallback when OpenAlex is throttled."""
+    params = urllib.parse.urlencode(
+        {
+            "query": query,
+            "rows": str(max(limit, 8)),
+            "mailto": _openalex_mailto(),
+        }
+    )
+    data = _http_get_json(f"{CROSSREF_BASE}/works?{params}", timeout=20.0)
+    message = data.get("message") if isinstance(data, dict) else None
+    items = (message or {}).get("items") if isinstance(message, dict) else None
+    out: list[dict[str, Any]] = []
+    for r in items or []:
+        if not isinstance(r, dict):
+            continue
+        titles = r.get("title") or []
+        title = titles[0] if isinstance(titles, list) and titles else r.get("title")
+        if not title:
+            continue
+        authors = []
+        for a in (r.get("author") or [])[:6]:
+            if not isinstance(a, dict):
+                continue
+            given = str(a.get("given") or "").strip()
+            family = str(a.get("family") or "").strip()
+            name = f"{given} {family}".strip() or str(a.get("name") or "").strip()
+            if name:
+                authors.append(name)
+        year = None
+        issued = r.get("issued") or r.get("published-print") or r.get("published-online")
+        if isinstance(issued, dict):
+            parts = (issued.get("date-parts") or [[None]])[0]
+            if parts and parts[0]:
+                try:
+                    year = int(parts[0])
+                except (TypeError, ValueError):
+                    year = None
+        venue = None
+        container = r.get("container-title") or []
+        if isinstance(container, list) and container:
+            venue = container[0]
+        doi = r.get("DOI")
+        abstract = r.get("abstract") or ""
+        if isinstance(abstract, str) and abstract:
+            abstract = re.sub(r"<[^>]+>", " ", abstract)
+            abstract = re.sub(r"\s+", " ", abstract).strip()[:1200]
+        else:
+            abstract = ""
+        out.append(
+            {
+                "source": "crossref",
+                "title": title,
+                "year": year,
+                "doi": doi,
+                "url": f"https://doi.org/{doi}" if doi else r.get("URL"),
+                "authors": authors,
+                "venue": venue,
+                "cited_by_count": r.get("is-referenced-by-count"),
+                "abstract": abstract,
+            }
+        )
+    return out
+
+
+def _europepmc_search(query: str, *, limit: int) -> list[dict[str, Any]]:
+    """Europe PMC free search — another zero-key fallback with abstracts often present."""
+    params = urllib.parse.urlencode(
+        {
+            "query": query,
+            "format": "json",
+            "pageSize": str(max(limit, 8)),
+            "resultType": "core",
+        }
+    )
+    data = _http_get_json(f"{EUROPEPMC_BASE}/search?{params}", timeout=20.0)
+    result_list = data.get("resultList") if isinstance(data, dict) else None
+    results = (result_list or {}).get("result") if isinstance(result_list, dict) else None
+    out: list[dict[str, Any]] = []
+    for r in results or []:
+        if not isinstance(r, dict):
+            continue
+        title = r.get("title")
+        if not title:
+            continue
+        authors_raw = str(r.get("authorString") or "")
+        authors = [a.strip() for a in authors_raw.split(",") if a.strip()][:6]
+        year = r.get("pubYear")
+        try:
+            year = int(year) if year is not None else None
+        except (TypeError, ValueError):
+            year = None
+        doi = r.get("doi")
+        abstract = (r.get("abstractText") or "")[:1200]
+        out.append(
+            {
+                "source": "europepmc",
+                "title": title,
+                "year": year,
+                "doi": doi,
+                "url": (
+                    f"https://doi.org/{doi}"
+                    if doi
+                    else (f"https://europepmc.org/article/{r.get('source')}/{r.get('id')}")
+                ),
+                "authors": authors,
+                "venue": r.get("journalTitle") or r.get("bookOrReportTitle"),
+                "cited_by_count": r.get("citedByCount"),
+                "abstract": abstract,
+            }
+        )
+    return out
+
+
 def _soil_sensing_ask(query: str) -> bool:
     """True only for soil/ag sensing — NOT every paper/implement ask."""
     return detect_domain(query) == "soil"
@@ -482,12 +668,31 @@ def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str
     return ranked[:limit]
 
 
+def _safe_provider_search(
+    fn,
+    search_q: str,
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    try:
+        return fn(search_q, limit=limit)
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        json.JSONDecodeError,
+        ValueError,
+        OSError,
+    ):
+        return []
+
+
 def search_literature(
     query: str,
     *,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return normalized, ranked paper dicts (may be empty on network/API failure)."""
+    """Return normalized, ranked paper dicts (may be empty on total network failure)."""
     if not literature_discovery_available():
         return []
     seed = _idea_seed_query(query)
@@ -498,52 +703,49 @@ def search_literature(
     domain = detect_domain(query)
     papers: list[dict[str, Any]] = []
     queries = _search_queries(query)
+    # Serial-first: Render/shared cloud IPs often 429 when 4 OpenAlex calls fire at once.
+    # Parallel remains an optional speed path when explicitly enabled.
+    parallel = os.getenv("LITERATURE_PARALLEL", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
-    def _one(search_q: str) -> list[dict[str, Any]]:
+    def _openalex_one(search_q: str) -> list[dict[str, Any]]:
+        return _safe_provider_search(_openalex_search, search_q, limit=n)
+
+    if parallel:
         try:
-            return _openalex_search(search_q, limit=n)
-        except (
-            urllib.error.URLError,
-            urllib.error.HTTPError,
-            TimeoutError,
-            json.JSONDecodeError,
-            ValueError,
-            OSError,
-        ):
-            return []
+            with ThreadPoolExecutor(max_workers=min(4, len(queries))) as pool:
+                futs = [pool.submit(_openalex_one, sq) for sq in queries]
+                for fut in as_completed(futs):
+                    papers = _merge_papers(papers, fut.result(), limit=n)
+        except Exception:  # noqa: BLE001
+            papers = []
 
-    # Parallel first (fast path).
-    try:
-        with ThreadPoolExecutor(max_workers=min(4, len(queries))) as pool:
-            futs = [pool.submit(_one, sq) for sq in queries]
-            for fut in as_completed(futs):
-                papers = _merge_papers(papers, fut.result(), limit=n)
-    except Exception:  # noqa: BLE001
-        papers = []
-
-    # Serial fallback if parallel yielded nothing (common under tight host limits).
-    if not papers:
+    if len(papers) < n:
         for sq in queries:
-            papers = _merge_papers(papers, _one(sq), limit=n)
+            papers = _merge_papers(papers, _openalex_one(sq), limit=n)
             if len(papers) >= n:
                 break
 
-    # Always try Semantic Scholar when still thin (no key required; may 429).
-    if len(papers) < max(2, n // 2):
-        for sq in (seed, *queries[:2]):
-            try:
+    # Multi-provider free fallbacks when OpenAlex is empty/thin (Render throttle case).
+    if len(papers) < max(3, n // 2):
+        provider_fns = (
+            _semanticscholar_search,
+            _crossref_search,
+            _europepmc_search,
+        )
+        for sq in (queries[0], seed, *queries[1:3]):
+            for fn in provider_fns:
                 papers = _merge_papers(
-                    papers, _semanticscholar_search(sq, limit=n), limit=n
+                    papers,
+                    _safe_provider_search(fn, sq, limit=n),
+                    limit=n,
                 )
-            except (
-                urllib.error.URLError,
-                urllib.error.HTTPError,
-                TimeoutError,
-                json.JSONDecodeError,
-                ValueError,
-                OSError,
-            ):
-                continue
+                if len(papers) >= n:
+                    break
             if len(papers) >= n:
                 break
 
@@ -602,6 +804,7 @@ def prefetch_literature_context(
     papers = search_literature(q)
     with_metrics = sum(1 for p in papers if p.get("extracted_metrics"))
     datasets = dataset_pack_for_query(q)
+    priors = accuracy_priors_for_query(q)
     return {
         "available": bool(papers),
         "query": _clean_query(q),
@@ -609,31 +812,43 @@ def prefetch_literature_context(
         "papers": papers,
         "papers_with_metrics": with_metrics,
         "datasets": datasets,
+        "accuracy_priors": priors,
         "note": (
             "Cite ONLY papers from this list (by title/DOI). "
             "For accuracy numbers: use ONLY the 'Extracted metrics from abstract' lines "
             "(machine-extracted). If that line says (none), write "
             "'abstract does not report <metric> — verify full text' — never invent numbers "
-            "onto a real DOI. Typical target ranges may be given as coaching judgment, "
-            "clearly labeled separately from per-paper claims. Match datasets to THIS "
-            "domain — do not suggest soil datasets for air-quality ideas (or vice versa)."
+            "onto a real DOI. Use COACHING ACCURACY PRIORS for typical ranges / targets, "
+            "clearly labeled as coaching — never as a cited paper result. Match datasets "
+            "to THIS domain — do not suggest soil datasets for air-quality ideas (or vice versa)."
             if papers
-            else "No papers retrieved; do not invent citations — use search-query guidance only."
+            else (
+                "No papers retrieved; do not invent citations — use search-query guidance. "
+                "Still teach using COACHING ACCURACY PRIORS + FREE DATASETS, clearly labeled "
+                "as coaching ranges (not 'Paper X reports…')."
+            )
         ),
     }
 
 
 def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
     papers = ctx.get("papers") if isinstance(ctx, dict) else None
+    priors = (ctx or {}).get("accuracy_priors") if isinstance(ctx, dict) else ""
+    datasets = (ctx or {}).get("datasets") if isinstance(ctx, dict) else ""
+
     if not papers:
-        block = (
+        parts = [
             "Retrieved literature: (none). Do NOT invent paper titles, DOIs, or years. "
-            "Give Google Scholar / IEEE / OpenAlex search queries instead."
-        )
-        datasets = (ctx or {}).get("datasets") if isinstance(ctx, dict) else ""
+            "Give Google Scholar / IEEE / OpenAlex search queries instead. "
+            "Do NOT invent 'previous papers typically report X% RMSE' as if sourced — "
+            "if you state ranges, use COACHING ACCURACY PRIORS and label them as coaching "
+            "targets / typical engineering ranges.",
+        ]
+        if priors:
+            parts.extend(["", str(priors)])
         if datasets:
-            return f"{block}\n\n{datasets}"
-        return block
+            parts.extend(["", str(datasets)])
+        return "\n".join(parts)
 
     lines = [
         "Retrieved literature (cite ONLY these — do not invent others):",
@@ -643,7 +858,8 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
         "RULE: Per-paper accuracy numbers MUST come from 'Extracted metrics from abstract'. "
         "If (none), say 'abstract does not report <metric> — verify full text'. "
         "Do not invent RMSE/R²/model names onto a real DOI. "
-        "Stay on the student's domain (air ≠ soil).",
+        "Stay on the student's domain (air ≠ soil). "
+        "Use COACHING ACCURACY PRIORS for overall targets when abstracts lack numbers.",
     ]
     for i, p in enumerate(papers, 1):
         authors = ", ".join(p.get("authors") or [])[:160]
@@ -655,7 +871,8 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
         lines.append(
             f"{i}. {p.get('title')} ({p.get('year')}) — {authors} "
             f"— DOI: {p.get('doi') or 'n/a'} — venue: {p.get('venue') or 'n/a'} "
-            f"— cited_by: {p.get('cited_by_count')} — relevance: {p.get('relevance')}"
+            f"— cited_by: {p.get('cited_by_count')} — relevance: {p.get('relevance')} "
+            f"— via: {p.get('source') or 'n/a'}"
         )
         lines.append(f"   Extracted metrics from abstract: {metric_line}")
         if abs_:
@@ -666,7 +883,9 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
                 "say verify full text for any accuracy numbers."
             )
     lines.append(str(ctx.get("note") or ""))
-    datasets = ctx.get("datasets") or ""
+    if priors:
+        lines.append("")
+        lines.append(str(priors))
     if datasets:
         lines.append("")
         lines.append(str(datasets))

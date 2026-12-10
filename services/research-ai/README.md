@@ -26,7 +26,9 @@ Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critiqu
 
 ### Default — multi-draft → judge → critique → revise (`DEBATE_STRATEGY=critique`)
 
-This is the **debate v6** path that scored ~9.0 on the soil/LoRa rematch (ahead of ensemble v7’s ~8.0–8.3), plus student-first markdown (real tables + deep WHY explanations).
+This is the **debate v6** path (~9.0 on soil/LoRa), with student-first markdown (real tables + WHY),
+**novelty-sentence purity** (contribution-only claim), and paper/implement coaching
+(prior accuracy ranges, gaps, datasets, honest reference guidance).
 
 1. **Multi-draft** — every configured free provider answers (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
 2. **Judge** — pick the single strongest draft (novelty honesty + metrics + ablation). Never first-wins.

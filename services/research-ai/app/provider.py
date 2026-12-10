@@ -34,7 +34,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v7-ensemble-best-points"
+PROMPT_VERSION = "idea-analyst-v8-beat-claude"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -184,29 +184,43 @@ RESEARCH_QUALITY_RULES = (
     "5) Resource + reliability targets when relevant: RAM, battery life, unit cost "
     "(e.g. ~$2–20/node class), packet delivery, and fault-detection recall for "
     "dead/air-exposed/corroded probes when sensing hardware is discussed.\n"
-    "6) Prefer dense, specific coaching over generic five-step boilerplate. "
-    "Use plain markdown (°C, %, tables) — never raw LaTeX.\n"
-    "7) Never invent citations. Do not name providers or API keys.\n"
+    "6) Coach like a senior research mentor, not a checklist bot. After each metric or "
+    "protocol item, add 1 short WHY/HOW sentence (tradeoff, failure mode, or what reviewers "
+    "will attack). Prefer short paragraphs + a compact table over bullet-only dumps.\n"
+    "7) Hardware honesty: NEVER invent a sensor modality, probe chemistry, or radio the "
+    "student did not name. If they said capacitive / resistive / LoRa / edge ML, keep those "
+    "words. Do not upgrade them to 'impedance', 'TDR', 'NB-IoT', etc. unless they asked. "
+    "If modality is unspecified, ask — do not guess.\n"
+    "8) Markdown polish: every pipe table MUST have a blank line before it and a real "
+    "newline after every row (header, separator, data). Never smash a whole table onto "
+    "one line. Use plain markdown (°C, %) — never raw LaTeX.\n"
+    "9) Never invent citations. Do not name providers or API keys.\n"
 )
 
 CRITIQUE_SCHEMA = (
     'Shape: {"novelty_honesty":0-10,"metric_rigor":0-10,"baseline_ablation":0-10,'
     '"methodology":0-10,"farm_realism":0-10,"signal_density":0-10,'
+    '"coaching_depth":0-10,"hardware_honesty":0-10,'
     '"strengths":[string],"weaknesses":[string],"missing":[string],'
     '"keep_points":[string],"drop_points":[string],"revision_priorities":[string],'
     '"forced_novelty_claim":string,"accuracy_targets_fix":string,'
     '"score":1-10,"notes":string} . '
-    "Score harsher than Claude. Penalize stack-as-uniqueness. Demand ≤3% VWC RMSE vs "
-    "gravimetric, named soils, baselines/ablation, unit-cost, fault-detection when "
-    "relevant. Cap score at 7 if any of those are missing on a uniqueness/accuracy ask."
+    "Score harsher than Claude. Penalize stack-as-uniqueness, invented sensor modalities, "
+    "and checklist-only prose with no coaching WHY. Demand ≤3% VWC RMSE vs gravimetric, "
+    "named soils, baselines/ablation, unit-cost, fault-detection when relevant. "
+    "Cap score at 7 if any of those are missing on a uniqueness/accuracy ask, or if the "
+    "draft invents hardware the student never named."
 )
 
 ENSEMBLE_MERGE_HINT = (
     "Merge the strongest concrete points from EVERY draft into ONE student-facing JSON. "
     "Take the best novelty claim, the strictest falsifiable metrics, the clearest "
-    "ablation/baselines, and the best farm-realism details. Drop vague or contradictory "
-    "filler. Do not average into mush — prefer the sharpest proven points. "
-    "Never name providers. Never invent citations. Plain markdown only (no LaTeX)."
+    "ablation/baselines, and the best farm-realism details. Keep the richest short "
+    "coaching sentences that explain WHY a target or protocol matters. Drop vague or "
+    "contradictory filler and any invented sensor modality not in the student request. "
+    "Do not average into mush — prefer the sharpest proven points. "
+    "Never name providers. Never invent citations. Plain markdown only (no LaTeX); "
+    "tables must use real newlines per row."
 )
 
 
@@ -832,8 +846,9 @@ def _merge_best_points(
         f"Independent model drafts (use ALL of them):\n"
         f"{json.dumps(bundle, ensure_ascii=False)}\n\n"
         "Build ONE final-quality draft JSON matching the required schema by taking "
-        "the best novelty claim, metrics, ablation, soils/field protocol, and "
-        "resource/fault targets from across the drafts. Drop weak or duplicate points."
+        "the best novelty claim, metrics, ablation, soils/field protocol, "
+        "resource/fault targets, and short WHY coaching lines from across the drafts. "
+        "Drop weak/duplicate points and any hardware modality the student did not name."
     )
     try:
         merged, merge_model = _call_provider(
@@ -938,6 +953,8 @@ def _llm_json_debate_critique(
         f"{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
         "Score harshly. Require named soils, ≤3% gravimetric-class metrics, ablation, "
         "unit-cost, and fault-detection when hardware/sensing is discussed. "
+        "Flag invented modalities (e.g. 'impedance' when the student said capacitive) "
+        "and thin checklist-only coaching. "
         "Write forced_novelty_claim and accuracy_targets_fix. "
         "List keep_points, drop_points, revision_priorities (impact order)."
     )
@@ -963,20 +980,34 @@ def _llm_json_debate_critique(
     revise_system = (
         f"{quality_system}\n\n"
         "You are the final ResearchFlow reviser after ensemble merge + harsh critique. "
-        "Beat Claude-level coaching: one novelty claim, falsifiable ≤3% VWC RMSE vs "
-        "gravimetric when moisture sensing is discussed, named soils, baselines/ablation, "
-        "unit-cost, fault-detection when relevant. "
-        "Incorporate keep_points and revision_priorities; remove drop_points. "
-        "Preserve ChatGPT-style warmth for chat schemas. Dense > long. Plain markdown only."
+        "Beat Claude: keep the FULL metric/protocol checklist AND mentor-grade coaching. "
+        "Required when uniqueness/accuracy is asked: "
+        "(a) one-sentence novelty claim that is NOT the enabling stack; "
+        "(b) a properly newline-formatted accuracy table (≤3% VWC RMSE vs gravimetric, "
+        "drift, baseline to beat); "
+        "(c) credibility protocol with named soils, wet-dry cycles, temp/salinity sweep, "
+        "multi-week field trial, ablation, unit-cost, fault-detection recall; "
+        "(d) after key targets, 1 short WHY sentence (what reviewers attack / what fails "
+        "in the field); "
+        "(e) one clarifying question that uses ONLY modalities the student named. "
+        "Never invent sensor types. Incorporate keep_points and revision_priorities; "
+        "remove drop_points. ChatGPT-style warmth for chat schemas. Dense > long. "
+        "Plain markdown only — tables with blank line before and newline after every row."
     )
     revise_user = (
         f"Original student request / context:\n{user}\n\n"
         f"Ensemble-merged draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
         f"Critique JSON:\n{json.dumps(critique_payload, ensure_ascii=False)}\n\n"
         "Produce ONE improved final JSON matching the required student-facing schema. "
-        "If the student asked about uniqueness/accuracy, lead with: (1) one-sentence "
-        "novelty claim, (2) accuracy target table, (3) credibility protocol "
-        "(named soils, ablation, field weeks, cost/fault targets), (4) one clarifying question."
+        "Blend Claude-like coaching prose with the ensemble checklist — not a bullet dump. "
+        "If uniqueness/accuracy was asked, structure the reply as: "
+        "(1) novelty claim (one sentence, stack ≠ contribution), "
+        "(2) short framing paragraph on what is enabling vs contribution, "
+        "(3) accuracy targets as a REAL multiline markdown table, "
+        "(4) credibility protocol in short paragraphs (soils, cycles, sweeps, field weeks, "
+        "ablation, cost/fault) with a WHY after the critical items, "
+        "(5) one clarifying question that does not invent hardware. "
+        "Strip any invented modality (impedance/TDR/etc.) unless the student named it."
     )
     try:
         revised, revise_model = _call_provider(

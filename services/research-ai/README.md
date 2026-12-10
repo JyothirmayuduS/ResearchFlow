@@ -29,10 +29,10 @@ Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critiqu
 1. **Multi-draft** — every configured free provider answers (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
 2. **Ensemble merge** — synthesizer grabs the strongest points from **all** drafts (novelty, metrics, ablation, farm realism) into one draft.
 3. **Critique** — different free provider scores at a Claude+ bar (named soils, ≤3% gravimetric-class accuracy, cost/fault targets).
-4. **Revise** — one denser ResearchFlow reply.
+4. **Revise** — one denser ResearchFlow reply (checklist **plus** mentor coaching prose; no invented sensor modalities; multiline markdown tables).
 5. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=ensemble;drafts=…;merged=…;critic=…;revise=…` (never keys).
 
-Hard research rules are baked into drafts/merge/critic/revise: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility.
+Hard research rules are baked into drafts/merge/critic/revise: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility, hardware honesty, coaching depth.
 
 Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_MERGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
 

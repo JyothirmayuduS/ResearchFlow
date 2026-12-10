@@ -26,15 +26,15 @@ Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critiqu
 
 ### Default — multi-draft → judge → critique → revise (`DEBATE_STRATEGY=critique`)
 
-This is the **debate v6** path that scored ~9.0 on the soil/LoRa rematch (ahead of ensemble v7’s ~8.0–8.3).
+This is the **debate v6** path that scored ~9.0 on the soil/LoRa rematch (ahead of ensemble v7’s ~8.0–8.3), plus student-first markdown (real tables + deep WHY explanations).
 
 1. **Multi-draft** — every configured free provider answers (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
 2. **Judge** — pick the single strongest draft (novelty honesty + metrics + ablation). Never first-wins.
 3. **Critique** — different free provider scores at a Claude-level bar.
-4. **Revise** — one denser ResearchFlow reply.
+4. **Revise** — one ChatGPT/Claude-style student reply (`##` headings, multiline tables, teaching paragraphs).
 5. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=critique;drafts=…;chosen=…;critic=…;revise=…` (never keys).
 
-Hard research rules: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility.
+Hard research rules: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility, student-readable GFM markdown.
 
 Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_JUDGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
 

@@ -34,7 +34,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v6-debate-restored"
+PROMPT_VERSION = "idea-analyst-v6-debate-student-md"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -184,9 +184,40 @@ RESEARCH_QUALITY_RULES = (
     "5) Resource + reliability targets when relevant: RAM, battery life, unit cost "
     "(e.g. ~$2–20/node class), packet delivery, and fault-detection recall for "
     "dead/air-exposed/corroded probes when sensing hardware is discussed.\n"
-    "6) Prefer dense, specific coaching over generic five-step boilerplate. "
-    "Use plain markdown (°C, %, tables) — never raw LaTeX.\n"
-    "7) Never invent citations. Do not name providers or API keys.\n"
+    "6) STUDENT-FIRST TEACHING: write for undergrad/early-grad researchers. After each "
+    "key claim or target, add 1–2 plain-language sentences explaining WHY it matters, "
+    "what goes wrong if they skip it, and how a reviewer will attack it. Prefer short "
+    "paragraphs over bare bullet dumps. Sound like a patient ChatGPT/Claude coach.\n"
+    "7) MARKDOWN FORMATTING (critical): use real headings (## / ###), blank lines between "
+    "sections, and REAL multiline pipe tables. Every table MUST look like:\n"
+    "   blank line\n"
+    "   | Metric | Target |\n"
+    "   | --- | --- |\n"
+    "   | … | … |\n"
+    "   blank line\n"
+    "Never smash an entire table onto one line. Use °C and % as plain text — never LaTeX.\n"
+    "8) Hardware honesty: never invent sensor modalities or units the student did not "
+    "name (no upgrading capacitive→impedance; salinity in dS/m or µS/cm, not 'ppm EC').\n"
+    "9) Never invent citations. Do not name providers or API keys.\n"
+)
+
+STUDENT_REPLY_SHAPE = (
+    "For uniqueness/accuracy questions, structure the student-facing markdown reply as:\n"
+    "## What is actually unique\n"
+    "One-sentence novelty claim (NOT the enabling stack). Then 2–4 sentences explaining "
+    "what most agri-IoT projects already do, why LoRa/edge/cost alone are not enough, "
+    "and what YOUR contribution must be instead.\n"
+    "## Accuracy targets\n"
+    "A real multiline markdown table (Metric | Target | Baseline to beat), then a short "
+    "paragraph explaining why ≤3% VWC RMSE vs oven-dry gravimetric is the bar.\n"
+    "## What makes the result credible\n"
+    "Short paragraphs (not a naked checklist) covering named soils, wet-dry cycles, "
+    "temp/salinity sweep, multi-week field trial, and ablation — each with a WHY.\n"
+    "## Resource & reliability targets\n"
+    "Compact bullets or a small table for RAM, battery, unit cost, packet delivery, "
+    "fault detection when hardware is relevant.\n"
+    "## One clarifying question\n"
+    "A single optional follow-up that helps them choose an angle — no invented hardware.\n"
 )
 
 CRITIQUE_SCHEMA = (
@@ -719,7 +750,57 @@ def _pick_debate_synthesizer(
 
 
 def _quality_system(system: str) -> str:
-    return f"{system}\n\n{RESEARCH_QUALITY_RULES}"
+    return f"{system}\n\n{RESEARCH_QUALITY_RULES}\n\n{STUDENT_REPLY_SHAPE}"
+
+
+def _normalize_student_markdown(text: str) -> str:
+    """
+    Repair common model mistakes that break ChatGPT-like rendering:
+    smashed pipe tables on one line, missing blank lines before tables.
+    Table body rows stay contiguous (GFM breaks if blank lines appear between rows).
+    """
+    import re
+
+    if not isinstance(text, str) or not text.strip():
+        return text if isinstance(text, str) else ""
+
+    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    # "... | |---" → newline before separator row
+    out = re.sub(r"\|(\s*)\|(?=\s*-{2,})", "|\n|", out)
+    # After a separator row, force newline before the next "| cell"
+    out = re.sub(
+        r"((?:\|[\s:-]+)+\|)[ \t]+\|",
+        r"\1\n|",
+        out,
+    )
+    # Consecutive data rows smashed: "| a | b | | c | d |" (no --- between)
+    out = re.sub(
+        r"\|[ \t]*\|(?=[ \t]*(?!-{2,})[^|\n])",
+        "|\n|",
+        out,
+    )
+    # Remove accidental blank lines inside a pipe-table block
+    out = re.sub(r"(\|[^\n]*\|)\n\s*\n(?=\|)", r"\1\n", out)
+    # Ensure a blank line before a table that starts right after prose
+    out = re.sub(r"([^\n|])\n(\|[^\n]*\|)", r"\1\n\n\2", out)
+    # Collapse 3+ blank lines outside tables
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip() + ("\n" if text.endswith("\n") else "")
+
+
+def _normalize_chat_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    """Apply student markdown cleanup to chat reply strings."""
+    if not isinstance(raw, dict):
+        return raw
+    out = dict(raw)
+    payload = out.get("output")
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        reply = payload.get("reply")
+        if isinstance(reply, str):
+            payload["reply"] = _normalize_student_markdown(reply)
+        out["output"] = payload
+    return out
 
 
 def _draft_heuristic_score(raw: dict[str, Any]) -> float:
@@ -1019,20 +1100,22 @@ def _llm_json_debate_critique(
     revise_system = (
         f"{quality_system}\n\n"
         "You are the final reviser after a harsh research critique. "
-        "Your job is to BEAT shallow stack-combo coaching: force one novelty claim, "
-        "falsifiable accuracy targets (≤3% VWC RMSE class vs gravimetric when moisture "
-        "sensing is discussed), baselines/ablation, and multi-soil credibility. "
-        "Incorporate keep_points and revision_priorities; remove drop_points. "
-        "Preserve ChatGPT-style warmth for chat schemas. Dense > long."
+        "Write like Claude/ChatGPT coaching a student: clear markdown, real tables, "
+        "and deep explanations — not a terse checklist. "
+        "Force one novelty claim (stack ≠ contribution), falsifiable ≤3% VWC RMSE-class "
+        "targets when moisture sensing is discussed, baselines/ablation, and multi-soil "
+        "credibility. Incorporate keep_points and revision_priorities; remove drop_points. "
+        "Clarity for students > brevity."
     )
     revise_user = (
         f"Original student request / context:\n{user}\n\n"
         f"Chosen draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
         f"Critique JSON:\n{json.dumps(critique_payload, ensure_ascii=False)}\n\n"
         "Produce ONE improved final JSON matching the required student-facing schema. "
-        "If the student asked about uniqueness/accuracy, lead with: (1) one-sentence "
-        "novelty claim, (2) accuracy target table, (3) what makes it credible "
-        "(soils, ablation, field weeks), (4) one clarifying question."
+        "The reply field (if present) MUST be student-readable markdown with ## headings, "
+        "a REAL multiline accuracy table (newline after every row), and short teaching "
+        "paragraphs after each section so a student understands WHY — not just WHAT. "
+        "Follow STUDENT_REPLY_SHAPE. Never smash tables onto one line."
     )
     try:
         revised, revise_model = _call_provider(
@@ -1040,6 +1123,7 @@ def _llm_json_debate_critique(
         )
         if not _contribution_usable(revised):
             raise LiveProviderError("Quality revise returned empty payload")
+        revised = _normalize_chat_payload(revised)
         score = ""
         if isinstance(critique_payload, dict) and critique_payload.get("score") is not None:
             score = f";critic_score={critique_payload.get('score')}"
@@ -1068,7 +1152,7 @@ def _llm_json_debate_critique(
                 f"revise_failed={redact_secrets(str(exc))[:120]};fallback=draft"
             ),
         )
-        return draft_raw
+        return _normalize_chat_payload(draft_raw)
 
 
 def _llm_json_debate_ensemble(
@@ -1178,6 +1262,7 @@ def _llm_json_debate_ensemble(
         )
         if not _contribution_usable(revised):
             raise LiveProviderError("Ensemble revise returned empty payload")
+        revised = _normalize_chat_payload(revised)
         score = ""
         if isinstance(critique_payload, dict) and critique_payload.get("score") is not None:
             score = f";critic_score={critique_payload.get('score')}"
@@ -1206,7 +1291,7 @@ def _llm_json_debate_ensemble(
                 f"revise_failed={redact_secrets(str(exc))[:120]};fallback=merged"
             ),
         )
-        return draft_raw
+        return _normalize_chat_payload(draft_raw)
 
 
 def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str, Any]:
@@ -1506,13 +1591,15 @@ def _run_with_validate(
 CHAT_SCHEMA = (
     'Shape: {"status":"ok","evidence_refs":[],"warnings":[string],"confidence":0-1,'
     '"output":{"reply":string}} . '
-    "reply MUST be a helpful ChatGPT-style answer in markdown-friendly plain text "
-    "(dense, specific; usually 3-7 short paragraphs or a compact markdown structure). "
+    "reply MUST be a ChatGPT/Claude-quality student coaching answer in GitHub-flavored "
+    "markdown: ## headings, short teaching paragraphs, and REAL multiline pipe tables "
+    "(newline after every table row — never one smashed line). "
+    "Explain deeply enough that an undergrad understands WHY each target/protocol matters. "
     "Directly answer the student's latest message about THEIR idea. "
-    "When they ask about uniqueness/novelty: give ONE contribution sentence (stack≠contribution), "
-    "then accuracy targets that are falsifiable (prefer ≤3% VWC RMSE vs gravimetric for soil "
-    "moisture), baselines/ablation, and credibility protocol (multi-soil, field weeks). "
-    "Do not ask a quiz of 3 formal clarification questions. End with at most 1 optional follow-up."
+    "When they ask about uniqueness/novelty: ONE contribution sentence (stack≠contribution), "
+    "framing vs typical agri-IoT, falsifiable accuracy table (prefer ≤3% VWC RMSE vs "
+    "gravimetric for soil moisture), baselines/ablation, credibility protocol "
+    "(named soils, field weeks), then at most 1 optional follow-up."
 )
 
 
@@ -1636,23 +1723,29 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
-        "Answer that message helpfully and specifically. If this is the first assistant "
-        "turn, welcome the idea, explain what is interesting about it as research, and "
-        "invite follow-up questions."
+        "Answer that message like Claude/ChatGPT for a student: clear markdown, real "
+        "tables, and deep explanations of WHY. If this is the first assistant turn, "
+        "welcome the idea, explain what is interesting as research, and invite follow-ups."
     )
     try:
         raw = _llm_json(
-            "You are ResearchFlow Idea Analyst in ChatGPT mode: a knowledgeable research "
-            "coach in a normal chat. Students should see their question and get a real "
-            "answer about the idea — not a form, not a brief dump unless they ask for one. "
-            "Match or beat top research coaches on novelty honesty, metric rigor, and "
-            "experiment design. Stack (LoRa/edge/cost) is never the contribution by itself.",
+            "You are ResearchFlow Idea Analyst in ChatGPT/Claude mode: a patient research "
+            "coach for students. Give a real answer about THEIR idea — not a form, not a "
+            "bare checklist. Use ## headings and multiline markdown tables. Teach why each "
+            "metric and protocol matters. Match or beat top coaches on novelty honesty, "
+            "metric rigor, and experiment design. Stack (LoRa/edge/cost) is never the "
+            "contribution by itself.\n\n"
+            + RESEARCH_QUALITY_RULES
+            + "\n"
+            + STUDENT_REPLY_SHAPE,
             user,
             CHAT_SCHEMA,
             "chat",
         )
     except LiveProviderError as exc:
         raise live_http_error(exc) from exc
+    if isinstance(raw, dict):
+        raw = _normalize_chat_payload(raw)
     return _run_with_validate(
         raw,
         ChatOutput.model_validate,

@@ -942,15 +942,16 @@ def search_literature(
     papers: list[dict[str, Any]] = []
     queries = _search_queries(query)
     pool_cap = max(n * 3, 12)
-    budget = float(os.getenv("LITERATURE_FETCH_BUDGET_SEC", "12") or "12")
-    budget = max(4.0, min(budget, 25.0))
+    budget = float(os.getenv("LITERATURE_FETCH_BUDGET_SEC", "10") or "10")
+    budget = max(4.0, min(budget, 18.0))
     t0 = time.monotonic()
+    enough_metrics = 3  # stop diversifying once we can quote real RMSE/R²
 
     def _left() -> float:
         return budget - (time.monotonic() - t0)
 
     def _openalex_one(search_q: str) -> list[dict[str, Any]]:
-        if _left() < 1.5:
+        if _left() < 1.2:
             return []
         return _safe_provider_search(_openalex_search, search_q, limit=n)
 
@@ -959,54 +960,46 @@ def search_literature(
 
     # One focused OpenAlex query first (has_abstract) — usually enough.
     for sq in queries[:2]:
-        if _left() < 1.5:
+        if _left() < 1.2:
             break
         papers = _merge_papers(papers, _openalex_one(sq), limit=pool_cap)
-        if _metric_count(papers) >= max(3, n // 2):
+        if _metric_count(papers) >= enough_metrics:
             break
 
     primary_q = queries[0]
     # Serial diversify only — NEVER use ThreadPoolExecutor here.
     # `with ThreadPoolExecutor` shutdown(wait=True) re-blocks on slow workers even
     # after as_completed times out (caused multi-minute Render stalls).
-    if _left() > 2.0:
+    if _metric_count(papers) < enough_metrics and _left() > 1.5:
         papers = _merge_papers(
             papers,
             _safe_provider_search(_europepmc_search, primary_q, limit=n),
             limit=pool_cap,
         )
-    if _metric_count(papers) < max(3, n // 2) and _left() > 2.5:
+    if _metric_count(papers) < enough_metrics and _left() > 2.0:
         papers = _merge_papers(
             papers,
             _safe_provider_search(_pubmed_search, primary_q, limit=n),
             limit=pool_cap,
         )
-    if _metric_count(papers) < 2 and _left() > 2.5:
+    if _metric_count(papers) < 2 and _left() > 2.0:
         papers = _merge_papers(
             papers,
             _safe_provider_search(_semanticscholar_search, primary_q, limit=n),
             limit=pool_cap,
         )
-    if _metric_count(papers) < 2 and _left() > 2.5:
+    if _metric_count(papers) < 2 and _left() > 2.0:
         papers = _merge_papers(
             papers,
             _safe_provider_search(_crossref_search, primary_q, limit=n),
             limit=pool_cap,
         )
-    if _metric_count(papers) < 2 and seed != primary_q and _left() > 2.0:
-        papers = _merge_papers(
-            papers,
-            _safe_provider_search(_europepmc_search, seed, limit=n),
-            limit=pool_cap,
-        )
 
-    if _left() > 2.0:
+    if _left() > 1.5:
         need_fill = sum(
             1 for p in papers if not (p.get("abstract") or "").strip() and p.get("doi")
         )
-        papers = _backfill_missing_abstracts(
-            papers, max_fills=min(2, need_fill)
-        )
+        papers = _backfill_missing_abstracts(papers, max_fills=min(2, need_fill))
 
     papers = [_enrich_paper(p, domain=domain) for p in papers]
     return _rank_and_trim(papers, limit=n)

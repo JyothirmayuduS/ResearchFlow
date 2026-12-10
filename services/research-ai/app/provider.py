@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v8-lit-never-empty"
+PROMPT_VERSION = "idea-analyst-v9-multi-source-lit"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -232,8 +232,10 @@ ADAPTIVE_COACHING = (
     "RETRIEVED LITERATURE for prior accuracy/methods/gaps/refs; recommend targets; "
     "propose what to implement and how to collect data; list retrieved papers with DOI. "
     "Per-paper RMSE/R² MUST come from 'Extracted metrics from abstract' lines only; "
-    "if (none), say verify full text. Use COACHING ACCURACY PRIORS for overall targets "
-    "when abstracts lack numbers (label as coaching). Include FREE DATASETS when present. "
+    "if a paper has 'Extracted metrics from abstract', QUOTE those exact figures in the "
+    "reply; if (none), say verify full text. Use COACHING ACCURACY PRIORS for overall "
+    "targets when abstracts lack numbers (label as coaching). Include FREE DATASETS when present. "
+    "Also give 2–3 Google Scholar / OpenAlex / IEEE search queries (Scholar has no free API). "
     "If Retrieved literature is (none): still answer accuracy/targets/implement/datasets "
     "using coaching priors — do NOT invent paper titles/DOIs, and do NOT phrase coaching "
     "ranges as 'previous papers typically report'. Plain text ≤ and % — never LaTeX.\n"

@@ -24,21 +24,21 @@ If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
 Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critique`, `quality`, …). **Never first-wins.**
 
-### Default — multi-draft → judge → critique → revise (`DEBATE_STRATEGY=critique`)
+### Default — all models → grab best points → critique → revise (`DEBATE_STRATEGY=critique`)
 
-1. **Multi-draft** — every configured free provider answers the same prompt (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
-2. **Judge** — pick the strongest draft (novelty honesty + metric rigor + baselines/ablation).
-3. **Critique** — different free provider scores at a Claude-level bar (forced novelty claim, ≤3%-class accuracy, multi-soil credibility).
-4. **Revise** — one denser student-facing JSON.
-5. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=critique;drafts=…;chosen=…;critic=…;revise=…` (never keys).
+1. **Multi-draft** — every configured free provider answers (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
+2. **Ensemble merge** — synthesizer grabs the strongest points from **all** drafts (novelty, metrics, ablation, farm realism) into one draft.
+3. **Critique** — different free provider scores at a Claude+ bar (named soils, ≤3% gravimetric-class accuracy, cost/fault targets).
+4. **Revise** — one denser ResearchFlow reply.
+5. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=ensemble;drafts=…;merged=…;critic=…;revise=…` (never keys).
 
-Hard research rules are baked into drafts/critic/revise: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility.
+Hard research rules are baked into drafts/merge/critic/revise: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility.
 
-Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_JUDGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
+Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_MERGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
 
-### Legacy — parallel merge (`DEBATE_STRATEGY=merge`)
+### Legacy — merge only (`DEBATE_STRATEGY=merge` / `merge_only`)
 
-All providers answer → synthesizer merges. Prefer critique strategy for quality.
+All providers answer → synthesizer merges (no critique pass). Prefer default critique/ensemble for quality.
 
 On critic/revise failure, returns the chosen draft. On full failure, falls back to **cascade** (not race) when `ORCHESTRATION_FALLBACK_CASCADE=true`.
 

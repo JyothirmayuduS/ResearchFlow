@@ -34,7 +34,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v6-quality-default"
+PROMPT_VERSION = "idea-analyst-v7-ensemble-best-points"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -167,7 +167,7 @@ DEBATE_SYNTHESIS_ORDER: tuple[ProviderId, ...] = (
     "anthropic",
 )
 
-# Shared research-coach discipline — close the gap vs Claude/ChatGPT on uniqueness turns.
+# Shared research-coach discipline — aim to beat Claude/ChatGPT on uniqueness turns.
 RESEARCH_QUALITY_RULES = (
     "HARD RESEARCH RULES (never violate):\n"
     "1) Enabling stack ≠ contribution. LoRa, edge ML, TinyML, low cost, and "
@@ -177,11 +177,15 @@ RESEARCH_QUALITY_RULES = (
     "(target ≤3%, stretch ≤2%). Include drift over weeks and what baseline must be beaten "
     "(raw sensor and/or per-soil linear/polynomial). Avoid vague '≤5% vs some reference'.\n"
     "3) ML must earn its place: require ablation (raw vs polynomial vs your model).\n"
-    "4) Credibility protocol: ≥3 soil types, wet-dry cycles (not static samples), "
+    "4) Credibility protocol: ≥3 soil types (name locally relevant soils when possible, "
+    "e.g. black cotton / red / sandy), wet-dry cycles (not static samples), "
     "temperature/salinity sweep, and a real multi-week field deployment — dismiss "
     "single-soil lab-only plans.\n"
-    "5) When relevant, give resource targets (RAM, battery life, unit cost, packet delivery).\n"
-    "6) Prefer dense, specific coaching over generic five-step boilerplate.\n"
+    "5) Resource + reliability targets when relevant: RAM, battery life, unit cost "
+    "(e.g. ~$2–20/node class), packet delivery, and fault-detection recall for "
+    "dead/air-exposed/corroded probes when sensing hardware is discussed.\n"
+    "6) Prefer dense, specific coaching over generic five-step boilerplate. "
+    "Use plain markdown (°C, %, tables) — never raw LaTeX.\n"
     "7) Never invent citations. Do not name providers or API keys.\n"
 )
 
@@ -192,16 +196,17 @@ CRITIQUE_SCHEMA = (
     '"keep_points":[string],"drop_points":[string],"revision_priorities":[string],'
     '"forced_novelty_claim":string,"accuracy_targets_fix":string,'
     '"score":1-10,"notes":string} . '
-    "Score harshly like a top research coach (Claude-level bar). Penalize treating "
-    "LoRa/edge/cost as uniqueness. Demand ≤3% VWC RMSE-class targets, baselines, "
-    "ablation, and multi-soil credibility. revision_priorities ordered by impact."
+    "Score harsher than Claude. Penalize stack-as-uniqueness. Demand ≤3% VWC RMSE vs "
+    "gravimetric, named soils, baselines/ablation, unit-cost, fault-detection when "
+    "relevant. Cap score at 7 if any of those are missing on a uniqueness/accuracy ask."
 )
 
-JUDGE_SCHEMA = (
-    'Shape: {"winner_id":string,"reason":string,"scores":[{"id":string,"score":1-10,'
-    '"note":string}]} . '
-    "Pick the draft with the best novelty honesty + metric rigor + baseline/ablation. "
-    "Penalize stack-combo uniqueness and vague accuracy."
+ENSEMBLE_MERGE_HINT = (
+    "Merge the strongest concrete points from EVERY draft into ONE student-facing JSON. "
+    "Take the best novelty claim, the strictest falsifiable metrics, the clearest "
+    "ablation/baselines, and the best farm-realism details. Drop vague or contradictory "
+    "filler. Do not average into mush — prefer the sharpest proven points. "
+    "Never name providers. Never invent citations. Plain markdown only (no LaTeX)."
 )
 
 
@@ -234,8 +239,8 @@ def ai_mode() -> AiMode:
 
 def orchestration_mode() -> OrchestrationMode:
     """
-    Live Idea Analyst defaults to **debate** (multi-draft → judge → critique →
-    revise). First-wins **race** is opt-in only via ORCHESTRATION_MODE=race|fast.
+    Live Idea Analyst defaults to **debate** (all models answer → grab best
+    points → critique → revise). First-wins **race** is opt-in only.
     """
     if ai_mode() == "fixture":
         return "cascade"
@@ -264,9 +269,12 @@ def orchestration_mode() -> OrchestrationMode:
 
 
 def debate_strategy() -> Literal["critique", "merge"]:
-    """Quality path strategy: critique-revise (default) or parallel merge."""
+    """
+    critique (default) = all drafts → merge best points → critique → revise.
+    merge / merge_only = parallel drafts → single synthesizer (no critique pass).
+    """
     raw = os.getenv("DEBATE_STRATEGY", "critique").strip().lower()
-    if raw in ("merge", "ensemble", "combine", "parallel"):
+    if raw in ("merge", "merge_only", "parallel_merge"):
         return "merge"
     return "critique"
 
@@ -789,14 +797,21 @@ def _collect_parallel_drafts(
     return contributions, errors
 
 
-def _judge_best_draft(
+def _merge_best_points(
     *,
+    system: str,
     user: str,
+    schema_hint: str,
     drafts: list[dict[str, Any]],
-    judge_provider: ProviderId,
-) -> dict[str, Any]:
+    merge_provider: ProviderId,
+) -> tuple[dict[str, Any], str, ProviderId]:
+    """
+    Grab the strongest points from EVERY draft into one JSON.
+    Falls back to the heuristically best single draft if merge fails.
+    """
     if len(drafts) == 1:
-        return drafts[0]
+        only = drafts[0]
+        return only["raw"], only["model"], only["provider"]
 
     bundle = [
         {
@@ -807,28 +822,30 @@ def _judge_best_draft(
         }
         for d in drafts
     ]
-    judge_system = (
-        "You are the ResearchFlow draft judge. "
-        + RESEARCH_QUALITY_RULES
-        + "Output judge JSON only."
+    merge_system = (
+        f"{_quality_system(system)}\n\n"
+        "You are the ResearchFlow ensemble synthesizer. "
+        + ENSEMBLE_MERGE_HINT
     )
-    judge_user = (
+    merge_user = (
         f"Original student request / context:\n{user}\n\n"
-        f"Candidate drafts:\n{json.dumps(bundle, ensure_ascii=False)}\n\n"
-        "Pick winner_id matching one candidate id. Prefer novelty honesty, "
-        "falsifiable ≤3%-class metrics, baselines/ablation, and multi-soil credibility."
+        f"Independent model drafts (use ALL of them):\n"
+        f"{json.dumps(bundle, ensure_ascii=False)}\n\n"
+        "Build ONE final-quality draft JSON matching the required schema by taking "
+        "the best novelty claim, metrics, ablation, soils/field protocol, and "
+        "resource/fault targets from across the drafts. Drop weak or duplicate points."
     )
     try:
-        judged, _jm = _call_provider(
-            judge_provider, judge_system, judge_user, JUDGE_SCHEMA
+        merged, merge_model = _call_provider(
+            merge_provider, merge_system, merge_user, schema_hint
         )
-        winner_id = str(judged.get("winner_id") or "").strip()
-        for d in drafts:
-            if d["id"] == winner_id or d["label"] == winner_id:
-                return d
+        if _contribution_usable(merged):
+            return merged, merge_model, merge_provider
     except Exception:  # noqa: BLE001
         pass
-    return max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
+
+    best = max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
+    return best["raw"], best["model"], best["provider"]
 
 
 def _llm_json_debate_critique(
@@ -838,9 +855,9 @@ def _llm_json_debate_critique(
     Best free-tier quality path (default live):
 
     1) Multi-draft — every configured provider answers (wait, never first-wins).
-    2) Judge — pick the strongest draft (novelty + metrics + ablation).
-    3) Critique — harsh Claude-bar critic on that draft.
-    4) Revise — one denser student-facing JSON.
+    2) Ensemble merge — grab the best points from ALL drafts into one draft.
+    3) Critique — harsh critic (Claude+ bar) on the merged draft.
+    4) Revise — one denser student-facing JSON for ResearchFlow.
     """
     order = live_cascade_order()
     if not order:
@@ -880,18 +897,20 @@ def _llm_json_debate_critique(
             + (" | ".join(errors) if errors else "No providers attempted.")
         )
 
-    judge_provider = _pick_debate_provider(
+    draft_ids = ",".join(d["label"] for d in drafts)
+
+    merge_provider = _pick_debate_provider(
         preferred=[d["provider"] for d in drafts],
-        pin_env="DEBATE_JUDGE_PROVIDER",
+        pin_env="DEBATE_MERGE_PROVIDER",
     ) or drafts[0]["provider"]
 
-    chosen = _judge_best_draft(
-        user=user, drafts=drafts, judge_provider=judge_provider
+    draft_raw, draft_model, draft_provider = _merge_best_points(
+        system=system,
+        user=user,
+        schema_hint=schema_hint,
+        drafts=drafts,
+        merge_provider=merge_provider,
     )
-    draft_provider = chosen["provider"]
-    draft_raw = chosen["raw"]
-    draft_model = chosen["model"]
-    draft_ids = ",".join(d["label"] for d in drafts)
 
     critic_provider = _pick_debate_provider(
         exclude={draft_provider},
@@ -910,14 +929,16 @@ def _llm_json_debate_critique(
     # --- Critique ---
     critic_system = (
         "You are a senior research critic for ResearchFlow Idea Analyst. "
-        "Apply a Claude-level bar. Output critique JSON only — not the student reply.\n"
+        "Apply a bar stricter than Claude. Output critique JSON only — not the student reply.\n"
         + RESEARCH_QUALITY_RULES
     )
     critic_user = (
         f"Original student request / context:\n{user}\n\n"
-        f"Draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
-        "Score the draft harshly. Write forced_novelty_claim (one sentence) and "
-        "accuracy_targets_fix the revision must include. "
+        f"Ensemble-merged draft JSON (built from drafts: {draft_ids}):\n"
+        f"{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
+        "Score harshly. Require named soils, ≤3% gravimetric-class metrics, ablation, "
+        "unit-cost, and fault-detection when hardware/sensing is discussed. "
+        "Write forced_novelty_claim and accuracy_targets_fix. "
         "List keep_points, drop_points, revision_priorities (impact order)."
     )
     try:
@@ -931,9 +952,9 @@ def _llm_json_debate_critique(
             model=draft_model,
             orchestration="debate",
             roles_contributed=(
-                f"strategy=critique;drafts={draft_ids};"
-                f"chosen={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
-                f"critic_failed={critique_error};fallback=draft"
+                f"strategy=ensemble;drafts={draft_ids};"
+                f"merged={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
+                f"critic_failed={critique_error};fallback=merged"
             ),
         )
         return draft_raw
@@ -941,21 +962,21 @@ def _llm_json_debate_critique(
     # --- Revise ---
     revise_system = (
         f"{quality_system}\n\n"
-        "You are the final reviser after a harsh research critique. "
-        "Your job is to BEAT shallow stack-combo coaching: force one novelty claim, "
-        "falsifiable accuracy targets (≤3% VWC RMSE class vs gravimetric when moisture "
-        "sensing is discussed), baselines/ablation, and multi-soil credibility. "
+        "You are the final ResearchFlow reviser after ensemble merge + harsh critique. "
+        "Beat Claude-level coaching: one novelty claim, falsifiable ≤3% VWC RMSE vs "
+        "gravimetric when moisture sensing is discussed, named soils, baselines/ablation, "
+        "unit-cost, fault-detection when relevant. "
         "Incorporate keep_points and revision_priorities; remove drop_points. "
-        "Preserve ChatGPT-style warmth for chat schemas. Dense > long."
+        "Preserve ChatGPT-style warmth for chat schemas. Dense > long. Plain markdown only."
     )
     revise_user = (
         f"Original student request / context:\n{user}\n\n"
-        f"Chosen draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
+        f"Ensemble-merged draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
         f"Critique JSON:\n{json.dumps(critique_payload, ensure_ascii=False)}\n\n"
         "Produce ONE improved final JSON matching the required student-facing schema. "
         "If the student asked about uniqueness/accuracy, lead with: (1) one-sentence "
-        "novelty claim, (2) accuracy target table, (3) what makes it credible "
-        "(soils, ablation, field weeks), (4) one clarifying question."
+        "novelty claim, (2) accuracy target table, (3) credibility protocol "
+        "(named soils, ablation, field weeks, cost/fault targets), (4) one clarifying question."
     )
     try:
         revised, revise_model = _call_provider(
@@ -971,8 +992,8 @@ def _llm_json_debate_critique(
             model=revise_model,
             orchestration="debate",
             roles_contributed=(
-                f"strategy=critique;drafts={draft_ids};"
-                f"chosen={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
+                f"strategy=ensemble;drafts={draft_ids};"
+                f"merged={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
                 f"critic={PROVIDER_SPECS[critic_provider].label}:{critic_model};"
                 f"revise={PROVIDER_SPECS[revise_provider].label}:{revise_model}"
                 f"{score}"
@@ -985,10 +1006,10 @@ def _llm_json_debate_critique(
             model=draft_model,
             orchestration="debate",
             roles_contributed=(
-                f"strategy=critique;drafts={draft_ids};"
-                f"chosen={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
+                f"strategy=ensemble;drafts={draft_ids};"
+                f"merged={PROVIDER_SPECS[draft_provider].label}:{draft_model};"
                 f"critic={PROVIDER_SPECS[critic_provider].label}:{critic_model};"
-                f"revise_failed={redact_secrets(str(exc))[:120]};fallback=draft"
+                f"revise_failed={redact_secrets(str(exc))[:120]};fallback=merged"
             ),
         )
         return draft_raw

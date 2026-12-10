@@ -157,6 +157,43 @@ def _semanticscholar_search(query: str, *, limit: int) -> list[dict[str, Any]]:
     return out
 
 
+def _focused_calibration_query(query: str) -> str | None:
+    """When the ask is soil-moisture / paper-impl, add a calibration-focused search."""
+    low = (query or "").lower()
+    if not any(
+        k in low
+        for k in (
+            "soil moisture",
+            "capacitive",
+            "vwc",
+            "gravimetric",
+            "write a research paper",
+            "previous papers",
+            "implement this",
+        )
+    ):
+        return None
+    return "low-cost capacitive soil moisture sensor calibration RMSE field gravimetric"
+
+
+def _merge_papers(
+    primary: list[dict[str, Any]],
+    extra: list[dict[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    seen = {(p.get("doi") or p.get("title") or "").lower() for p in primary}
+    out = list(primary)
+    for p in extra:
+        key = (p.get("doi") or p.get("title") or "").lower()
+        if key and key not in seen:
+            out.append(p)
+            seen.add(key)
+        if len(out) >= limit:
+            break
+    return out[:limit]
+
+
 def search_literature(
     query: str,
     *,
@@ -175,17 +212,15 @@ def search_literature(
         papers = _openalex_search(q, limit=n)
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, ValueError):
         papers = []
+    focused = _focused_calibration_query(q)
+    if focused:
+        try:
+            papers = _merge_papers(papers, _openalex_search(focused, limit=n), limit=n)
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, ValueError):
+            pass
     if len(papers) < max(2, n // 2):
         try:
-            extra = _semanticscholar_search(q, limit=n)
-            seen = {(p.get("doi") or p.get("title") or "").lower() for p in papers}
-            for p in extra:
-                key = (p.get("doi") or p.get("title") or "").lower()
-                if key and key not in seen:
-                    papers.append(p)
-                    seen.add(key)
-                if len(papers) >= n:
-                    break
+            papers = _merge_papers(papers, _semanticscholar_search(q, limit=n), limit=n)
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, ValueError):
             pass
     return papers[:n]
@@ -216,7 +251,10 @@ def prefetch_literature_context(
         "papers": papers,
         "note": (
             "Cite ONLY papers from this list (by title/DOI). "
-            "If a claim is not supported here, say so or give Scholar search queries — never invent citations."
+            "Attribute RMSE/R²/MAE/methods ONLY if written in that paper's abstract "
+            "snippet. If missing, say 'abstract does not report <metric> — verify full "
+            "text' — never invent numbers onto a real DOI. Typical ranges may be given "
+            "separately as coaching judgment, clearly labeled."
             if papers
             else "No papers retrieved; do not invent citations — use search-query guidance only."
         ),
@@ -233,6 +271,9 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
     lines = [
         "Retrieved literature (cite ONLY these — do not invent others):",
         f"Query: {ctx.get('query') or ''}",
+        "RULE: Numbers/methods per paper MUST appear in that paper's Abstract snippet. "
+        "If absent, write 'abstract does not report <metric> — verify full text'. "
+        "Do not invent RMSE/R²/model names onto a real DOI.",
     ]
     for i, p in enumerate(papers, 1):
         authors = ", ".join(p.get("authors") or [])[:120]
@@ -243,6 +284,11 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
             f"— cited_by: {p.get('cited_by_count')}"
         )
         if abs_:
-            lines.append(f"   Abstract snippet: {abs_[:350]}")
+            lines.append(f"   Abstract snippet: {abs_[:700]}")
+        else:
+            lines.append(
+                "   Abstract snippet: (none retrieved) — cite title/DOI only; "
+                "say verify full text for any accuracy numbers."
+            )
     lines.append(str(ctx.get("note") or ""))
     return "\n".join(lines)

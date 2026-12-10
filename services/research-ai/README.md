@@ -27,8 +27,10 @@ Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critiqu
 ### Default — multi-draft → judge → critique → revise (`DEBATE_STRATEGY=critique`)
 
 This is the **debate v7** path: adaptive coaching (no fixed section template), **OpenAlex
-literature retrieval** (optional Semantic Scholar), novelty-sentence purity when uniqueness
-is in scope, and a **strong reviser** (Anthropic → OpenAI → Gemini → … when keys exist).
+literature retrieval** (optional Semantic Scholar), **abstract-only metric attribution**
+(say “verify full text” when the snippet lacks RMSE/methods — never invent numbers onto
+real DOIs), novelty-sentence purity when uniqueness is in scope, and a **strong reviser**
+(Anthropic → OpenAI → Gemini → … when keys exist).
 
 1. **Multi-draft** — every configured free provider answers (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
 2. **Judge** — pick the single strongest draft. Never first-wins.

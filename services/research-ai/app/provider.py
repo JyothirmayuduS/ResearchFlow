@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v7-lit-abstract-verify"
+PROMPT_VERSION = "idea-analyst-v8-free-lit-metrics"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -229,8 +229,9 @@ ADAPTIVE_COACHING = (
     "When (and only when) the ask involves implement/write-a-paper/literature: use "
     "RETRIEVED LITERATURE for prior accuracy/methods/gaps/refs; recommend targets; "
     "propose what to implement and how to collect data; list retrieved papers with DOI. "
-    "Attribute RMSE/methods only from each paper's abstract snippet; otherwise say "
-    "verify full text. Never fabricate metrics onto real DOIs.\n"
+    "Per-paper RMSE/R² MUST come from 'Extracted metrics from abstract' lines only; "
+    "if (none), say verify full text. Include the FREE DATASETS block when present. "
+    "Never fabricate metrics onto real DOIs. Plain text ≤ and % — never LaTeX.\n"
     "When moisture sensing accuracy is discussed: prefer falsifiable VWC RMSE vs "
     "gravimetric (≤3%, stretch ≤2%), baselines/ablation, multi-soil credibility.\n"
     "End with at most one optional clarifying question.\n"
@@ -828,7 +829,7 @@ def _literature_block_for_user(user: str) -> tuple[str, int]:
 def _normalize_student_markdown(text: str) -> str:
     """
     Repair common model mistakes that break ChatGPT-like rendering:
-    smashed pipe tables on one line, missing blank lines before tables.
+    smashed pipe tables, blank lines between table rows, LaTeX ≤/≥, etc.
     Table body rows stay contiguous (GFM breaks if blank lines appear between rows).
     """
     import re
@@ -837,6 +838,14 @@ def _normalize_student_markdown(text: str) -> str:
         return text if isinstance(text, str) else ""
 
     out = text.replace("\r\n", "\n").replace("\r", "\n")
+    # Ban common LaTeX that leaks into student replies.
+    out = re.sub(r"\$\\le\s*\$", "≤", out)
+    out = re.sub(r"\$\\ge\s*\$", "≥", out)
+    out = re.sub(r"\$\\leq\s*\$", "≤", out)
+    out = re.sub(r"\$\\geq\s*\$", "≥", out)
+    out = re.sub(r"\$\\pm\s*\$", "±", out)
+    out = re.sub(r"\$([^$]{1,40})\$", r"\1", out)
+    out = out.replace(r"\le", "≤").replace(r"\ge", "≥").replace(r"\pm", "±")
     # "... | |---" → newline before separator row
     out = re.sub(r"\|(\s*)\|(?=\s*-{2,})", "|\n|", out)
     # After a separator row, force newline before the next "| cell"
@@ -851,8 +860,8 @@ def _normalize_student_markdown(text: str) -> str:
         "|\n|",
         out,
     )
-    # Remove accidental blank lines inside a pipe-table block
-    out = re.sub(r"(\|[^\n]*\|)\n\s*\n(?=\|)", r"\1\n", out)
+    # Remove accidental blank lines inside a pipe-table block (GFM smash)
+    out = re.sub(r"(\|[^\n]*\|)\n[ \t]*\n+(?=\|)", r"\1\n", out)
     # Ensure a blank line before a table that starts right after prose
     out = re.sub(r"([^\n|])\n(\|[^\n]*\|)", r"\1\n\n\2", out)
     # Collapse 3+ blank lines outside tables
@@ -1188,10 +1197,12 @@ def _llm_json_debate_critique(
         "Write like Claude coaching a student: clear markdown, real tables when useful, "
         "deep WHY explanations. Answer the student's actual question — never force an "
         "unrelated uniqueness/paper template. "
-        "When literature is provided, cite those titles/DOIs only. Attribute accuracy "
-        "numbers and methods ONLY when the abstract snippet states them; otherwise write "
-        "'abstract does not report <metric> — verify full text' and keep typical-range "
-        "guidance separate from per-paper claims. Never invent RMSE onto a real DOI. "
+        "When literature is provided, cite those titles/DOIs only. Per-paper accuracy "
+        "numbers MUST come from 'Extracted metrics from abstract' lines; if (none), "
+        "write 'abstract does not report <metric> — verify full text'. Include FREE "
+        "DATASETS when present. Keep typical-range coaching separate from per-paper "
+        "claims. Never invent RMSE onto a real DOI. Plain markdown (≤ % °C) — no LaTeX. "
+        "Keep pipe tables contiguous (no blank lines between rows). "
         "Incorporate keep_points and revision_priorities; remove drop_points. "
         "Clarity for students > brevity."
     )
@@ -1204,9 +1215,10 @@ def _llm_json_debate_critique(
         "The reply (if present) must directly answer the student ask with adaptive "
         "markdown structure. Use retrieved literature when the ask needs prior work / "
         "refs / methods — cite only those titles/DOIs. "
-        "For each cited paper: if the abstract snippet lacks a VWC RMSE (or other "
-        "metric), say verify full text — do not invent one. "
-        "Never smash tables onto one line. Never paste instruction meta-text."
+        "Use Extracted metrics from abstract for per-paper numbers; if (none), say "
+        "verify full text. Include free datasets when the ask needs them. "
+        "Never smash tables onto one line; never blank lines between table rows; "
+        "never LaTeX. Never paste instruction meta-text."
     )
     try:
         revised, revise_model = _call_provider(
@@ -1347,10 +1359,12 @@ def _llm_json_debate_ensemble(
         "retrieval. Write like Claude coaching a student: clear markdown, real tables "
         "when useful, deep WHY explanations. Answer the student's actual question — "
         "never force an unrelated uniqueness/paper template. "
-        "When literature is provided, cite those titles/DOIs only. Attribute accuracy "
-        "numbers and methods ONLY when the abstract snippet states them; otherwise write "
-        "'abstract does not report <metric> — verify full text' and keep typical-range "
-        "guidance separate from per-paper claims. Never invent RMSE onto a real DOI. "
+        "When literature is provided, cite those titles/DOIs only. Per-paper accuracy "
+        "numbers MUST come from 'Extracted metrics from abstract' lines; if (none), "
+        "write 'abstract does not report <metric> — verify full text'. Include FREE "
+        "DATASETS when present. Keep typical-range coaching separate from per-paper "
+        "claims. Never invent RMSE onto a real DOI. Plain markdown (≤ % °C) — no LaTeX. "
+        "Keep pipe tables contiguous (no blank lines between rows). "
         "Incorporate keep_points and revision_priorities; remove drop_points. "
         "Clarity for students > brevity."
     )
@@ -1363,9 +1377,10 @@ def _llm_json_debate_ensemble(
         "The reply (if present) must directly answer the student ask with adaptive "
         "markdown structure. Use retrieved literature when the ask needs prior work / "
         "refs / methods — cite only those titles/DOIs. "
-        "For each cited paper: if the abstract snippet lacks a VWC RMSE (or other "
-        "metric), say verify full text — do not invent one. "
-        "Never smash tables onto one line. Never paste instruction meta-text."
+        "Use Extracted metrics from abstract for per-paper numbers; if (none), say "
+        "verify full text. Include free datasets when the ask needs them. "
+        "Never smash tables onto one line; never blank lines between table rows; "
+        "never LaTeX. Never paste instruction meta-text."
     )
     try:
         revised, revise_model = _call_provider(

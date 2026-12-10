@@ -26,11 +26,11 @@ Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critiqu
 
 ### Default — multi-draft → judge → critique → revise (`DEBATE_STRATEGY=critique`)
 
-This is the **debate v8** free-lit path: adaptive coaching, **OpenAlex retrieval** ranked
-for soil-moisture/calibration relevance, **machine-extracted abstract metrics** (RMSE/R²)
-fed to the reviser, a **free dataset pack** (ISMN/Mendeley/…), and **abstract-only
-attribution** (verify full text when no extracted metric — never invent numbers onto real
-DOIs). Strong reviser prefers Anthropic → OpenAI → Gemini when keys exist; free cascade
+This is the **debate v8** free-lit path: adaptive coaching, **domain-adaptive OpenAlex
+retrieval** (soil vs air vs general — never dump soil packs onto air-quality asks),
+**machine-extracted abstract metrics** (RMSE/R²) fed to the reviser, matching **free
+dataset packs**, and **abstract-only attribution** (verify full text when no extracted
+metric). Strong reviser prefers Anthropic → OpenAI → Gemini when keys exist; free cascade
 works without paid keys.
 
 1. **Multi-draft** — every configured free provider answers (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).

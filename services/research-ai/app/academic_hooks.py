@@ -1,8 +1,8 @@
 """
 Literature retrieval for Idea Analyst (OpenAlex primary; Semantic Scholar optional).
 
-Free-only path: rank soil-moisture/calibration hits, extract RMSE/R² from abstracts,
-and inject a fixed free dataset pack — no paid API keys required.
+Free-only path: domain-adaptive OpenAlex queries, extract RMSE/R² from abstracts,
+and inject a matching free dataset pack — no paid API keys required.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
+from typing import Any, Literal
 
 
 USER_AGENT = os.getenv(
@@ -24,46 +24,92 @@ USER_AGENT = os.getenv(
 OPENALEX_BASE = "https://api.openalex.org"
 S2_BASE = "https://api.semanticscholar.org/graph/v1"
 
-# Topic keywords for ranking (soil / capacitive / calibration > generic IoT surveys).
-_TOPIC_POS = (
-    "soil moisture",
-    "soil water",
-    "volumetric water",
-    "vwc",
-    "capacitive",
-    "gravimetric",
-    "calibration",
-    "permittivity",
-    "dielectric",
-    "fdr",
-    "tdr",
-    "irrigation",
-)
+DomainId = Literal["soil", "air", "general"]
+
+_TOPIC_POS_BY_DOMAIN: dict[str, tuple[str, ...]] = {
+    "soil": (
+        "soil moisture",
+        "soil water",
+        "volumetric water",
+        "vwc",
+        "capacitive",
+        "gravimetric",
+        "calibration",
+        "permittivity",
+        "dielectric",
+        "fdr",
+        "tdr",
+        "irrigation",
+    ),
+    "air": (
+        "pm2.5",
+        "pm2.5",
+        "pm10",
+        "air quality",
+        "low-cost sensor",
+        "plantower",
+        "pms5003",
+        "sds011",
+        "calibration",
+        "collocation",
+        "aerosol",
+        "particulate",
+        "indoor air",
+        "classroom",
+    ),
+    "general": (
+        "calibration",
+        "rmse",
+        "validation",
+        "field",
+        "sensor",
+        "machine learning",
+        "edge",
+    ),
+}
 _TOPIC_NEG = (
-    "yolo",
-    "disease detection",
-    "localization",
-    "tracking",
     "routing protocol",
     "federated learning survey",
     "connectivity for iot",
     "research topic",
+    "localization and tracking",
 )
 
-# Free dataset pointers (no API key). Injected when paper/implement / soil sensing is in scope.
-FREE_DATASET_PACK = (
-    "Free datasets / sources (verify access terms; prefer as pretraining or context — "
-    "your own gravimetric labels are still required for a calibration paper):\n"
-    "1. ISMN — International Soil Moisture Network — https://ismn.earth/ — in-situ stations.\n"
-    "2. Mendeley Data — search 'soil moisture IoT' / 'edge irrigation LSTM' "
-    "(example collection used in edge-ag papers: https://data.mendeley.com/datasets/tp7jzsyjc7).\n"
-    "3. SoMo.ml / global modelled soil moisture products — useful for forecasting pretraining, "
-    "not capacitive ADC ground truth.\n"
-    "4. NASA SMAP / ERA5-Land / NASA POWER — coarse satellite/reanalysis drivers (features, "
-    "not probe ground truth).\n"
-    "5. Collect your own: ≥3 soil types, wet–dry cycles, oven-dry gravimetric VWC labels, "
-    "temperature/salinity sweeps — reviewers expect this for low-cost probe papers.\n"
+SOIL_DATASET_PACK = (
+    "Free datasets / sources for THIS domain (verify access terms; collect your own "
+    "labels when the paper needs sensor-specific ground truth):\n"
+    "1. ISMN — International Soil Moisture Network — https://ismn.earth/\n"
+    "2. Mendeley Data — search 'soil moisture IoT' "
+    "(example: https://data.mendeley.com/datasets/tp7jzsyjc7).\n"
+    "3. SoMo.ml / SMAP / ERA5-Land — pretraining/context, not probe ADC ground truth.\n"
+    "4. Collect your own: ≥3 soil types, wet–dry cycles, oven-dry gravimetric VWC, "
+    "temperature/salinity sweeps.\n"
 )
+
+AIR_DATASET_PACK = (
+    "Free datasets / sources for THIS domain (verify access terms; collect your own "
+    "labels when the paper needs sensor-specific ground truth):\n"
+    "1. OpenAQ — https://openaq.org/ — global air quality observations.\n"
+    "2. EPA AirNow / Air Quality System (AQS) — regulatory reference monitors for "
+    "collocation (US).\n"
+    "3. PurpleAir / sensor community archives — low-cost PM networks (check license).\n"
+    "4. Zenodo / UCI — search 'low-cost PM2.5 calibration' / 'indoor air quality'.\n"
+    "5. Collect your own: collocate cheap PM sensors next to a reference (BAM/GRIMM/"
+    "regulatory) across humidity/temperature seasons in the target room type.\n"
+)
+
+GENERAL_DATASET_PACK = (
+    "Free datasets / sources (verify access terms; collect domain-specific ground truth):\n"
+    "1. Zenodo / Figshare / Mendeley Data — search your exact sensing modality + "
+    "'calibration' / 'dataset'.\n"
+    "2. UCI Machine Learning Repository — tabular baselines when applicable.\n"
+    "3. Open government / agency portals for reference instruments in your domain.\n"
+    "4. Collect your own labeled dataset under the conditions reviewers will demand "
+    "(multiple sites/seasons, reference instrument, held-out validation).\n"
+)
+
+# Back-compat alias used by older imports/tests.
+FREE_DATASET_PACK = SOIL_DATASET_PACK
 
 
 def literature_discovery_available() -> bool:
@@ -148,7 +194,49 @@ def extract_abstract_metrics(abstract: str) -> list[str]:
     return found
 
 
-def _topic_relevance(paper: dict[str, Any]) -> float:
+def detect_domain(query: str) -> DomainId:
+    """Pick retrieval domain from the student's idea — not from generic paper boilerplate."""
+    low = (query or "").lower()
+    soil_hits = sum(
+        1
+        for k in (
+            "soil moisture",
+            "soil water",
+            "vwc",
+            "gravimetric",
+            "irrigation",
+            "capacitive soil",
+            "farm",
+            "agriculture",
+        )
+        if k in low
+    )
+    air_hits = sum(
+        1
+        for k in (
+            "air quality",
+            "pm2.5",
+            "pm2.5",
+            "pm10",
+            "particulate",
+            "aerosol",
+            "indoor air",
+            "classroom",
+            "plantower",
+            "pms5003",
+            "sds011",
+            "pollution",
+        )
+        if k in low
+    )
+    if air_hits > soil_hits and air_hits > 0:
+        return "air"
+    if soil_hits > 0:
+        return "soil"
+    return "general"
+
+
+def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> float:
     blob = " ".join(
         [
             str(paper.get("title") or ""),
@@ -157,20 +245,30 @@ def _topic_relevance(paper: dict[str, Any]) -> float:
         ]
     ).lower()
     score = 0.0
-    for k in _TOPIC_POS:
+    for k in _TOPIC_POS_BY_DOMAIN.get(domain, _TOPIC_POS_BY_DOMAIN["general"]):
         if k in blob:
             score += 2.0
     for k in _TOPIC_NEG:
         if k in blob:
             score -= 3.0
+    # Cross-domain penalty: soil papers when asking about air (and vice versa).
+    if domain == "air" and ("soil moisture" in blob or "gravimetric" in blob or "vwc" in blob):
+        score -= 8.0
+    if domain == "soil" and ("pm2.5" in blob or "air quality" in blob or "aerosol" in blob):
+        score -= 8.0
     metrics = paper.get("extracted_metrics") or []
     if metrics:
         score += 4.0 + min(len(metrics), 3)
-    # Prefer soil-moisture capacitive calibration phrasing.
-    if "capacitive" in blob and ("soil" in blob or "moisture" in blob):
-        score += 3.0
-    if "calibration" in blob and ("soil" in blob or "moisture" in blob):
-        score += 2.5
+    if domain == "soil":
+        if "capacitive" in blob and ("soil" in blob or "moisture" in blob):
+            score += 3.0
+        if "calibration" in blob and ("soil" in blob or "moisture" in blob):
+            score += 2.5
+    if domain == "air":
+        if "calibration" in blob and ("pm" in blob or "air" in blob or "particle" in blob):
+            score += 3.0
+        if "collocation" in blob or "low-cost sensor" in blob:
+            score += 2.5
     cites = paper.get("cited_by_count")
     try:
         score += min(float(cites or 0) / 200.0, 1.5)
@@ -179,11 +277,12 @@ def _topic_relevance(paper: dict[str, Any]) -> float:
     return score
 
 
-def _enrich_paper(paper: dict[str, Any]) -> dict[str, Any]:
+def _enrich_paper(paper: dict[str, Any], *, domain: DomainId = "general") -> dict[str, Any]:
     out = dict(paper)
     abs_ = str(out.get("abstract") or "")
     out["extracted_metrics"] = extract_abstract_metrics(abs_)
-    out["relevance"] = _topic_relevance(out)
+    out["relevance"] = _topic_relevance(out, domain=domain)
+    out["domain"] = domain
     return out
 
 
@@ -218,23 +317,21 @@ def _openalex_search(query: str, *, limit: int) -> list[dict[str, Any]]:
         if isinstance(doi, str) and doi.startswith("https://doi.org/"):
             doi = doi.replace("https://doi.org/", "")
         out.append(
-            _enrich_paper(
-                {
-                    "source": "openalex",
-                    "title": r.get("title"),
-                    "year": r.get("publication_year"),
-                    "doi": doi,
-                    "url": (
-                        f"https://doi.org/{doi}"
-                        if doi
-                        else (loc.get("landing_page_url") if isinstance(loc, dict) else None)
-                    ),
-                    "authors": authors,
-                    "venue": venue,
-                    "cited_by_count": r.get("cited_by_count"),
-                    "abstract": _reconstruct_abstract(r.get("abstract_inverted_index")),
-                }
-            )
+            {
+                "source": "openalex",
+                "title": r.get("title"),
+                "year": r.get("publication_year"),
+                "doi": doi,
+                "url": (
+                    f"https://doi.org/{doi}"
+                    if doi
+                    else (loc.get("landing_page_url") if isinstance(loc, dict) else None)
+                ),
+                "authors": authors,
+                "venue": venue,
+                "cited_by_count": r.get("cited_by_count"),
+                "abstract": _reconstruct_abstract(r.get("abstract_inverted_index")),
+            }
         )
     return out
 
@@ -261,52 +358,50 @@ def _semanticscholar_search(query: str, *, limit: int) -> list[dict[str, Any]]:
             if isinstance(a, dict) and a.get("name"):
                 authors.append(str(a["name"]))
         out.append(
-            _enrich_paper(
-                {
-                    "source": "semanticscholar",
-                    "title": r.get("title"),
-                    "year": r.get("year"),
-                    "doi": doi,
-                    "url": r.get("url") or (f"https://doi.org/{doi}" if doi else None),
-                    "authors": authors,
-                    "venue": r.get("venue"),
-                    "cited_by_count": r.get("citationCount"),
-                    "abstract": (r.get("abstract") or "")[:1200],
-                }
-            )
+            {
+                "source": "semanticscholar",
+                "title": r.get("title"),
+                "year": r.get("year"),
+                "doi": doi,
+                "url": r.get("url") or (f"https://doi.org/{doi}" if doi else None),
+                "authors": authors,
+                "venue": r.get("venue"),
+                "cited_by_count": r.get("citationCount"),
+                "abstract": (r.get("abstract") or "")[:1200],
+            }
         )
     return out
 
 
 def _soil_sensing_ask(query: str) -> bool:
-    low = (query or "").lower()
-    return any(
-        k in low
-        for k in (
-            "soil moisture",
-            "capacitive",
-            "vwc",
-            "gravimetric",
-            "write a research paper",
-            "previous papers",
-            "implement this",
-            "lora",
-            "irrigation",
-        )
-    )
+    """True only for soil/ag sensing — NOT every paper/implement ask."""
+    return detect_domain(query) == "soil"
+
+
+def _focused_queries_for_domain(domain: DomainId) -> list[str]:
+    if domain == "soil":
+        return [
+            "capacitive soil moisture sensor calibration RMSE gravimetric",
+            "low-cost soil water content sensor field calibration RMSE",
+            "soil moisture capacitive probe temperature salinity compensation accuracy",
+        ]
+    if domain == "air":
+        return [
+            "low-cost PM2.5 sensor calibration RMSE collocation",
+            "Plantower PMS5003 SDS011 air quality calibration humidity",
+            "indoor classroom air quality low-cost particulate sensor accuracy",
+        ]
+    return [
+        "low-cost sensor calibration RMSE field validation",
+        "edge machine learning sensor calibration accuracy",
+    ]
 
 
 def _search_queries(query: str) -> list[str]:
     q = _clean_query(query)
+    domain = detect_domain(q)
     queries = [q]
-    if _soil_sensing_ask(q):
-        queries.extend(
-            [
-                "capacitive soil moisture sensor calibration RMSE gravimetric",
-                "low-cost soil water content sensor field calibration RMSE",
-                "soil moisture capacitive probe temperature salinity compensation accuracy",
-            ]
-        )
+    queries.extend(_focused_queries_for_domain(domain))
     # Deduplicate while preserving order.
     seen: set[str] = set()
     out: list[str] = []
@@ -366,6 +461,7 @@ def search_literature(
         return []
     n = limit or int(os.getenv("LITERATURE_RETRIEVAL_LIMIT", "6") or "6")
     n = max(1, min(n, 10))
+    domain = detect_domain(q)
     papers: list[dict[str, Any]] = []
     queries = _search_queries(q)
 
@@ -398,15 +494,34 @@ def search_literature(
         ):
             pass
 
-    # Re-enrich in case S2 path skipped metrics.
-    papers = [_enrich_paper(p) for p in papers]
+    papers = [_enrich_paper(p, domain=domain) for p in papers]
     return _rank_and_trim(papers, limit=n)
 
 
+def dataset_pack_for_query(query: str) -> str:
+    """Domain-matched free dataset guidance (never dump soil packs on air asks)."""
+    if not should_include_dataset_pack(query):
+        return ""
+    domain = detect_domain(query)
+    if domain == "soil":
+        return SOIL_DATASET_PACK
+    if domain == "air":
+        return AIR_DATASET_PACK
+    return GENERAL_DATASET_PACK
+
+
 def should_include_dataset_pack(query: str) -> bool:
-    return _soil_sensing_ask(query) or any(
+    return any(
         k in (query or "").lower()
-        for k in ("dataset", "datasets", "implement", "research paper", "literature")
+        for k in (
+            "dataset",
+            "datasets",
+            "implement",
+            "research paper",
+            "literature",
+            "previous papers",
+            "references",
+        )
     )
 
 
@@ -424,17 +539,20 @@ def prefetch_literature_context(
             "available": False,
             "papers": [],
             "datasets": "",
+            "domain": "general",
             "note": "Literature retrieval disabled (LITERATURE_RETRIEVAL=off).",
         }
     q = query
     if domain:
         q = f"{domain} {query}"
+    detected = detect_domain(q)
     papers = search_literature(q)
     with_metrics = sum(1 for p in papers if p.get("extracted_metrics"))
-    datasets = FREE_DATASET_PACK if should_include_dataset_pack(q) else ""
+    datasets = dataset_pack_for_query(q)
     return {
         "available": bool(papers),
         "query": _clean_query(q),
+        "domain": detected,
         "papers": papers,
         "papers_with_metrics": with_metrics,
         "datasets": datasets,
@@ -443,8 +561,9 @@ def prefetch_literature_context(
             "For accuracy numbers: use ONLY the 'Extracted metrics from abstract' lines "
             "(machine-extracted). If that line says (none), write "
             "'abstract does not report <metric> — verify full text' — never invent numbers "
-            "onto a real DOI. Typical target ranges (e.g. ≤3% VWC RMSE) may be given as "
-            "coaching judgment, clearly labeled separately from per-paper claims."
+            "onto a real DOI. Typical target ranges may be given as coaching judgment, "
+            "clearly labeled separately from per-paper claims. Match datasets to THIS "
+            "domain — do not suggest soil datasets for air-quality ideas (or vice versa)."
             if papers
             else "No papers retrieved; do not invent citations — use search-query guidance only."
         ),
@@ -466,10 +585,12 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
     lines = [
         "Retrieved literature (cite ONLY these — do not invent others):",
         f"Query: {ctx.get('query') or ''}",
+        f"Detected domain: {ctx.get('domain') or 'general'}",
         f"Papers with abstract-extracted metrics: {ctx.get('papers_with_metrics', 0)}",
         "RULE: Per-paper accuracy numbers MUST come from 'Extracted metrics from abstract'. "
         "If (none), say 'abstract does not report <metric> — verify full text'. "
-        "Do not invent RMSE/R²/model names onto a real DOI.",
+        "Do not invent RMSE/R²/model names onto a real DOI. "
+        "Stay on the student's domain (air ≠ soil).",
     ]
     for i, p in enumerate(papers, 1):
         authors = ", ".join(p.get("authors") or [])[:160]

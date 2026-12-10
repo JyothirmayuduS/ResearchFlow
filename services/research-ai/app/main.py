@@ -24,7 +24,7 @@ from .schemas import BriefRequest, ChatRequest, ClarifyRequest, QuestionsRequest
 
 app = FastAPI(
     title="ResearchFlow research-ai",
-    version="0.7.0",
+    version="0.8.0",
     description="Stage 2 Idea Analyst module — structured clarify/brief/questions endpoints.",
 )
 

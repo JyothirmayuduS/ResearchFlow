@@ -21,7 +21,7 @@ services:
         value: critique
       - key: DEBATE_DRAFT_PROVIDER
         sync: false
-      - key: DEBATE_JUDGE_PROVIDER
+      - key: DEBATE_MERGE_PROVIDER
         sync: false
       - key: DEBATE_CRITIC_PROVIDER
         sync: false

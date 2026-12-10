@@ -85,35 +85,42 @@ _TOPIC_NEG = (
 )
 
 SOIL_DATASET_PACK = (
-    "Free datasets / sources for THIS domain (verify access terms; collect your own "
-    "labels when the paper needs sensor-specific ground truth):\n"
-    "1. ISMN — International Soil Moisture Network — https://ismn.earth/\n"
-    "2. Mendeley Data — search 'soil moisture IoT' "
-    "(example: https://data.mendeley.com/datasets/tp7jzsyjc7).\n"
-    "3. SoMo.ml / SMAP / ERA5-Land — pretraining/context, not probe ADC ground truth.\n"
-    "4. Collect your own: ≥3 soil types, wet–dry cycles, oven-dry gravimetric VWC, "
-    "temperature/salinity sweeps.\n"
+    "FREE DATASETS (name these in the student reply; verify access terms; collect your "
+    "own labels for sensor-specific ADC→VWC calibration):\n"
+    "1. ISMN — International Soil Moisture Network — https://ismn.earth/ "
+    "(in-situ station VWC; good for context, not your probe's raw ADC).\n"
+    "2. Mendeley Data 'Soil Moisture Data' example — "
+    "https://data.mendeley.com/datasets/tp7jzsyjc7 (check license).\n"
+    "3. Zenodo — search 'capacitive soil moisture calibration' / 'gravimetric VWC' "
+    "(https://zenodo.org/).\n"
+    "4. NASA SMAP / Copernicus ERA5-Land — regional moisture context only "
+    "(too coarse for probe ADC ground truth).\n"
+    "5. Collect your own (required for publishable calibration): ≥3 soil textures, "
+    "wet–dry cycles, oven-dry gravimetric VWC at 105 °C / 24 h, temperature + EC sweeps, "
+    "leave-one-soil-out or leave-one-week-out validation.\n"
 )
 
 AIR_DATASET_PACK = (
-    "Free datasets / sources for THIS domain (verify access terms; collect your own "
-    "labels when the paper needs sensor-specific ground truth):\n"
-    "1. OpenAQ — https://openaq.org/ — global air quality observations.\n"
-    "2. EPA AirNow / Air Quality System (AQS) — regulatory reference monitors for "
-    "collocation (US).\n"
-    "3. PurpleAir / sensor community archives — low-cost PM networks (check license).\n"
-    "4. Zenodo / UCI — search 'low-cost PM2.5 calibration' / 'indoor air quality'.\n"
-    "5. Collect your own: collocate cheap PM sensors next to a reference (BAM/GRIMM/"
-    "regulatory) across humidity/temperature seasons in the target room type.\n"
+    "FREE DATASETS (name these in the student reply; verify access terms; collect your "
+    "own collocation labels for low-cost PM calibration):\n"
+    "1. OpenAQ — https://openaq.org/ — global AQ observations / API.\n"
+    "2. EPA AirNow / AQS — https://www.airnow.gov/ / "
+    "https://www.epa.gov/aqs — FEM/FRM reference for collocation (US).\n"
+    "3. PurpleAir community archive — https://www2.purpleair.com/ "
+    "(low-cost PM network; check license/ToS).\n"
+    "4. Zenodo / UCI — search 'low-cost PM2.5 calibration' / 'indoor air quality' "
+    "(https://zenodo.org/, https://archive.ics.uci.edu/).\n"
+    "5. Collect your own (required): collocate Plantower/SDS011-class sensors next to "
+    "BAM/GRIMM/regulatory reference across RH/T seasons in the target room type; "
+    "log PM2.5, RH, T; use time-blocked validation (not random shuffle).\n"
 )
 
 GENERAL_DATASET_PACK = (
-    "Free datasets / sources (verify access terms; collect domain-specific ground truth):\n"
-    "1. Zenodo / Figshare / Mendeley Data — search your exact sensing modality + "
-    "'calibration' / 'dataset'.\n"
-    "2. UCI Machine Learning Repository — tabular baselines when applicable.\n"
+    "FREE DATASETS (name concrete portals in the reply; verify access terms):\n"
+    "1. Zenodo / Figshare / Mendeley Data — search modality + 'calibration' / 'dataset'.\n"
+    "2. UCI Machine Learning Repository — https://archive.ics.uci.edu/\n"
     "3. Open government / agency portals for reference instruments in your domain.\n"
-    "4. Collect your own labeled dataset under the conditions reviewers will demand "
+    "4. Collect your own labeled set under reviewer conditions "
     "(multiple sites/seasons, reference instrument, held-out validation).\n"
 )
 
@@ -257,7 +264,10 @@ def _idea_seed_query(query: str) -> str:
 def extract_abstract_metrics(abstract: str) -> list[str]:
     """
     Pull grounded accuracy figures from an abstract snippet (no LLM).
-    Only return strings that literally appear (normalized) in the abstract.
+
+    Each hit keeps a short LEFT CONTEXT so separate experiments are not merged
+    into one fake range (e.g. soil RMSE 1.08 vs salinity RMSE 3.02).
+    Never synthesize a min–max across different matches.
     """
     if not abstract or not abstract.strip():
         return []
@@ -266,24 +276,79 @@ def extract_abstract_metrics(abstract: str) -> list[str]:
     patterns = [
         r"(?:RMSE|RMSEP|root[- ]mean[- ]square(?:d)? error)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(?:–|-|to)\s*(\d+(?:\.\d+)?)\s*"
-        r"(%|percent|percentage points?|m³/m³|m3/m3|cm³/cm³|cm3/cm3|v/v)?",
+        r"(%|percent|percentage points?|m³/m³|m3/m3|cm³/cm³|cm3/cm3|v/v|µg/m³|ug/m3)?",
         r"(?:RMSE|RMSEP|root[- ]mean[- ]square(?:d)? error)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(\d+(?:\.\d+)?)\s*"
-        r"(%|percent|percentage points?|m³/m³|m3/m3|cm³/cm³|cm3/cm3|v/v)?",
+        r"(%|percent|percentage points?|m³/m³|m3/m3|cm³/cm³|cm3/cm3|v/v|µg/m³|ug/m3)?",
         r"(?:R\s*²|R2|R\^2|coefficient of determination)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(\d+(?:\.\d+)?)",
         r"(?:MAE|mean absolute error)\s*(?:of|[=:]|was|were)?\s*"
-        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(%|percent|m³/m³|cm³/cm³)?",
+        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(%|percent|m³/m³|cm³/cm³|µg/m³)?",
         r"(?:MAPE)\s*(?:of|[=:]|was|were|below|under)?\s*[≈~]?\s*(\d+(?:\.\d+)?)\s*%?",
     ]
+    spans: list[tuple[int, int]] = []
     for pat in patterns:
         for m in re.finditer(pat, text, flags=re.IGNORECASE):
-            snippet = m.group(0).strip()
-            snippet = re.sub(r"\s+", " ", snippet)
-            if len(snippet) > 8 and snippet not in found:
-                found.append(snippet[:120])
-            if len(found) >= 6:
+            # Skip overlaps (e.g. single "RMSE 1.08" inside "RMSE 1.08–1.66").
+            if any(not (m.end() <= a or m.start() >= b) for a, b in spans):
+                continue
+            snippet = re.sub(r"\s+", " ", m.group(0).strip())
+            # Keep ~50 chars of left context so the coach knows WHICH experiment.
+            start = max(0, m.start() - 50)
+            ctx = text[start : m.start()].strip()
+            ctx = re.sub(r"^[,:;.\s]+", "", ctx)
+            # Prefer the last clause fragment as context label.
+            if "," in ctx:
+                ctx = ctx.rsplit(",", 1)[-1].strip()
+            if ";" in ctx:
+                ctx = ctx.rsplit(";", 1)[-1].strip()
+            labeled = f"{ctx} → {snippet}" if ctx else snippet
+            labeled = re.sub(r"\s+", " ", labeled).strip()[:160]
+            if len(snippet) > 8 and labeled not in found:
+                found.append(labeled)
+                spans.append((m.start(), m.end()))
+            if len(found) >= 8:
                 return found
+    return found
+
+
+def extract_abstract_methods(abstract: str) -> list[str]:
+    """Detect method/model names that literally appear in the abstract (no invention)."""
+    if not abstract or not abstract.strip():
+        return []
+    text = abstract
+    low = text.lower()
+    catalog = [
+        ("random forest", "Random Forest"),
+        ("random forests", "Random Forest"),
+        ("xgboost", "XGBoost"),
+        ("gradient boosting", "gradient boosting"),
+        ("support vector", "SVM/SVR"),
+        ("svr", "SVR"),
+        ("svm", "SVM"),
+        ("neural network", "neural network"),
+        ("mlp", "MLP"),
+        ("lstm", "LSTM"),
+        ("cnn", "CNN"),
+        ("tinyml", "TinyML"),
+        ("linear regression", "linear regression"),
+        ("multiple linear regression", "multiple linear regression"),
+        ("ridge", "Ridge"),
+        ("lasso", "Lasso"),
+        ("polynomial", "polynomial regression"),
+        ("kalman", "Kalman filter"),
+        ("gaussian process", "Gaussian process"),
+        ("k-nearest", "k-NN"),
+        ("knn", "k-NN"),
+        ("decision tree", "decision tree"),
+        ("quantiz", "quantization"),
+    ]
+    found: list[str] = []
+    for needle, label in catalog:
+        if needle in low and label not in found:
+            found.append(label)
+        if len(found) >= 6:
+            break
     return found
 
 
@@ -329,6 +394,20 @@ def detect_domain(query: str) -> DomainId:
     return "general"
 
 
+_ML_METHOD_BOOST = (
+    "machine learning",
+    "random forest",
+    "neural network",
+    "tinyml",
+    "xgboost",
+    "support vector",
+    "calibration model",
+    "on-device",
+    "edge ml",
+    "regression",
+)
+
+
 def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> float:
     blob = " ".join(
         [
@@ -352,11 +431,19 @@ def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> 
     metrics = paper.get("extracted_metrics") or []
     if metrics:
         score += 4.0 + min(len(metrics), 3)
+    methods = paper.get("extracted_methods") or []
+    if methods:
+        score += 3.0 + min(len(methods), 3)
+    for k in _ML_METHOD_BOOST:
+        if k in blob:
+            score += 2.0
     if domain == "soil":
         if "capacitive" in blob and ("soil" in blob or "moisture" in blob):
             score += 3.0
         if "calibration" in blob and ("soil" in blob or "moisture" in blob):
             score += 2.5
+        if "gravimetric" in blob:
+            score += 1.5
     if domain == "air":
         if "calibration" in blob and ("pm" in blob or "air" in blob or "particle" in blob):
             score += 3.0
@@ -374,6 +461,7 @@ def _enrich_paper(paper: dict[str, Any], *, domain: DomainId = "general") -> dic
     out = dict(paper)
     abs_ = str(out.get("abstract") or "")
     out["extracted_metrics"] = extract_abstract_metrics(abs_)
+    out["extracted_methods"] = extract_abstract_methods(abs_)
     out["relevance"] = _topic_relevance(out, domain=domain)
     out["domain"] = domain
     return out
@@ -821,23 +909,23 @@ def _soil_sensing_ask(query: str) -> bool:
 
 
 def _focused_queries_for_domain(domain: DomainId) -> list[str]:
-    # Bias toward abstracts that report numeric accuracy (RMSE / R² / calibration).
+    # Lead with ML-calibration queries so methods_from_literature can cite real models.
     if domain == "soil":
         return [
-            "capacitive soil moisture sensor calibration RMSE gravimetric",
-            "soil moisture machine learning calibration RMSE capacitive probe",
-            "low-cost soil water content sensor field validation R2 accuracy",
-            "soil moisture dielectric sensor temperature salinity compensation RMSE",
+            "soil moisture machine learning calibration Random Forest RMSE capacitive",
+            "capacitive soil moisture TinyML OR neural network calibration RMSE gravimetric",
+            "low-cost soil moisture sensor SVR OR XGBoost calibration field RMSE",
+            "capacitive soil moisture sensor calibration RMSE gravimetric temperature",
         ]
     if domain == "air":
         return [
-            "low-cost PM2.5 sensor calibration RMSE collocation machine learning",
-            "Plantower PMS5003 SDS011 humidity correction RMSE R2",
-            "indoor classroom air quality low-cost particulate sensor calibration accuracy",
-            "low-cost air quality sensor Random Forest calibration RMSE",
+            "low-cost PM2.5 Random Forest calibration RMSE collocation humidity",
+            "Plantower PMS5003 machine learning calibration RMSE R2",
+            "indoor air quality low-cost sensor neural network OR TinyML calibration",
+            "low-cost PM2.5 sensor calibration RMSE collocation humidity correction",
         ]
     return [
-        "low-cost sensor calibration RMSE field validation machine learning",
+        "low-cost sensor machine learning calibration RMSE Random Forest",
         "edge TinyML sensor calibration accuracy RMSE",
         "IoT sensor drift compensation RMSE R2",
     ]
@@ -877,11 +965,12 @@ def _merge_papers(
 
 
 def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]:
-    # Metric-bearing abstracts first — this is what moves prior_accuracy_grounding.
+    # Metrics + named ML methods first (prior_accuracy + methods_from_literature).
     ranked = sorted(
         papers,
         key=lambda p: (
             len(p.get("extracted_metrics") or []),
+            len(p.get("extracted_methods") or []),
             1 if (p.get("abstract") or "").strip() else 0,
             float(p.get("relevance") or 0.0),
             float(p.get("cited_by_count") or 0),
@@ -891,11 +980,24 @@ def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str
     on_topic = [p for p in ranked if float(p.get("relevance") or 0) >= 2.0]
     if len(on_topic) >= max(3, limit // 2):
         ranked = on_topic + [p for p in ranked if p not in on_topic]
-    with_metrics = [p for p in ranked if p.get("extracted_metrics")]
-    # Guarantee metric papers surface when we found any.
-    if with_metrics:
-        rest = [p for p in ranked if p not in with_metrics]
-        ranked = with_metrics + rest
+    # Prefer papers that have BOTH metrics and methods, then metrics, then methods.
+    both = [p for p in ranked if p.get("extracted_metrics") and p.get("extracted_methods")]
+    metrics_only = [
+        p
+        for p in ranked
+        if p.get("extracted_metrics") and not p.get("extracted_methods")
+    ]
+    methods_only = [
+        p
+        for p in ranked
+        if p.get("extracted_methods") and not p.get("extracted_metrics")
+    ]
+    rest = [
+        p
+        for p in ranked
+        if not p.get("extracted_metrics") and not p.get("extracted_methods")
+    ]
+    ranked = both + metrics_only + methods_only + rest
     return ranked[:limit]
 
 
@@ -1055,6 +1157,7 @@ def prefetch_literature_context(
     detected = detect_domain(q)
     papers = search_literature(q)
     with_metrics = sum(1 for p in papers if p.get("extracted_metrics"))
+    with_methods = sum(1 for p in papers if p.get("extracted_methods"))
     datasets = dataset_pack_for_query(q)
     priors = accuracy_priors_for_query(q)
     return {
@@ -1063,16 +1166,17 @@ def prefetch_literature_context(
         "domain": detected,
         "papers": papers,
         "papers_with_metrics": with_metrics,
+        "papers_with_methods": with_methods,
         "datasets": datasets,
         "accuracy_priors": priors,
         "note": (
             "Cite ONLY papers from this list (by title/DOI). "
-            "For accuracy numbers: use ONLY the 'Extracted metrics from abstract' lines "
-            "(machine-extracted). If that line says (none), write "
-            "'abstract does not report <metric> — verify full text' — never invent numbers "
-            "onto a real DOI. Use COACHING ACCURACY PRIORS for typical ranges / targets, "
-            "clearly labeled as coaching — never as a cited paper result. Match datasets "
-            "to THIS domain — do not suggest soil datasets for air-quality ideas (or vice versa)."
+            "QUOTE each 'Extracted metrics' line SEPARATELY — never merge two RMSE hits "
+            "from one abstract into one range (different experiments). "
+            "Name methods ONLY from 'Extracted methods from abstract'. "
+            "If metrics/methods say (none), write verify full text — never invent. "
+            "Name FREE DATASETS with URLs. Use COACHING ACCURACY PRIORS only as labeled "
+            "coaching targets, never as 'Paper X reports…'."
             if papers
             else (
                 "No papers retrieved; do not invent citations — use search-query guidance. "
@@ -1117,19 +1221,32 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
         "(OpenAlex / Europe PMC / PubMed / arXiv / Crossref / Semantic Scholar; "
         "Google Scholar has no free API — give the student Scholar queries too).",
         f"Papers with abstract-extracted metrics: {ctx.get('papers_with_metrics', 0)}",
-        "RULE: Per-paper accuracy numbers MUST come from 'Extracted metrics from abstract'. "
-        "If a paper has extracted metrics, QUOTE them in the reply (that is how you beat "
-        "generic coaching). If (none), say 'abstract does not report <metric> — verify full text'. "
-        "Do not invent RMSE/R²/model names onto a real DOI. "
-        "Stay on the student's domain (air ≠ soil). "
-        "Use COACHING ACCURACY PRIORS for overall targets when abstracts lack numbers.",
+        f"Papers with abstract-extracted methods: {ctx.get('papers_with_methods', 0)}",
+        "RULES (citation honesty):",
+        "- Quote EACH 'Extracted metrics' item separately (context → figure). "
+        "NEVER merge two different RMSE/MAE hits into one min–max range.",
+        "- Name models/methods ONLY from 'Extracted methods from abstract' for that paper.",
+        "- If (none), say 'abstract does not report <metric/method> — verify full text'.",
+        "- Put a literature comparison as a REAL multiline markdown table: "
+        "Paper | DOI | Extracted metric(s) | Method(s) | Gap.",
+        "- Name FREE DATASETS with URLs in their own short section.",
+        "- Use COACHING ACCURACY PRIORS only as labeled coaching targets.",
+        "- Stay on the student's domain (air ≠ soil).",
     ]
     for i, p in enumerate(papers, 1):
         authors = ", ".join(p.get("authors") or [])[:160]
         abs_ = (p.get("abstract") or "").strip()
         metrics = p.get("extracted_metrics") or []
+        methods = p.get("extracted_methods") or []
         metric_line = (
-            "; ".join(metrics) if metrics else "(none) — verify full text for quantitative accuracy"
+            " || ".join(metrics)
+            if metrics
+            else "(none) — verify full text for quantitative accuracy"
+        )
+        method_line = (
+            ", ".join(methods)
+            if methods
+            else "(none named in abstract) — verify full text; do not invent RF/XGBoost/etc."
         )
         lines.append(
             f"{i}. {p.get('title')} ({p.get('year')}) — {authors} "
@@ -1138,6 +1255,7 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
             f"— via: {p.get('source') or 'n/a'}"
         )
         lines.append(f"   Extracted metrics from abstract: {metric_line}")
+        lines.append(f"   Extracted methods from abstract: {method_line}")
         if abs_:
             lines.append(f"   Abstract snippet: {abs_[:700]}")
         else:

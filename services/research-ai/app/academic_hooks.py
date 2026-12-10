@@ -161,10 +161,10 @@ def _http_get_json(
     url: str,
     *,
     headers: dict[str, str] | None = None,
-    timeout: float = 18.0,
-    retries: int = 3,
+    timeout: float = 8.0,
+    retries: int = 2,
 ) -> dict[str, Any]:
-    """GET JSON with short retries — cloud hosts often 429/timeout OpenAlex on first hit."""
+    """GET JSON with short retries — keep lit under the Next→FastAPI debate budget."""
     import time
 
     last_exc: Exception | None = None
@@ -185,13 +185,13 @@ def _http_get_json(
             last_exc = exc
             # Retry rate-limits / transient gateway errors.
             if exc.code in (408, 425, 429, 500, 502, 503, 504) and attempt + 1 < retries:
-                time.sleep(0.4 * (2**attempt))
+                time.sleep(0.25 * (2**attempt))
                 continue
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_exc = exc
             if attempt + 1 < retries:
-                time.sleep(0.4 * (2**attempt))
+                time.sleep(0.25 * (2**attempt))
                 continue
             raise
     if last_exc:
@@ -505,7 +505,7 @@ def _crossref_search(query: str, *, limit: int) -> list[dict[str, Any]]:
             "mailto": _openalex_mailto(),
         }
     )
-    data = _http_get_json(f"{CROSSREF_BASE}/works?{params}", timeout=20.0)
+    data = _http_get_json(f"{CROSSREF_BASE}/works?{params}", timeout=8.0)
     message = data.get("message") if isinstance(data, dict) else None
     items = (message or {}).get("items") if isinstance(message, dict) else None
     out: list[dict[str, Any]] = []
@@ -571,7 +571,7 @@ def _europepmc_search(query: str, *, limit: int) -> list[dict[str, Any]]:
             "resultType": "core",
         }
     )
-    data = _http_get_json(f"{EUROPEPMC_BASE}/search?{params}", timeout=20.0)
+    data = _http_get_json(f"{EUROPEPMC_BASE}/search?{params}", timeout=8.0)
     result_list = data.get("resultList") if isinstance(data, dict) else None
     results = (result_list or {}).get("result") if isinstance(result_list, dict) else None
     out: list[dict[str, Any]] = []
@@ -628,7 +628,7 @@ def _arxiv_search(query: str, *, limit: int) -> list[dict[str, Any]]:
         headers={"User-Agent": USER_AGENT, "Accept": "application/atom+xml"},
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
+    with urllib.request.urlopen(req, timeout=8) as resp:  # noqa: S310
         raw = resp.read()
     root = ET.fromstring(raw)
     ns = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
@@ -686,7 +686,7 @@ def _pubmed_search(query: str, *, limit: int) -> list[dict[str, Any]]:
             "sort": "relevance",
         }
     )
-    search = _http_get_json(f"{PUBMED_BASE}/esearch.fcgi?{search_params}", timeout=20.0)
+    search = _http_get_json(f"{PUBMED_BASE}/esearch.fcgi?{search_params}", timeout=8.0)
     ids = ((search.get("esearchresult") or {}).get("idlist")) or []
     if not ids:
         return []
@@ -702,7 +702,7 @@ def _pubmed_search(query: str, *, limit: int) -> list[dict[str, Any]]:
         headers={"User-Agent": USER_AGENT, "Accept": "application/xml"},
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=25) as resp:  # noqa: S310
+    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
         raw = resp.read()
     root = ET.fromstring(raw)
     out: list[dict[str, Any]] = []
@@ -781,7 +781,7 @@ def _europepmc_abstract_by_doi(doi: str) -> str:
         }
     )
     try:
-        data = _http_get_json(f"{EUROPEPMC_BASE}/search?{params}", timeout=15.0, retries=2)
+        data = _http_get_json(f"{EUROPEPMC_BASE}/search?{params}", timeout=6.0, retries=1)
     except (
         urllib.error.URLError,
         urllib.error.HTTPError,
@@ -924,7 +924,13 @@ def search_literature(
     *,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return normalized, ranked paper dicts from free multi-source search."""
+    """Return normalized, ranked paper dicts from free multi-source search.
+
+    Hard wall-clock budget (default 12s) so lit prefetch cannot starve the
+    Next→FastAPI debate timeout (often 55–90s for the whole turn).
+    """
+    import time
+
     if not literature_discovery_available():
         return []
     seed = _idea_seed_query(query)
@@ -936,70 +942,69 @@ def search_literature(
     papers: list[dict[str, Any]] = []
     queries = _search_queries(query)
     pool_cap = max(n * 3, 12)
-    # Serial-first OpenAlex (cloud IPs 429 under parallel bursts).
-    parallel = os.getenv("LITERATURE_PARALLEL", "0").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    budget = float(os.getenv("LITERATURE_FETCH_BUDGET_SEC", "12") or "12")
+    budget = max(4.0, min(budget, 25.0))
+    t0 = time.monotonic()
+
+    def _left() -> float:
+        return budget - (time.monotonic() - t0)
 
     def _openalex_one(search_q: str) -> list[dict[str, Any]]:
+        if _left() < 1.5:
+            return []
         return _safe_provider_search(_openalex_search, search_q, limit=n)
 
     def _metric_count(rows: list[dict[str, Any]]) -> int:
         return sum(1 for p in rows if extract_abstract_metrics(str(p.get("abstract") or "")))
 
-    if parallel:
-        try:
-            with ThreadPoolExecutor(max_workers=min(3, len(queries))) as pool:
-                futs = [pool.submit(_openalex_one, sq) for sq in queries[:3]]
-                for fut in as_completed(futs):
-                    papers = _merge_papers(papers, fut.result(), limit=pool_cap)
-        except Exception:  # noqa: BLE001
-            papers = []
-
-    # Two focused OpenAlex queries is usually enough when has_abstract is on.
+    # One focused OpenAlex query first (has_abstract) — usually enough.
     for sq in queries[:2]:
+        if _left() < 1.5:
+            break
         papers = _merge_papers(papers, _openalex_one(sq), limit=pool_cap)
         if _metric_count(papers) >= max(3, n // 2):
             break
 
-    # Parallel diversify on the best metric query only (latency budget).
-    # Europe PMC + PubMed + S2 tend to return abstract text; arXiv/Crossref as backup.
     primary_q = queries[0]
-    diversify_fns: tuple[Callable[..., list[dict[str, Any]]], ...] = (
-        _europepmc_search,
-        _pubmed_search,
-        _semanticscholar_search,
-    )
-    if _metric_count(papers) < max(3, n // 2):
-        diversify_fns = (
-            *diversify_fns,
-            _crossref_search,
-            _arxiv_search,
-        )
+    # Always try Europe PMC in parallel with at most one more free source.
+    diversify_fns: list[Callable[..., list[dict[str, Any]]]] = [_europepmc_search]
+    if _metric_count(papers) < max(3, n // 2) and _left() > 3.0:
+        diversify_fns.append(_pubmed_search)
+    if _metric_count(papers) < 2 and _left() > 4.0:
+        diversify_fns.append(_semanticscholar_search)
+    if _metric_count(papers) < 2 and _left() > 5.0:
+        diversify_fns.append(_crossref_search)
 
     def _run_pair(fn: Callable[..., list[dict[str, Any]]], sq: str) -> list[dict[str, Any]]:
+        if _left() < 1.5:
+            return []
         return _safe_provider_search(fn, sq, limit=n)
 
-    try:
-        with ThreadPoolExecutor(max_workers=min(4, len(diversify_fns))) as pool:
-            futs = [pool.submit(_run_pair, fn, primary_q) for fn in diversify_fns]
-            for fut in as_completed(futs):
-                papers = _merge_papers(papers, fut.result(), limit=pool_cap)
-    except Exception:  # noqa: BLE001
-        for fn in diversify_fns:
-            papers = _merge_papers(papers, _run_pair(fn, primary_q), limit=pool_cap)
+    if diversify_fns and _left() > 2.0:
+        try:
+            with ThreadPoolExecutor(max_workers=min(3, len(diversify_fns))) as pool:
+                futs = [pool.submit(_run_pair, fn, primary_q) for fn in diversify_fns]
+                # Don't wait forever — cap wait to remaining budget.
+                for fut in as_completed(futs, timeout=max(1.0, _left())):
+                    papers = _merge_papers(papers, fut.result(), limit=pool_cap)
+                    if _metric_count(papers) >= n and _left() < 3.0:
+                        break
+        except Exception:  # noqa: BLE001 — TimeoutError from as_completed, etc.
+            pass
 
-    # One more seed pass on Europe PMC if still thin on metrics.
-    if _metric_count(papers) < 2 and seed != primary_q:
+    if _metric_count(papers) < 2 and seed != primary_q and _left() > 2.0:
         papers = _merge_papers(
             papers, _safe_provider_search(_europepmc_search, seed, limit=n), limit=pool_cap
         )
 
-    need_fill = sum(1 for p in papers if not (p.get("abstract") or "").strip() and p.get("doi"))
-    papers = _backfill_missing_abstracts(papers, max_fills=min(5, need_fill))
+    if _left() > 2.0:
+        need_fill = sum(
+            1 for p in papers if not (p.get("abstract") or "").strip() and p.get("doi")
+        )
+        papers = _backfill_missing_abstracts(
+            papers, max_fills=min(3, need_fill, max(0, int(_left())))
+        )
+
     papers = [_enrich_paper(p, domain=domain) for p in papers]
     return _rank_and_trim(papers, limit=n)
 

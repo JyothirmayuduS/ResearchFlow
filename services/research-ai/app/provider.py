@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v10-ml-cal-honesty"
+PROMPT_VERSION = "idea-analyst-v10-ml-cal-polish"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -894,8 +894,12 @@ def _normalize_student_markdown(text: str) -> str:
     out = re.sub(r"\$\\pm\s*\$", "±", out)
     out = re.sub(r"\$([^$]{1,40})\$", r"\1", out)
     out = out.replace(r"\le", "≤").replace(r"\ge", "≥").replace(r"\pm", "±")
-    # "... | |---" → newline before separator row
-    out = re.sub(r"\|(\s*)\|(?=\s*-{2,})", "|\n|", out)
+    # "... | |---" → newline before separator row (repeat: multi-col separators)
+    for _ in range(6):
+        nxt = re.sub(r"\|(\s*)\|(?=\s*-{2,})", "|\n|", out)
+        if nxt == out:
+            break
+        out = nxt
     # After a separator row, force newline before the next "| cell"
     out = re.sub(
         r"((?:\|[\s:-]+)+\|)[ \t]+\|",
@@ -903,17 +907,35 @@ def _normalize_student_markdown(text: str) -> str:
         out,
     )
     # Consecutive data rows smashed: "| a | b | | c | d |" (no --- between)
-    out = re.sub(
-        r"\|[ \t]*\|(?=[ \t]*(?!-{2,})[^|\n])",
-        "|\n|",
-        out,
-    )
+    for _ in range(8):
+        nxt = re.sub(
+            r"\|[ \t]*\|(?=[ \t]*(?!-{2,})[^|\n])",
+            "|\n|",
+            out,
+        )
+        if nxt == out:
+            break
+        out = nxt
+    # One-line tables: insert newlines before every "| Col" after the first pipe-row
+    # when a header+sep+row are jammed (heuristic: long line with ≥3 pipe groups + ---).
+    def _break_oneline_table(m: re.Match[str]) -> str:
+        line = m.group(0)
+        if line.count("|") < 8 or "---" not in line:
+            return line
+        # Split before separator clusters and before each subsequent row-ish "| Word"
+        line = re.sub(r"\|\s*(\|?\s*-{2,})", r"|\n|\1", line)
+        line = re.sub(r"\|(\s*-{2,}[^|\n]*)\|\s*\|", r"|\1|\n|", line)
+        return line
+
+    out = re.sub(r"^[^\n]*\|[^\n]*---[^\n]*\|[^\n]*$", _break_oneline_table, out, flags=re.M)
     # Remove accidental blank lines inside a pipe-table block (GFM smash)
     out = re.sub(r"(\|[^\n]*\|)\n[ \t]*\n+(?=\|)", r"\1\n", out)
     # Ensure a blank line before a table that starts right after prose
     out = re.sub(r"([^\n|])\n(\|[^\n]*\|)", r"\1\n\n\2", out)
     # Collapse 3+ blank lines outside tables
     out = re.sub(r"\n{3,}", "\n\n", out)
+    # Prefer unicode inequality if model wrote words in tables
+    out = out.replace("Less than or equal to", "≤").replace("less than or equal to", "≤")
     return out.strip() + ("\n" if text.endswith("\n") else "")
 
 

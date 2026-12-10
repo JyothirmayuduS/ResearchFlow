@@ -24,21 +24,27 @@ If `AI_MODE` is unset: any configured LLM key → `live`; otherwise `fixture`.
 
 Unset `ORCHESTRATION_MODE` or set `ORCHESTRATION_MODE=debate` (aliases: `critique`, `quality`, …). **Never first-wins.**
 
-### Default — all models → grab best points → critique → revise (`DEBATE_STRATEGY=critique`)
+### Default — multi-draft → judge → critique → revise (`DEBATE_STRATEGY=critique`)
+
+This is the **debate v6** path that scored ~9.0 on the soil/LoRa rematch (ahead of ensemble v7’s ~8.0–8.3).
 
 1. **Multi-draft** — every configured free provider answers (wait for all within `DEBATE_COLLECT_TIMEOUT_SEC`).
-2. **Ensemble merge** — synthesizer grabs the strongest points from **all** drafts (novelty, metrics, ablation, farm realism) into one draft.
-3. **Critique** — different free provider scores at a Claude+ bar (named soils, ≤3% gravimetric-class accuracy, cost/fault targets).
+2. **Judge** — pick the single strongest draft (novelty honesty + metrics + ablation). Never first-wins.
+3. **Critique** — different free provider scores at a Claude-level bar.
 4. **Revise** — one denser ResearchFlow reply.
-5. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=ensemble;drafts=…;merged=…;critic=…;revise=…` (never keys).
+5. **`_meta`** — `orchestration=debate`, `roles_contributed=strategy=critique;drafts=…;chosen=…;critic=…;revise=…` (never keys).
 
-Hard research rules are baked into drafts/merge/critic/revise: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility.
+Hard research rules: stack ≠ contribution, falsifiable metrics, ablation, multi-soil field credibility.
 
-Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_MERGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
+Optional pins: `DEBATE_DRAFT_PROVIDER`, `DEBATE_JUDGE_PROVIDER`, `DEBATE_CRITIC_PROVIDER`, `DEBATE_REVISE_PROVIDER`.
+
+### Opt-in — ensemble best-points (`DEBATE_STRATEGY=ensemble`)
+
+All drafts → merge best points → critique → revise. Checklist-heavy; default remains judge→critique→revise for coaching quality. Pin: `DEBATE_MERGE_PROVIDER`.
 
 ### Legacy — merge only (`DEBATE_STRATEGY=merge` / `merge_only`)
 
-All providers answer → synthesizer merges (no critique pass). Prefer default critique/ensemble for quality.
+All providers answer → synthesizer merges (no critique pass). Prefer default critique for quality.
 
 On critic/revise failure, returns the chosen draft. On full failure, falls back to **cascade** (not race) when `ORCHESTRATION_FALLBACK_CASCADE=true`.
 

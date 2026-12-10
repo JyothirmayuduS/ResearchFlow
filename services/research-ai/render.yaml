@@ -1,5 +1,7 @@
 # Optional one-click style config for Render (or similar).
-# Default quality path: ORCHESTRATION_MODE=debate (multi-draft→judge→critique→revise).
+# Default quality path: ORCHESTRATION_MODE=debate + DEBATE_STRATEGY=critique
+# (multi-draft→judge→critique→revise — debate v6).
+# Opt-in ensemble: DEBATE_STRATEGY=ensemble (merge best points).
 # First-wins race is opt-in only: ORCHESTRATION_MODE=race.
 # Opt-in panel: ORCHESTRATION_MODE=panel + OPENROUTER_API_KEY and/or HF_TOKEN.
 services:
@@ -20,6 +22,8 @@ services:
       - key: DEBATE_STRATEGY
         value: critique
       - key: DEBATE_DRAFT_PROVIDER
+        sync: false
+      - key: DEBATE_JUDGE_PROVIDER
         sync: false
       - key: DEBATE_MERGE_PROVIDER
         sync: false

@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v7-lit-retrieval"
+PROMPT_VERSION = "idea-analyst-v7-lit-abstract-verify"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -203,10 +203,16 @@ RESEARCH_QUALITY_RULES = (
     "Use °C and % as plain text — never LaTeX.\n"
     "8) Hardware honesty: never invent sensor modalities or units the student did not "
     "name (no upgrading capacitive→impedance; salinity in dS/m or µS/cm, not 'ppm EC').\n"
-    "9) CITATION HONESTY: never invent papers, DOIs, authors, or years. You MAY cite "
-    "titles/DOIs from the RETRIEVED LITERATURE block when provided. If retrieval is empty, "
-    "give Scholar/OpenAlex/IEEE search queries instead of fake citations. Do not name "
-    "providers or API keys.\n"
+    "9) CITATION HONESTY (critical): never invent papers, DOIs, authors, or years. "
+    "You MAY cite titles/DOIs from the RETRIEVED LITERATURE block when provided. "
+    "ABSTRACT-ONLY METRICS: numerical accuracy/RMSE/R²/MAE/methods may be attributed to "
+    "a retrieved paper ONLY if that exact figure or method is written in its abstract "
+    "snippet. If the abstract does not state the metric, write "
+    "'abstract does not report <metric> — verify full text' and do NOT invent a number. "
+    "Never attach Random Forest / XGBoost / ablation results to a paper unless the "
+    "snippet says so. Prefer more honest 'typical ranges + search queries' over "
+    "looks-sourced-but-wrong tables. If retrieval is empty, give Scholar/OpenAlex/IEEE "
+    "search queries instead of fake citations. Do not name providers or API keys.\n"
     "10) Never paste prompt instructions, schema hints, or template meta-text into the "
     "student reply. Only write the coaching answer itself.\n"
 )
@@ -222,7 +228,9 @@ ADAPTIVE_COACHING = (
     "explain enabling stack separately.\n"
     "When (and only when) the ask involves implement/write-a-paper/literature: use "
     "RETRIEVED LITERATURE for prior accuracy/methods/gaps/refs; recommend targets; "
-    "propose what to implement and how to collect data; list retrieved papers with DOI.\n"
+    "propose what to implement and how to collect data; list retrieved papers with DOI. "
+    "Attribute RMSE/methods only from each paper's abstract snippet; otherwise say "
+    "verify full text. Never fabricate metrics onto real DOIs.\n"
     "When moisture sensing accuracy is discussed: prefer falsifiable VWC RMSE vs "
     "gravimetric (≤3%, stretch ≤2%), baselines/ablation, multi-soil credibility.\n"
     "End with at most one optional clarifying question.\n"
@@ -245,7 +253,9 @@ CRITIQUE_SCHEMA = (
     "Cap novelty_sentence_purity at 5 if a novelty sentence contains LoRa/cost/edge/TinyML/"
     "battery when uniqueness is discussed. For paper/lit asks, demand use of retrieved "
     "papers (or honest search queries), gaps, datasets, and non-fabricated refs. "
-    "revision_priorities ordered by impact."
+    "Cap literature_use at 4 if the draft attributes RMSE/R²/methods to a retrieved "
+    "paper when that claim is NOT present in the abstract snippet (looks-sourced-but-wrong). "
+    "Prefer 'verify full text' honesty. revision_priorities ordered by impact."
 )
 
 JUDGE_SCHEMA = (
@@ -1148,7 +1158,10 @@ def _llm_json_debate_critique(
         "sentence with ZERO LoRa/cost/edge/TinyML/battery words. "
         "List keep_points, drop_points, revision_priorities (impact order). "
         "If literature/paper/implement is in scope, require using retrieved papers "
-        "(or honest search queries), gaps, datasets, and citation honesty."
+        "(or honest search queries), gaps, datasets, and citation honesty. "
+        "CRITICAL: if the draft assigns RMSE/R²/methods to a paper but those numbers "
+        "are not in that paper's abstract snippet, mark it as a top revision_priority "
+        "and put the invented metrics in drop_points."
     )
     try:
         critique_payload, critic_model = _call_provider(
@@ -1175,8 +1188,11 @@ def _llm_json_debate_critique(
         "Write like Claude coaching a student: clear markdown, real tables when useful, "
         "deep WHY explanations. Answer the student's actual question — never force an "
         "unrelated uniqueness/paper template. "
-        "When literature is provided, ground prior work / methods / refs in those papers "
-        "only. Incorporate keep_points and revision_priorities; remove drop_points. "
+        "When literature is provided, cite those titles/DOIs only. Attribute accuracy "
+        "numbers and methods ONLY when the abstract snippet states them; otherwise write "
+        "'abstract does not report <metric> — verify full text' and keep typical-range "
+        "guidance separate from per-paper claims. Never invent RMSE onto a real DOI. "
+        "Incorporate keep_points and revision_priorities; remove drop_points. "
         "Clarity for students > brevity."
     )
     revise_user = (
@@ -1187,8 +1203,10 @@ def _llm_json_debate_critique(
         "Produce ONE improved final JSON matching the required student-facing schema. "
         "The reply (if present) must directly answer the student ask with adaptive "
         "markdown structure. Use retrieved literature when the ask needs prior work / "
-        "refs / methods — cite only those titles/DOIs. Never smash tables onto one line. "
-        "Never paste instruction meta-text."
+        "refs / methods — cite only those titles/DOIs. "
+        "For each cited paper: if the abstract snippet lacks a VWC RMSE (or other "
+        "metric), say verify full text — do not invent one. "
+        "Never smash tables onto one line. Never paste instruction meta-text."
     )
     try:
         revised, revise_model = _call_provider(
@@ -1300,7 +1318,10 @@ def _llm_json_debate_ensemble(
         "sentence with ZERO LoRa/cost/edge/TinyML/battery words. "
         "List keep_points, drop_points, revision_priorities (impact order). "
         "If literature/paper/implement is in scope, require using retrieved papers "
-        "(or honest search queries), gaps, datasets, and citation honesty."
+        "(or honest search queries), gaps, datasets, and citation honesty. "
+        "CRITICAL: if the draft assigns RMSE/R²/methods to a paper but those numbers "
+        "are not in that paper's abstract snippet, mark it as a top revision_priority "
+        "and put the invented metrics in drop_points."
     )
     try:
         critique_payload, critic_model = _call_provider(
@@ -1326,8 +1347,11 @@ def _llm_json_debate_ensemble(
         "retrieval. Write like Claude coaching a student: clear markdown, real tables "
         "when useful, deep WHY explanations. Answer the student's actual question — "
         "never force an unrelated uniqueness/paper template. "
-        "When literature is provided, ground prior work / methods / refs in those papers "
-        "only. Incorporate keep_points and revision_priorities; remove drop_points. "
+        "When literature is provided, cite those titles/DOIs only. Attribute accuracy "
+        "numbers and methods ONLY when the abstract snippet states them; otherwise write "
+        "'abstract does not report <metric> — verify full text' and keep typical-range "
+        "guidance separate from per-paper claims. Never invent RMSE onto a real DOI. "
+        "Incorporate keep_points and revision_priorities; remove drop_points. "
         "Clarity for students > brevity."
     )
     revise_user = (
@@ -1338,8 +1362,10 @@ def _llm_json_debate_ensemble(
         "Produce ONE improved final JSON matching the required student-facing schema. "
         "The reply (if present) must directly answer the student ask with adaptive "
         "markdown structure. Use retrieved literature when the ask needs prior work / "
-        "refs / methods — cite only those titles/DOIs. Never smash tables onto one line. "
-        "Never paste instruction meta-text."
+        "refs / methods — cite only those titles/DOIs. "
+        "For each cited paper: if the abstract snippet lacks a VWC RMSE (or other "
+        "metric), say verify full text — do not invent one. "
+        "Never smash tables onto one line. Never paste instruction meta-text."
     )
     try:
         revised, revise_model = _call_provider(
@@ -1685,7 +1711,8 @@ CHAT_SCHEMA = (
     "Directly answer the student's latest message about THEIR idea. "
     "Adapt structure to THEIR question and domain — never a fixed section template. "
     "When literature is retrieved, cite those papers with titles/years/DOIs and do not "
-    "invent other citations. "
+    "invent other citations. Attribute RMSE/methods only from each paper's abstract "
+    "snippet; otherwise say verify full text. "
     "End with at most 1 optional follow-up."
 )
 
@@ -1707,7 +1734,8 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
         f"Student's latest message:\n{req.user_message}\n\n"
         f"{lit_block}\n\n"
         "Answer that message helpfully and specifically. Adapt structure to THEIR ask — "
-        "never a fixed uniqueness/paper template. Cite retrieved papers only. "
+        "never a fixed uniqueness/paper template. Cite retrieved papers only; "
+        "attribute metrics only from abstract snippets or say verify full text. "
         "If this is the first assistant turn, welcome the idea and invite follow-ups."
     )
     system = (
@@ -1822,7 +1850,8 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         "Answer that message like Claude/ChatGPT for a student: clear markdown, real "
         "tables, and deep explanations of WHY. If this is the first assistant turn, "
         "welcome the idea, explain what is interesting as research, and invite follow-ups. "
-        "Cite retrieved papers only; never invent citations."
+        "Cite retrieved papers only; never invent citations. "
+        "If an abstract snippet lacks a metric, say verify full text — do not invent RMSE."
     )
     try:
         raw = _llm_json(

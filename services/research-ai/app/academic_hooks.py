@@ -100,8 +100,11 @@ _TOPIC_NEG = (
     "pywbm",
     "indian agriculture review",
     "image-based soil",
+    "image-based machine learning",
+    "image-based",
     "hyperspectral imaging",
     "remote sensing of soil",
+    "satellite-derived soil",
     "tensiometer network",
     "blockchain",
     "smart city survey",
@@ -311,7 +314,10 @@ _METHOD_CATALOG: tuple[tuple[str, str], ...] = (
     ("neural network", "neural network"),
     ("mlp", "MLP"),
     ("lstm", "LSTM"),
+    ("temporal convolutional", "TCN"),
+    ("tcn", "TCN"),
     ("cnn", "CNN"),
+    ("nlms", "NLMS"),
     ("tinyml", "TinyML"),
     ("linear regression", "linear regression"),
     ("multiple linear regression", "multiple linear regression"),
@@ -328,37 +334,45 @@ _METHOD_CATALOG: tuple[tuple[str, str], ...] = (
 )
 
 
-def _methods_near(text: str, center: int, *, radius: int = 90) -> list[str]:
-    """Return method labels nearest to a metric span (closest first, not catalog order)."""
-    lo = max(0, center - radius)
-    hi = min(len(text), center + radius)
-    window = text[lo:hi].lower()
-    # Offset of metric start inside the window.
-    local_center = center - lo
-    scored: list[tuple[int, int, str]] = []  # (distance, needle_len desc, label)
-    seen_labels: set[str] = set()
-    for needle, label in _METHOD_CATALOG:
-        start = 0
-        while True:
-            idx = window.find(needle, start)
-            if idx < 0:
+def _methods_near(text: str, center: int, *, radius: int = 140) -> list[str]:
+    """Return method labels nearest to a metric span (closest first, not catalog order).
+
+    Tries ``radius`` first; if nothing is found, widens once to 2×radius so distant
+    method mentions (common in PPG abstracts) still label the metric without
+    inventing a pairing from the global method inventory.
+    """
+    def _scan(rad: int) -> list[str]:
+        lo = max(0, center - rad)
+        hi = min(len(text), center + rad)
+        window = text[lo:hi].lower()
+        local_center = center - lo
+        scored: list[tuple[int, int, str]] = []
+        seen_labels: set[str] = set()
+        for needle, label in _METHOD_CATALOG:
+            start = 0
+            while True:
+                idx = window.find(needle, start)
+                if idx < 0:
+                    break
+                dist = abs(idx - local_center)
+                if idx + len(needle) <= local_center:
+                    dist = max(0, dist - 5)
+                scored.append((dist, -len(needle), label))
+                start = idx + 1
+        scored.sort()
+        found: list[str] = []
+        for _, __, label in scored:
+            if label in seen_labels:
+                continue
+            seen_labels.add(label)
+            found.append(label)
+            if len(found) >= 3:
                 break
-            # Distance from method mention to metric; prefer mentions before the metric.
-            dist = abs(idx - local_center)
-            # Slight preference for the mention immediately preceding the metric.
-            if idx + len(needle) <= local_center:
-                dist = max(0, dist - 5)
-            scored.append((dist, -len(needle), label))
-            start = idx + 1
-    scored.sort()
-    found: list[str] = []
-    for _, __, label in scored:
-        if label in seen_labels:
-            continue
-        seen_labels.add(label)
-        found.append(label)
-        if len(found) >= 3:
-            break
+        return found
+
+    found = _scan(radius)
+    if not found:
+        found = _scan(radius * 2)
     return found
 
 
@@ -390,15 +404,21 @@ def extract_abstract_metrics(abstract: str) -> list[str]:
         r"(?:R\s*²|R2|R\^2|coefficient of determination)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(\d+(?:\.\d+)?)",
         r"(?:MAE|mean absolute error)\s*(?:of|[=:]|was|were)?\s*"
-        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(%|percent|m³/m³|cm³/cm³|µg/m³|bpm|pp)?",
+        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(%|percent|m³/m³|cm³/cm³|µg/m³|bpm|BPM|pp)?",
+        # Parenthetical acronym then value: "mean absolute error (MAE) to 7.1 ± 1.3 BPM"
+        r"(?:mean absolute error|root[- ]mean[- ]square(?:d)? error)\s*\(\s*(?:MAE|RMSE)\s*\)\s*"
+        r"(?:of|[=:]|was|were|to|at)?\s*[≈~]?\s*(\d+(?:\.\d+)?)"
+        r"(?:\s*[±]\s*\d+(?:\.\d+)?)?\s*(%|percent|bpm|BPM|pp)?",
         r"(?:MAPE)\s*(?:of|[=:]|was|were|below|under)?\s*[≈~]?\s*(\d+(?:\.\d+)?)\s*%?",
         r"(?:accuracy|classification accuracy)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(\d+(?:\.\d+)?)\s*%",
         r"(?:\br\b|correlation(?:\s+coefficient)?)\s*(?:of|[=:]|was|were)?\s*"
         r"[≈~]?\s*(0?\.\d+|\d+\.\d+)",
-        # Heart-rate / PPG style: "MAE of 2.1 bpm"
+        # Heart-rate / PPG style: "MAE of 2.1 bpm" / "MAE) of 0.93 bpm"
+        r"(?:MAE|RMSE)\)?\s*(?:of|[=:]|was|were|to)?\s*"
+        r"[≈~]?\s*(\d+(?:\.\d+)?)(?:\s*[±]\s*\d+(?:\.\d+)?)?\s*(?:bpm|BPM)",
         r"(?:error|mae|rmse)\s*(?:of|[=:]|was|were)?\s*"
-        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*bpm",
+        r"[≈~]?\s*(\d+(?:\.\d+)?)\s*(?:bpm|BPM)",
     ]
     spans: list[tuple[int, int]] = []
     for pat in patterns:
@@ -537,11 +557,16 @@ def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> 
             score += 1.5
         # Off-topic soil-adjacent work that hijacks retrieval.
         if "image-based" in blob or "ginseng" in blob or "landsat" in blob:
-            score -= 6.0
+            score -= 12.0
+        if "satellite-derived" in blob or "remote sensing" in blob:
+            score -= 8.0
         if "organic carbon" in blob or "water balance" in blob:
-            score -= 5.0
+            score -= 8.0
         if "tensiometer" in blob and "capacitive" not in blob and "fdr" not in blob:
             score -= 3.0
+        # Prefer in-situ / probe / capacitive sensing over vision models.
+        if any(k in blob for k in ("capacitive", "fdr", "tdr", "probe", "gravimetric", "dielectric")):
+            score += 3.0
     if domain == "air":
         if "calibration" in blob and ("pm" in blob or "air" in blob or "particle" in blob):
             score += 3.0
@@ -1111,9 +1136,13 @@ def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str
     weak = [p for p in ranked if 0.5 <= float(p.get("relevance") or 0) < 3.0]
     junk = [p for p in ranked if float(p.get("relevance") or 0) < 0.5]
     if len(on_topic) >= max(3, limit // 2):
-        ranked = on_topic + weak  # junk dropped when on-topic pool is healthy
+        # Healthy on-topic pool: drop weak/junk even if they have metrics
+        # (metric-rich off-topic vision/remote-sensing papers used to crowd out probes).
+        ranked = on_topic
     elif len(on_topic) + len(weak) >= 3:
-        ranked = on_topic + weak + junk[:2]
+        ranked = on_topic + weak + junk[:1]
+    else:
+        ranked = on_topic + weak + junk
     # Prefer papers that have BOTH metrics and methods, then metrics, then methods.
     both = [p for p in ranked if p.get("extracted_metrics") and p.get("extracted_methods")]
     metrics_only = [

@@ -34,7 +34,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v6-debate-student-md"
+PROMPT_VERSION = "idea-analyst-v6-novelty-paper-coach"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -170,9 +170,14 @@ DEBATE_SYNTHESIS_ORDER: tuple[ProviderId, ...] = (
 # Shared research-coach discipline — aim to beat Claude/ChatGPT on uniqueness turns.
 RESEARCH_QUALITY_RULES = (
     "HARD RESEARCH RULES (never violate):\n"
-    "1) Enabling stack ≠ contribution. LoRa, edge ML, TinyML, low cost, and "
-    "'smallholder focus' are the STACK — force ONE novelty claim in a single sentence; "
-    "treat everything else as enabling, not the contribution.\n"
+    "1) NOVELTY-SENTENCE PURITY (critical): the novelty claim must be ONE sentence that "
+    "names ONLY the research contribution. FORBIDDEN inside that sentence: LoRa, LoRaWAN, "
+    "NB-IoT, Wi-Fi, edge ML, TinyML, MCU brand, dollar cost, 'low-cost', 'smallholder', "
+    "battery life, or packet delivery. Those belong in a FOLLOWING paragraph labeled as "
+    "the enabling stack. Good example: 'On-device calibration and drift correction that "
+    "makes a cheap capacitive probe approach commercial VWC accuracy across multiple "
+    "Indian soil types without per-field lab recalibration.' Bad example: 'A <$10 "
+    "LoRa TinyML node achieving ≤3% RMSE…'\n"
     "2) Accuracy must be falsifiable. Prefer VWC RMSE vs oven-dry/gravimetric truth "
     "(target ≤3%, stretch ≤2%). Include drift over weeks and what baseline must be beaten "
     "(raw sensor and/or per-soil linear/polynomial). Avoid vague '≤5% vs some reference'.\n"
@@ -189,47 +194,74 @@ RESEARCH_QUALITY_RULES = (
     "what goes wrong if they skip it, and how a reviewer will attack it. Prefer short "
     "paragraphs over bare bullet dumps. Sound like a patient ChatGPT/Claude coach.\n"
     "7) MARKDOWN FORMATTING (critical): use real headings (## / ###), blank lines between "
-    "sections, and REAL multiline pipe tables. Every table MUST look like:\n"
-    "   blank line\n"
-    "   | Metric | Target |\n"
-    "   | --- | --- |\n"
-    "   | … | … |\n"
-    "   blank line\n"
-    "Never smash an entire table onto one line. Use °C and % as plain text — never LaTeX.\n"
+    "sections, and REAL multiline pipe tables. Never smash an entire table onto one line. "
+    "Use °C and % as plain text — never LaTeX.\n"
     "8) Hardware honesty: never invent sensor modalities or units the student did not "
     "name (no upgrading capacitive→impedance; salinity in dS/m or µS/cm, not 'ppm EC').\n"
-    "9) Never invent citations. Do not name providers or API keys.\n"
+    "9) CITATION HONESTY: never invent papers, DOIs, authors, or years. Prefer describing "
+    "well-known research lines and telling the student to verify on Google Scholar/IEEE. "
+    "If you name a paper, you must be confident it exists; otherwise write "
+    "'representative line of work (verify)' without a fake citation. Do not name providers "
+    "or API keys.\n"
+    "10) Never paste prompt instructions, schema hints, or template meta-text into the "
+    "student reply (e.g. do not write 'One-sentence novelty claim (NOT the enabling stack)'). "
+    "Only write the coaching answer itself.\n"
 )
 
 STUDENT_REPLY_SHAPE = (
     "For uniqueness/accuracy questions, structure the student-facing markdown reply as:\n"
     "## What is actually unique\n"
-    "One-sentence novelty claim (NOT the enabling stack). Then 2–4 sentences explaining "
-    "what most agri-IoT projects already do, why LoRa/edge/cost alone are not enough, "
-    "and what YOUR contribution must be instead.\n"
+    "**Novelty claim (one pure sentence):** contribution ONLY — no LoRa/cost/edge/battery "
+    "words in this sentence. Then 2–4 sentences: what typical agri-IoT already does, "
+    "why the stack is enabling not novel, and what YOUR contribution must be.\n"
     "## Accuracy targets\n"
-    "A real multiline markdown table (Metric | Target | Baseline to beat), then a short "
-    "paragraph explaining why ≤3% VWC RMSE vs oven-dry gravimetric is the bar.\n"
+    "A real multiline markdown table (Metric | Target | Baseline to beat), then WHY ≤3% "
+    "VWC RMSE vs oven-dry gravimetric is the bar.\n"
     "## What makes the result credible\n"
-    "Short paragraphs (not a naked checklist) covering named soils, wet-dry cycles, "
-    "temp/salinity sweep, multi-week field trial, and ablation — each with a WHY.\n"
+    "Short paragraphs covering named soils, wet-dry cycles, temp/salinity sweep, "
+    "multi-week field trial, and ablation — each with a WHY.\n"
     "## Resource & reliability targets\n"
-    "Compact bullets or a small table for RAM, battery, unit cost, packet delivery, "
-    "fault detection when hardware is relevant.\n"
+    "Compact table for RAM, battery, unit cost, packet delivery, fault detection when relevant.\n"
     "## One clarifying question\n"
-    "A single optional follow-up that helps them choose an angle — no invented hardware.\n"
+    "A single optional follow-up — no invented hardware.\n"
+    "\n"
+    "For implement / write-a-paper questions, ALSO use this structure (in addition to purity):\n"
+    "## Prior accuracy in the literature (typical ranges)\n"
+    "Table of what prior work usually reports (raw capacitive error, commercial probes, "
+    "calibrated low-cost probes) — ranges OK; mark uncertain numbers as approximate; "
+    "do not invent specific paper results.\n"
+    "## Where you should target\n"
+    "Clear recommendation (e.g. ≤3% VWC RMSE vs gravimetric, stretch ≤2%) and WHY.\n"
+    "## Models / methods used in prior publications\n"
+    "What people typically use (linear/polynomial calibration, ANN/RF/SVM, TinyML on MCU) "
+    "and which are realistic on-node vs cloud.\n"
+    "## What prior work usually misses (your gap)\n"
+    "Multi-soil transfer, drift, salinity/temp, field weeks, ablation, fault detection, etc.\n"
+    "## What you should implement\n"
+    "Concrete build + experiment plan for a student paper (hardware + firmware + protocol).\n"
+    "## Datasets & how to collect them\n"
+    "Public options if any (name only if confident) PLUS how to build your own gravimetric "
+    "dataset (soils, wet-dry cycles, labels).\n"
+    "## Prior publications summary & how to find references\n"
+    "Summarize the research lines (capacitive soil moisture calibration; LoRa agri sensing; "
+    "edge TinyML irrigation). Give Scholar search queries. Only list specific citations you "
+    "are sure exist; otherwise say verify — never fabricate DOIs.\n"
 )
 
 CRITIQUE_SCHEMA = (
-    'Shape: {"novelty_honesty":0-10,"metric_rigor":0-10,"baseline_ablation":0-10,'
+    'Shape: {"novelty_honesty":0-10,"novelty_sentence_purity":0-10,'
+    '"metric_rigor":0-10,"baseline_ablation":0-10,'
     '"methodology":0-10,"farm_realism":0-10,"signal_density":0-10,'
+    '"paper_readiness":0-10,'
     '"strengths":[string],"weaknesses":[string],"missing":[string],'
     '"keep_points":[string],"drop_points":[string],"revision_priorities":[string],'
     '"forced_novelty_claim":string,"accuracy_targets_fix":string,'
     '"score":1-10,"notes":string} . '
-    "Score harshly like a top research coach (Claude-level bar). Penalize treating "
-    "LoRa/edge/cost as uniqueness. Demand ≤3% VWC RMSE-class targets, baselines, "
-    "ablation, and multi-soil credibility. revision_priorities ordered by impact."
+    "Score harshly like a top research coach (Claude-level bar). Cap novelty_sentence_purity "
+    "at 5 if the novelty sentence contains LoRa/cost/edge/TinyML/battery. Penalize treating "
+    "stack as uniqueness. Demand ≤3% VWC RMSE-class targets, baselines, ablation, multi-soil "
+    "credibility. For paper/implement asks, demand prior-accuracy ranges, gaps, datasets, "
+    "and honest (non-fabricated) reference guidance. revision_priorities ordered by impact."
 )
 
 JUDGE_SCHEMA = (
@@ -1074,9 +1106,12 @@ def _llm_json_debate_critique(
     critic_user = (
         f"Original student request / context:\n{user}\n\n"
         f"Draft JSON:\n{json.dumps(draft_raw, ensure_ascii=False)}\n\n"
-        "Score the draft harshly. Write forced_novelty_claim (one sentence) and "
+        "Score the draft harshly. Write forced_novelty_claim as ONE PURE contribution "
+        "sentence with ZERO LoRa/cost/edge/TinyML/battery words. Write "
         "accuracy_targets_fix the revision must include. "
-        "List keep_points, drop_points, revision_priorities (impact order)."
+        "List keep_points, drop_points, revision_priorities (impact order). "
+        "If the student asked about implementing or writing a paper, also flag missing "
+        "prior-accuracy ranges, literature gaps, datasets, and citation honesty."
     )
     try:
         critique_payload, critic_model = _call_provider(
@@ -1113,8 +1148,12 @@ def _llm_json_debate_critique(
         f"Critique JSON:\n{json.dumps(critique_payload, ensure_ascii=False)}\n\n"
         "Produce ONE improved final JSON matching the required student-facing schema. "
         "The reply field (if present) MUST be student-readable markdown with ## headings, "
-        "a REAL multiline accuracy table (newline after every row), and short teaching "
-        "paragraphs after each section so a student understands WHY — not just WHAT. "
+        "REAL multiline tables, and teaching paragraphs. "
+        "forced_novelty_claim / opening novelty sentence MUST be contribution-pure "
+        "(no LoRa/cost/edge/TinyML/battery words in that sentence). "
+        "If the student asked implement/write-a-paper, follow the paper sections in "
+        "STUDENT_REPLY_SHAPE (prior accuracy, target, prior models, gaps, implement plan, "
+        "datasets, reference-finding guidance — no fabricated citations). "
         "Follow STUDENT_REPLY_SHAPE. Never smash tables onto one line."
     )
     try:
@@ -1594,12 +1633,16 @@ CHAT_SCHEMA = (
     "reply MUST be a ChatGPT/Claude-quality student coaching answer in GitHub-flavored "
     "markdown: ## headings, short teaching paragraphs, and REAL multiline pipe tables "
     "(newline after every table row — never one smashed line). "
+    "Novelty claim sentence MUST be contribution-pure (no LoRa/cost/edge/TinyML/battery "
+    "words in that one sentence; put stack in the next paragraph). "
     "Explain deeply enough that an undergrad understands WHY each target/protocol matters. "
     "Directly answer the student's latest message about THEIR idea. "
-    "When they ask about uniqueness/novelty: ONE contribution sentence (stack≠contribution), "
-    "framing vs typical agri-IoT, falsifiable accuracy table (prefer ≤3% VWC RMSE vs "
-    "gravimetric for soil moisture), baselines/ablation, credibility protocol "
-    "(named soils, field weeks), then at most 1 optional follow-up."
+    "When they ask uniqueness/accuracy: pure novelty + framing + accuracy table "
+    "(prefer ≤3% VWC RMSE vs gravimetric) + ablation + credibility. "
+    "When they ask implement/write-a-paper: also cover prior accuracy ranges, where to "
+    "target, models/methods from prior work, what papers usually miss, what to implement, "
+    "datasets/collection plan, and how to find real references — NEVER fabricate citations. "
+    "End with at most 1 optional follow-up."
 )
 
 

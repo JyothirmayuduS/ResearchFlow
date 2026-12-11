@@ -177,16 +177,40 @@ AIR_ACCURACY_PRIORS = (
     "baselines expose overfit models.\n"
 )
 
+PPG_ACCURACY_PRIORS = (
+    "COACHING ACCURACY PRIORS (not retrieved per-paper claims — label as coaching "
+    "targets; never attach these numbers to a DOI):\n"
+    "- Wearable PPG heart-rate under motion: raw MAE is often several bpm worse than "
+    "at rest. A publishable target is typically mid-single-digit bpm MAE vs ECG with "
+    "subject-held-out validation, reported separately for walk and jog.\n"
+    "- Motion-artifact robust pipelines usually need IMU fusion. Resting-only numbers "
+    "overstate field performance. SPC running benchmarks and PPG-DaLiA daily-activity "
+    "numbers are not interchangeable.\n"
+)
+
 GENERAL_ACCURACY_PRIORS = (
     "COACHING ACCURACY PRIORS (not retrieved per-paper claims — label as coaching "
     "targets; never attach these numbers to a DOI):\n"
-    "- Wearable PPG heart-rate under motion: raw MAE often several bpm worse than "
-    "rest; publishable target typically ≤3–5 bpm MAE vs ECG reference with subject- "
-    "held-out validation (verify full text of any paper you cite).\n"
-    "- Motion-artifact robust pipelines usually need IMU fusion + activity-aware "
-    "windows; resting-only numbers overstate field performance.\n"
-    "- For other sensing modalities: state a falsifiable reference-instrument metric "
-    "and separate coaching targets from per-paper abstract numbers; never invent DOIs.\n"
+    "- State a falsifiable metric in THIS idea's units against the reference the "
+    "student can actually collect. Separate coaching targets from per-paper abstract "
+    "numbers. Never invent DOIs.\n"
+    "- Prefer a held-out split that matches the claim (new subjects, sites, or time), "
+    "and name the simple baseline the method must beat.\n"
+)
+
+PPG_DATASET_PACK = (
+    "FREE DATASETS (name these in the student reply; verify access terms; still collect "
+    "your own wristband recordings against a chest reference):\n"
+    "1. PPG-DaLiA — https://archive.ics.uci.edu/dataset/495/ppg+dalia "
+    "(wrist PPG + accelerometer, daily activities; good for pretraining and "
+    "leave-one-subject-out checks, not a clean walk/jog protocol on your sensor).\n"
+    "2. PhysioNet Wrist PPG During Exercise — https://physionet.org/content/wrist/ "
+    "(treadmill walk/jog with chest ECG; closest public match to a walk/jog study).\n"
+    "3. IEEE SPC 2015 wrist PPG — search the original IEEE Signal Processing Cup 2015 "
+    "release (running benchmark used by classical TROIKA/JOSS papers; small subject set).\n"
+    "4. Collect your own: several subjects, walk and jog at more than one speed, "
+    "synchronized chest-strap ECG, strap tightness and motion notes, subject-held-out "
+    "evaluation. Report walk and jog separately.\n"
 )
 
 # Back-compat alias used by older imports/tests.
@@ -475,8 +499,7 @@ def detect_domain(query: str) -> DomainId:
             "gravimetric",
             "irrigation",
             "capacitive soil",
-            "farm",
-            "agriculture",
+            "soil sensor",
         )
         if k in low
     )
@@ -612,6 +635,14 @@ def _openalex_mailto() -> str:
     )
 
 
+def _is_ppg_idea(query: str) -> bool:
+    low = (query or "").lower()
+    return any(
+        k in low
+        for k in ("ppg", "photoplethysmograph", "heart rate", "heart-rate", "wearable hr")
+    )
+
+
 def accuracy_priors_for_query(query: str) -> str:
     """Domain coaching priors — safe when retrieval is empty or abstracts lack metrics."""
     if not should_include_dataset_pack(query):
@@ -621,6 +652,8 @@ def accuracy_priors_for_query(query: str) -> str:
         return SOIL_ACCURACY_PRIORS
     if domain == "air":
         return AIR_ACCURACY_PRIORS
+    if _is_ppg_idea(query):
+        return PPG_ACCURACY_PRIORS
     return GENERAL_ACCURACY_PRIORS
 
 
@@ -1061,11 +1094,9 @@ def _focused_queries_for_domain(domain: DomainId) -> list[str]:
             "indoor air quality low-cost sensor neural network OR TinyML calibration",
             "low-cost PM2.5 sensor calibration RMSE collocation humidity correction",
         ]
-    return [
-        "low-cost sensor machine learning calibration RMSE Random Forest",
-        "edge TinyML sensor calibration accuracy RMSE",
-        "IoT sensor drift compensation RMSE R2",
-    ]
+    # Do not inject a generic sensor-calibration query for unrelated ideas.
+    # Those queries pulled soil-moisture papers into wearable and other asks.
+    return []
 
 
 def _modality_queries(query: str) -> list[str]:
@@ -1085,12 +1116,52 @@ def _modality_queries(query: str) -> list[str]:
     return []
 
 
+_IDEA_STOP = frozenset(
+    """
+    about after again also been being both could does doing each from have having
+    here into just more most only other over same some such than that their them
+    then there these they this those through under until very were what when where
+    which while will with would your you are was were the and for not but
+    want build using compare against reference student project final year
+    undergraduate undergrad research paper write please coach mentor help
+    literature previous papers methods datasets accuracy numbers novel novelty
+    implement semester plan step short real multiline markdown tables stay
+    """.split()
+)
+
+
+def _idea_keyword_query(query: str) -> str:
+    seed = _idea_seed_query(query)
+    words = re.findall(r"[A-Za-z][A-Za-z0-9\-]{2,}", seed)
+    kept: list[str] = []
+    seen: set[str] = set()
+    for w in words:
+        key = w.lower()
+        if key in _IDEA_STOP or key in seen:
+            continue
+        seen.add(key)
+        kept.append(w)
+        if len(kept) >= 12:
+            break
+    return " ".join(kept)
+
+
+def _idea_terms(query: str) -> list[str]:
+    return [w.lower() for w in _idea_keyword_query(query).split() if len(w) >= 4]
+
+
 def _search_queries(query: str) -> list[str]:
     seed = _idea_seed_query(query)
     domain = detect_domain(query)
-    # Seed + modality queries first so retrieval stays on the student's idea;
-    # domain packs fill gaps for soil/air calibration asks.
-    queries = [seed, *_modality_queries(query), *_focused_queries_for_domain(domain)]
+    # Seed + idea keywords first so a new idea is searched as itself.
+    # Soil/air packs fill only those domains. General ideas do not get the
+    # old generic calibration queries.
+    queries = [
+        seed,
+        _idea_keyword_query(query),
+        *_modality_queries(query),
+        *_focused_queries_for_domain(domain),
+    ]
     seen: set[str] = set()
     out: list[str] = []
     for item in queries:
@@ -1223,8 +1294,9 @@ def search_literature(
     def _metric_count(rows: list[dict[str, Any]]) -> int:
         return sum(1 for p in rows if extract_abstract_metrics(str(p.get("abstract") or "")))
 
-    # One focused OpenAlex query first (has_abstract) — usually enough.
-    for sq in queries[:2]:
+    # Search the student's own queries on OpenAlex until abstracts yield metrics.
+    # Stopping after the first two left later idea-specific queries unused.
+    for sq in queries[:5]:
         if _left() < 1.2:
             break
         papers = _merge_papers(papers, _openalex_one(sq), limit=pool_cap)
@@ -1266,8 +1338,43 @@ def search_literature(
         )
         papers = _backfill_missing_abstracts(papers, max_fills=min(2, need_fill))
 
+    papers = [
+        p
+        for p in papers
+        if not str(p.get("title") or "").lower().startswith(("table ", "figure ", "fig. "))
+    ]
     papers = [_enrich_paper(p, domain=domain) for p in papers]
+    papers = _score_against_idea(papers, query, domain=domain)
     return _rank_and_trim(papers, limit=n)
+
+
+def _score_against_idea(
+    papers: list[dict[str, Any]],
+    query: str,
+    *,
+    domain: DomainId,
+) -> list[dict[str, Any]]:
+    """Keep retrieval on the student's idea; demote papers from another field."""
+    terms = _idea_terms(query)
+    out: list[dict[str, Any]] = []
+    for p in papers:
+        item = dict(p)
+        blob = f"{item.get('title') or ''} {item.get('abstract') or ''}".lower()
+        hits = sum(1 for t in terms if t in blob)
+        score = float(item.get("relevance") or 0.0) + min(hits, 6) * 1.5
+        if domain == "general" and terms and hits == 0:
+            score -= 8.0
+        if domain != "soil" and ("soil moisture" in blob or "soil water content" in blob):
+            score -= 20.0
+        if domain != "air" and ("pm2.5" in blob or "air quality" in blob):
+            score -= 20.0
+        if _is_ppg_idea(query) and not any(
+            k in blob for k in ("ppg", "photoplethysm", "heart rate", "heart-rate", "wearable")
+        ):
+            score -= 12.0
+        item["relevance"] = score
+        out.append(item)
+    return out
 
 
 def dataset_pack_for_query(query: str) -> str:
@@ -1279,7 +1386,14 @@ def dataset_pack_for_query(query: str) -> str:
         return SOIL_DATASET_PACK
     if domain == "air":
         return AIR_DATASET_PACK
-    return GENERAL_DATASET_PACK
+    if _is_ppg_idea(query):
+        return PPG_DATASET_PACK
+    seed = _idea_keyword_query(query) or "this topic"
+    return (
+        GENERAL_DATASET_PACK
+        + f"Search Zenodo, PhysioNet, UCI, and OpenML for: {seed}. "
+        "Prefer datasets whose modality matches THIS idea.\n"
+    )
 
 
 def should_include_dataset_pack(query: str) -> bool:
@@ -1412,6 +1526,8 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
         "- Use COACHING ACCURACY PRIORS only as labeled coaching targets — never as "
         "'Paper X reports…'.",
         "- Drop off-topic papers; stay on the student's modality (air ≠ soil ≠ PPG).",
+        "- Never mention retrieval failures, domain crossover, or papers from another "
+        "field. Coach only this idea.",
     ]
     for i, p in enumerate(papers, 1):
         authors = ", ".join(p.get("authors") or [])[:160]

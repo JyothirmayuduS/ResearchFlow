@@ -135,13 +135,12 @@ AIR_DATASET_PACK = (
 
 GENERAL_DATASET_PACK = (
     "FREE DATASETS (name concrete portals in the reply; verify access terms):\n"
-    "1. Zenodo / Figshare / Mendeley Data — search modality + 'calibration' / 'dataset'.\n"
-    "2. UCI Machine Learning Repository — https://archive.ics.uci.edu/\n"
-    "3. PhysioNet / MIMIC (if biomedical signals) — https://physionet.org/ "
-    "(PPG-DaLiA, Wrist PPG during exercise, etc. — check license).\n"
-    "4. Open government / agency portals for reference instruments in your domain.\n"
+    "1. Zenodo — https://zenodo.org/ — search this idea's own keywords plus dataset.\n"
+    "2. Figshare — https://figshare.com/ and Mendeley Data — https://data.mendeley.com/\n"
+    "3. UCI Machine Learning Repository — https://archive.ics.uci.edu/\n"
+    "4. OpenML — https://www.openml.org/\n"
     "5. Collect your own labeled set under reviewer conditions "
-    "(multiple sites/subjects/seasons, reference instrument, held-out validation).\n"
+    "(the reference instrument or label this idea names, held-out validation).\n"
 )
 
 # Coaching priors — NEVER treat as per-paper abstract claims. Used so empty OpenAlex

@@ -857,7 +857,19 @@ def classify_student_asks(message: str) -> list[str]:
     _hit("ethics", ("ethic", "consent", "privacy", "irb", "gdpr", "permission", "anonym"))
     _hit("timeline", ("timeline", "schedule", "how long", "week by week", "semester plan", "gantt", "deadline"))
     _hit("hardware", ("hardware", "microcontroller", "which board", "esp32", "arduino", "raspberry", "sensor should", "budget", "bom"))
-    _hit("writing", ("abstract", "title", "introduction", "write the", "paragraph", "thesis statement", "keywords"))
+    _hit(
+        "writing",
+        (
+            "write an abstract",
+            "write a title",
+            "write the abstract",
+            "write the title",
+            "write an introduction",
+            "suggest a title",
+            "thesis statement",
+            "paper keywords",
+        ),
+    )
     _hit("explain", ("what is", "what does", "explain", "meaning of", "difference between", "why does", "how does"))
     _hit("compare", ("compare", "versus", " vs ", "which is better", "tradeoff", "trade-off"))
     _hit("results", ("my result", "i got", "accuracy is", "is this good", "overfit", "my model", "confusion"))

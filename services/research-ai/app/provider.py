@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v12-idea-adaptive"
+PROMPT_VERSION = "idea-analyst-v13-ask-adaptive"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -291,10 +291,11 @@ JUDGE_SCHEMA = (
 
 ENSEMBLE_MERGE_HINT = (
     "Merge the strongest concrete points from EVERY draft into ONE student-facing JSON. "
-    "Take the best novelty claim, the strictest falsifiable metrics, the clearest "
-    "ablation/baselines, and the best farm-realism details. Drop vague or contradictory "
-    "filler. Do not average into mush — prefer the sharpest proven points. "
-    "Never name providers. Never invent citations. Plain markdown only (no LaTeX)."
+    "Take the best answer to THIS question, the strictest falsifiable metrics in this "
+    "idea's units, the clearest ablation/baselines, and the details that fit THIS idea. "
+    "Drop vague or contradictory filler. Do not average into mush — prefer the sharpest "
+    "proven points. Never name providers. Never invent citations. Plain markdown only "
+    "(no LaTeX)."
 )
 
 
@@ -799,6 +800,179 @@ def _pick_debate_synthesizer(
     )
 
 
+def _latest_student_ask(user: str) -> str:
+    """Pull the latest student message out of a composed chat prompt."""
+    text = user or ""
+    marker = "Student's latest message:"
+    if marker in text:
+        tail = text.split(marker, 1)[1]
+        for stop in ("\n\nRetrieved literature", "\n\nCOACHING FOR THIS QUESTION", "\n\nAnswer "):
+            if stop in tail:
+                tail = tail.split(stop, 1)[0]
+        return tail.strip()
+    return text.strip()
+
+
+def classify_student_asks(message: str) -> list[str]:
+    """Return the question kinds this student message is actually asking."""
+    low = (message or "").lower()
+    kinds: list[str] = []
+
+    def _hit(name: str, needles: tuple[str, ...]) -> None:
+        if any(n in low for n in needles) and name not in kinds:
+            kinds.append(name)
+
+    _hit(
+        "paper",
+        (
+            "write a research paper",
+            "write a paper",
+            "research paper",
+            "implement this",
+            "if i want to implement",
+            "related work",
+            "literature review",
+            "previous papers",
+        ),
+    )
+    _hit("literature", ("literature", "papers", "citation", "citations", "references", "doi", "prior work"))
+    _hit("novelty", ("novel", "novelty", "unique", "uniqueness", "contribution", "original"))
+    _hit("datasets", ("dataset", "datasets", "data set", "where can i get data", "public data"))
+    _hit("methods", ("method", "methods", "algorithm", "model should", "which model", "architecture", "baseline"))
+    _hit(
+        "evaluation",
+        (
+            "accuracy",
+            "evaluate",
+            "evaluation",
+            "metric",
+            "rmse",
+            "mae",
+            "f1",
+            "validation",
+            "how good",
+            "is that good",
+        ),
+    )
+    _hit("ethics", ("ethic", "consent", "privacy", "irb", "gdpr", "permission", "anonym"))
+    _hit("timeline", ("timeline", "schedule", "how long", "week by week", "semester plan", "gantt", "deadline"))
+    _hit("hardware", ("hardware", "microcontroller", "which board", "esp32", "arduino", "raspberry", "sensor should", "budget", "bom"))
+    _hit("writing", ("abstract", "title", "introduction", "write the", "paragraph", "thesis statement", "keywords"))
+    _hit("explain", ("what is", "what does", "explain", "meaning of", "difference between", "why does", "how does"))
+    _hit("compare", ("compare", "versus", " vs ", "which is better", "tradeoff", "trade-off"))
+    _hit("results", ("my result", "i got", "accuracy is", "is this good", "overfit", "my model", "confusion"))
+    _hit("reviewer", ("reviewer", "review comment", "rejected", "revise the paper", "response to reviewer"))
+    _hit("implement", ("implement", "how do i start", "steps", "build this", "prototype", "pipeline"))
+    if not kinds:
+        kinds.append("direct")
+    return kinds
+
+
+def coaching_for_asks(message: str, idea: str = "") -> str:
+    """Turn-specific coaching. One paper outline must not answer every question."""
+    kinds = classify_student_asks(message)
+    needs_papers = any(k in kinds for k in ("paper", "literature", "novelty", "datasets", "methods", "implement"))
+    lines = [
+        "COACHING FOR THIS QUESTION:",
+        f"Question kinds detected: {', '.join(kinds)}.",
+        "Answer the latest question first, in the student's own idea, units, and reference. "
+        "Do not switch to a different project's checklist.",
+        "Start with the direct answer. Then teach why it matters for THIS idea.",
+    ]
+    if idea.strip():
+        lines.append(f"Keep every recommendation tied to this idea: {idea.strip()[:400]}")
+    guides = {
+        "paper": (
+            "This ask wants a paper/implementation path. Include a literature table only from "
+            "retrieved papers, methods kept with their own metrics, datasets, a baseline, an "
+            "ablation, and steps the student can start. Do not copy a soil or air outline "
+            "unless this idea is that topic."
+        ),
+        "literature": (
+            "Compare prior work for THIS topic. Quote each extracted metric with its method= "
+            "tag. Name the gap relative to this idea. Give search queries the student can rerun."
+        ),
+        "novelty": (
+            "State one contribution sentence for THIS idea, then the enabling stack separately. "
+            "Say what is not novel. Do not borrow another field's novelty example."
+        ),
+        "datasets": (
+            "Name datasets that match THIS modality, with URLs, what each is good for, and "
+            "what the student must still collect. Do not list datasets from another field."
+        ),
+        "methods": (
+            "Recommend methods for THIS task, the simple baseline they must beat, and when "
+            "a heavier model is not worth it. Tie any cited method to the metric it produced."
+        ),
+        "evaluation": (
+            "Define the metric in this idea's units, the reference it is measured against, "
+            "the split that matches the claim, and what number would be weak, acceptable, or strong. "
+            "Label typical ranges as coaching targets, not as a named paper's result."
+        ),
+        "ethics": (
+            "Answer the ethics question directly: consent, privacy, what not to collect, "
+            "storage, and who could be harmed by THIS project. Do not replace this with a paper outline."
+        ),
+        "timeline": (
+            "Give a week-by-week plan for THIS project, with what must finish first and what "
+            "can slip. Do not dump literature unless a step depends on it."
+        ),
+        "hardware": (
+            "Recommend hardware that matches the sensor and task the student named. "
+            "Label cost ranges as estimates. Cover the failure mode that matters for this build. "
+            "Do not invent a modality the student did not ask about."
+        ),
+        "writing": (
+            "Produce the requested writing (title, abstract, paragraph, or similar) for THIS idea, "
+            "then a short note on why that wording works. Do not answer with a full project plan "
+            "unless they asked for one."
+        ),
+        "explain": (
+            "Define the concept in plain language, then apply it to THIS idea with one small example. "
+            "Do not expand into an unrelated literature review."
+        ),
+        "compare": (
+            "Compare the options for THIS decision in a short table: what each is good at, "
+            "what fails, and which one fits this student's constraints."
+        ),
+        "results": (
+            "Interpret the student's result against the reference, split, and baseline. "
+            "Say what would make the number trustworthy and what to try next."
+        ),
+        "reviewer": (
+            "Answer the reviewer comment, propose the revision, and say what evidence to add. "
+            "Do not restart the whole paper plan."
+        ),
+        "implement": (
+            "Give ordered steps for THIS build: data or hardware to start, labeling, baseline, "
+            "ablation, validation, and what to write down. Keep steps specific enough for this week."
+        ),
+        "direct": (
+            "This question does not match a paper template. Answer it directly and specifically. "
+            "Add literature, datasets, or a plan only if they help this question."
+        ),
+    }
+    for kind in kinds:
+        guide = guides.get(kind)
+        if guide:
+            lines.append(f"- {kind}: {guide}")
+    if needs_papers:
+        lines.append(
+            "Use retrieved papers when they are on topic. Cite only those titles and DOIs. "
+            "If none fit, give search queries and say so without inventing papers."
+        )
+    else:
+        lines.append(
+            "Do not force a literature table, dataset dump, or paper outline onto this question. "
+            "Mention a paper only if it directly helps the answer, and only from retrieved literature."
+        )
+    lines.append(
+        "A strong answer beats a generic model by being specific to this idea and this question, "
+        "honest about citations, and concrete enough for the student to act on."
+    )
+    return "\n".join(lines)
+
+
 def _quality_system(system: str) -> str:
     return f"{system}\n\n{RESEARCH_QUALITY_RULES}\n\n{ADAPTIVE_COACHING}"
 
@@ -836,7 +1010,7 @@ def _pick_strong_reviser(
     return None
 
 
-def _literature_block_for_user(user: str) -> tuple[str, int]:
+def _literature_block_for_user(user: str, *, ask_text: str = "") -> tuple[str, int]:
     """Prefetch OpenAlex/S2/Crossref/EuropePMC papers; return prompt block + count."""
     if not literature_discovery_available():
         return ("", 0)
@@ -853,7 +1027,12 @@ def _literature_block_for_user(user: str) -> tuple[str, int]:
         from .academic_hooks import accuracy_priors_for_query, dataset_pack_for_query
 
         ctx = prefetch_literature_context(query=user)
-        block = format_literature_for_prompt(ctx)
+        kinds = classify_student_asks(ask_text or _latest_student_ask(user))
+        wants_table = any(
+            k in kinds
+            for k in ("paper", "literature", "novelty", "datasets", "methods", "implement")
+        )
+        block = format_literature_for_prompt(ctx, literature_table=wants_table)
         n = len(ctx.get("papers") or []) if isinstance(ctx, dict) else 0
         # Never return a fully empty block — priors + datasets still keep rating up.
         if not block.strip():
@@ -862,7 +1041,8 @@ def _literature_block_for_user(user: str) -> tuple[str, int]:
                     "papers": [],
                     "datasets": dataset_pack_for_query(user),
                     "accuracy_priors": accuracy_priors_for_query(user),
-                }
+                },
+                literature_table=wants_table,
             )
         return (block, n)
     except Exception as exc:  # noqa: BLE001
@@ -971,24 +1151,26 @@ def _draft_heuristic_score(raw: dict[str, Any]) -> float:
     except (TypeError, ValueError):
         return 0.0
     score = 0.0
-    # Reward Claude-like discipline signals.
+    # Reward answers that stay specific. Do not prefer soil-moisture wording.
     for needle, pts in (
-        ("novelty", 2.0),
+        ("novelty", 1.5),
         ("contribution", 1.5),
-        ("rmse", 2.5),
-        ("gravimetric", 2.5),
-        ("oven-dry", 2.0),
-        ("ablation", 3.0),
-        ("polynomial", 2.0),
+        ("rmse", 1.5),
+        ("mae", 1.5),
+        ("accuracy", 1.0),
+        ("ablation", 2.0),
         ("baseline", 2.0),
-        ("drift", 1.5),
-        ("soil type", 1.5),
-        ("≤3%", 2.0),
-        ("<=3%", 2.0),
-        ("3%", 1.0),
+        ("because", 0.5),
+        ("dataset", 1.0),
     ):
         if needle in text:
             score += pts
+    for needle, pts in (
+        ("retrieved literature query pulled soil", 4.0),
+        ("soil moisture", 0.0),
+    ):
+        if needle in text and needle.startswith("retrieved"):
+            score -= pts
     # Penalize stack-as-uniqueness fluff.
     for needle, pts in (
         ("lora-wan", 0.5),
@@ -1078,8 +1260,9 @@ def _judge_best_draft(
         f"Candidate drafts:\n{json.dumps(bundle, ensure_ascii=False)}\n\n"
         "Pick winner_id matching one candidate id. Prefer the draft that answers THIS "
         "student's idea and domain, with honest citations, falsifiable metrics in that "
-        "idea's units, and baselines/ablation. Do not prefer a soil-moisture checklist "
-        "unless the student asked about soil moisture."
+        "idea's units, and baselines/ablation. Prefer the draft that answers the latest "
+        "question. Do not prefer a soil-moisture checklist unless the student asked about "
+        "soil moisture. Do not prefer a paper outline when the student asked something else."
     )
     try:
         judged, _jm = _call_provider(
@@ -1129,8 +1312,9 @@ def _merge_best_points(
         f"Independent model drafts (use ALL of them):\n"
         f"{json.dumps(bundle, ensure_ascii=False)}\n\n"
         "Build ONE final-quality draft JSON matching the required schema by taking "
-        "the best novelty claim, metrics, ablation, soils/field protocol, and "
-        "resource/fault targets from across the drafts. Drop weak or duplicate points."
+        "the best answer to this question, metrics in this idea's units, ablation, "
+        "validation protocol, and resource targets from across the drafts. "
+        "Drop weak or duplicate points."
     )
     try:
         merged, merge_model = _call_provider(
@@ -1822,13 +2006,16 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
     lit_block, _lit_n = _literature_block_for_user(
-        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}"
+        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}",
+        ask_text=req.user_message,
     )
+    ask_block = coaching_for_asks(req.user_message, req.raw_idea)
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{ask_block}\n\n"
         f"{lit_block}\n\n"
         "Answer that message helpfully and specifically. Adapt structure to THEIR ask — "
         "never a fixed uniqueness/paper template. Cite retrieved papers only; "
@@ -1936,13 +2123,16 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
     lit_block, _lit_n = _literature_block_for_user(
-        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}"
+        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}",
+        ask_text=req.user_message,
     )
+    ask_block = coaching_for_asks(req.user_message, req.raw_idea)
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{ask_block}\n\n"
         f"{lit_block}\n\n"
         "Answer that message like Claude/ChatGPT for a student: clear markdown, real "
         "tables, and deep explanations of WHY. If this is the first assistant turn, "
@@ -1962,7 +2152,7 @@ def run_chat(req: ChatRequest) -> ChatOutput:
             + "\n"
             + ADAPTIVE_COACHING
             + "\n"
-            + STUDENT_REPLY_SHAPE,
+            + coaching_for_asks(req.user_message, req.raw_idea),
             user,
             CHAT_SCHEMA,
             "chat",

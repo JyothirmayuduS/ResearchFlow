@@ -71,18 +71,9 @@ _TOPIC_POS_BY_DOMAIN: dict[str, tuple[str, ...]] = {
         "rmse",
         "mae",
         "validation",
-        "field",
-        "sensor",
         "machine learning",
-        "edge",
-        "ppg",
-        "photoplethysmograph",
-        "heart rate",
-        "motion artifact",
-        "wearable",
-        "ecg",
-        "imu",
-        "fall detection",
+        "accuracy",
+        "dataset",
     ),
 }
 _TOPIC_NEG = (
@@ -513,7 +504,6 @@ def detect_domain(query: str) -> DomainId:
             "particulate",
             "aerosol",
             "indoor air",
-            "classroom",
             "plantower",
             "pms5003",
             "sds011",
@@ -595,20 +585,7 @@ def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> 
             score += 3.0
         if "collocation" in blob or "low-cost sensor" in blob:
             score += 2.5
-    # Wearable / PPG / HR ideas land in general — boost matching terms.
-    if domain == "general":
-        for k in (
-            "ppg",
-            "photoplethysmograph",
-            "heart rate",
-            "motion artifact",
-            "wearable",
-            "ecg",
-            "imu",
-            "fall detection",
-        ):
-            if k in blob:
-                score += 2.5
+    # Idea-term overlap is scored later against the student's own words.
     cites = paper.get("cited_by_count")
     try:
         score += min(float(cites or 0) / 200.0, 1.5)
@@ -1113,6 +1090,31 @@ def _modality_queries(query: str) -> list[str]:
             "wearable IMU fall detection accuracy machine learning",
             "smartphone accelerometer fall detection F1 score",
         ]
+    if any(k in low for k in ("leaf disease", "plant disease", "tomato", "crop disease")):
+        return [
+            "plant leaf disease classification CNN accuracy dataset",
+            "tomato leaf disease deep learning classification accuracy",
+        ]
+    if any(k in low for k in ("water quality", "turbidity", "ph sensor", "dissolved oxygen")):
+        return [
+            "low-cost water quality sensor calibration RMSE turbidity pH",
+            "water quality monitoring machine learning prediction accuracy",
+        ]
+    if any(k in low for k in ("ecg", "electrocardiogram", "arrhythmia")):
+        return [
+            "ECG arrhythmia classification accuracy deep learning",
+            "wearable ECG heart rhythm detection F1 sensitivity",
+        ]
+    if any(k in low for k in ("speech", "audio classification", "sound classification")):
+        return [
+            "audio event classification accuracy CNN dataset",
+            "speech recognition accuracy low resource evaluation",
+        ]
+    if any(k in low for k in ("glucose", "diabetes", "blood sugar")):
+        return [
+            "noninvasive glucose estimation MAE machine learning",
+            "continuous glucose monitoring prediction error",
+        ]
     return []
 
 
@@ -1156,10 +1158,15 @@ def _search_queries(query: str) -> list[str]:
     # Seed + idea keywords first so a new idea is searched as itself.
     # Soil/air packs fill only those domains. General ideas do not get the
     # old generic calibration queries.
+    keywords = _idea_keyword_query(query)
+    idea_queries = [seed, keywords]
+    if keywords:
+        idea_queries.append(f"{keywords} evaluation accuracy dataset")
     queries = [
         seed,
-        _idea_keyword_query(query),
+        keywords,
         *_modality_queries(query),
+        *idea_queries[2:],
         *_focused_queries_for_domain(domain),
     ]
     seen: set[str] = set()
@@ -1296,7 +1303,7 @@ def search_literature(
 
     # Search the student's own queries on OpenAlex until abstracts yield metrics.
     # Stopping after the first two left later idea-specific queries unused.
-    for sq in queries[:5]:
+    for sq in queries[:6]:
         if _left() < 1.2:
             break
         papers = _merge_papers(papers, _openalex_one(sq), limit=pool_cap)
@@ -1416,6 +1423,12 @@ def should_include_dataset_pack(query: str) -> bool:
             "comparison",
             "how to write",
             "paper",
+            "evaluate",
+            "evaluation",
+            "validation",
+            "method",
+            "methods",
+            "experiment",
         )
     )
 
@@ -1473,7 +1486,11 @@ def prefetch_literature_context(
     }
 
 
-def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
+def format_literature_for_prompt(
+    ctx: dict[str, Any],
+    *,
+    literature_table: bool = True,
+) -> str:
     papers = ctx.get("papers") if isinstance(ctx, dict) else None
     priors = (ctx or {}).get("accuracy_priors") if isinstance(ctx, dict) else ""
     datasets = (ctx or {}).get("datasets") if isinstance(ctx, dict) else ""
@@ -1520,9 +1537,20 @@ def format_literature_for_prompt(ctx: dict[str, Any]) -> str:
         "attach every method to every metric.",
         "- Mark verify-full-text ONLY when Extracted metrics is (none). If metrics exist, "
         "quote them (do not under-claim as verify-full-text).",
-        "- Put a literature comparison as a REAL multiline markdown table: "
-        "Paper | DOI | Metric (keep method= tag) | Other methods in abstract | Gap.",
-        "- Name FREE DATASETS with URLs in their own short section.",
+        (
+            "- Put a literature comparison as a REAL multiline markdown table: "
+            "Paper | DOI | Metric (keep method= tag) | Other methods in abstract | Gap."
+            if literature_table
+            else (
+                "- Use these papers only when they help the question that was asked. "
+                "Do not force a literature table or paper outline onto a different question."
+            )
+        ),
+        (
+            "- Name FREE DATASETS with URLs in their own short section."
+            if literature_table
+            else "- Name datasets only if this question needs them."
+        ),
         "- Use COACHING ACCURACY PRIORS only as labeled coaching targets — never as "
         "'Paper X reports…'.",
         "- Drop off-topic papers; stay on the student's modality (air ≠ soil ≠ PPG).",

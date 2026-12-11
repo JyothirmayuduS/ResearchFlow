@@ -1,0 +1,405 @@
+"""Structured student intent for Idea Analyst retrieval and coaching."""
+
+from __future__ import annotations
+
+import re
+from typing import Iterable
+
+from pydantic import BaseModel, Field
+
+
+class ResearchIntent(BaseModel):
+    domain: str
+    problem_statement: str
+    user_intent: str
+    research_questions: list[str] = Field(default_factory=list)
+    technical_constraints: list[str] = Field(default_factory=list)
+    budget: str | None = None
+    timeline: str | None = None
+    dataset_requirements: list[str] = Field(default_factory=list)
+    requested_sections: list[str] = Field(default_factory=list)
+    search_terms: list[str] = Field(default_factory=list)
+    sensors_or_technologies: list[str] = Field(default_factory=list)
+    methods_named: list[str] = Field(default_factory=list)
+
+
+_GREETING = re.compile(
+    r"^(?:hey|hi|hello|dear|good\s+(?:morning|afternoon|evening)|please)\b[\s,!.:-]*",
+    re.I,
+)
+_PANIC = re.compile(
+    r"\b(?:i panicked(?: a bit)?|my guide said|this idea is too thin)\b[^.?!]*[.?!]?",
+    re.I,
+)
+_STOP = frozenset(
+    """
+    about after again also been being both could does doing each from have having
+    here into just more most only other over same some such than that their them
+    then there these they this those through under until very were what when where
+    which while will with would your you are was the and for not but want build
+    using compare against reference student project please coach mentor help stay
+    tell plain words should actually already something close numbers reported
+    which can start next weeks week two timeline free data datasets dataset
+    papers paper literature previous accuracy method methods keep each produced
+    abstract number say verify full text write research implement question
+    questions give also don't dont turn into stay on
+    """.split()
+)
+
+_SECTION_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "literature",
+        (
+            "paper",
+            "papers",
+            "literature",
+            "prior work",
+            "related work",
+            "citation",
+            "citations",
+            "references",
+            "doi",
+            "already did",
+            "already done",
+        ),
+    ),
+    (
+        "datasets",
+        (
+            "dataset",
+            "datasets",
+            "data set",
+            "data sets",
+            "free data",
+            "public data",
+            "open data",
+            "where can i get data",
+            "data i can start",
+            "data to start",
+        ),
+    ),
+    (
+        "timeline",
+        (
+            "timeline",
+            "schedule",
+            "how long",
+            "week by week",
+            "two-week",
+            "two week",
+            "2-week",
+            "2 week",
+            "next two weeks",
+            "next 2 weeks",
+            "in two weeks",
+            "semester plan",
+            "deadline",
+            "next two week",
+        ),
+    ),
+    (
+        "evaluation",
+        (
+            "accuracy",
+            "evaluate",
+            "evaluation",
+            "metric",
+            "metrics",
+            "rmse",
+            "mae",
+            "f1",
+            "validation",
+            "numbers they reported",
+            "what numbers",
+            "how good",
+        ),
+    ),
+    (
+        "methods",
+        (
+            "method",
+            "methods",
+            "algorithm",
+            "which model",
+            "compare models",
+            "which methods",
+            "architecture",
+            "baseline",
+            "produced it",
+        ),
+    ),
+    (
+        "implement",
+        (
+            "implement",
+            "how do i start",
+            "steps",
+            "build this",
+            "prototype",
+            "what i should do",
+            "what should i do",
+            "action plan",
+        ),
+    ),
+    ("novelty", ("novel", "novelty", "contribution", "unique")),
+    ("ethics", ("ethic", "consent", "privacy", "permission")),
+    ("hardware", ("hardware", "microcontroller", "esp32", "arduino", "sensor")),
+    ("writing", ("write an abstract", "write a title", "thesis statement")),
+    ("explain", ("what is", "explain", "difference between", "how does")),
+    ("compare", ("compare", "versus", " vs ", "which is better")),
+    ("results", ("my result", "i got", "my model", "overfit")),
+    ("reviewer", ("reviewer", "review comment", "response to reviewer")),
+)
+
+_TECH = (
+    "sensor",
+    "sensors",
+    "probe",
+    "camera",
+    "imu",
+    "ppg",
+    "ecg",
+    "arduino",
+    "esp32",
+    "raspberry",
+    "microcontroller",
+    "lora",
+    "turbidity",
+    "ph",
+    "capacitive",
+    "pm2.5",
+    "accelerometer",
+    "wearable",
+)
+
+_METHODS = (
+    "decision tree",
+    "random forest",
+    "xgboost",
+    "neural network",
+    "cnn",
+    "lstm",
+    "svm",
+    "regression",
+    "calibration",
+    "machine learning",
+)
+
+
+def _norm(text: str) -> str:
+    low = (text or "").lower()
+    low = low.replace("’", "'").replace("–", "-").replace("—", "-")
+    low = re.sub(r"\s+", " ", low).strip()
+    return low
+
+
+def _strip_openers(text: str) -> str:
+    lines = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        line = _GREETING.sub("", line).strip()
+        line = _PANIC.sub(" ", line).strip()
+        if line:
+            lines.append(line)
+    cleaned = " ".join(lines)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or (text or "").strip()
+
+
+def _sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.?!])\s+", text.strip())
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _problem_statement(text: str) -> str:
+    cleaned = _strip_openers(text)
+    kept: list[str] = []
+    for sentence in _sentences(cleaned):
+        low = sentence.lower()
+        if low.startswith(("can you", "please", "also what", "what papers")):
+            # Keep the research content even when the sentence is a request.
+            if not any(
+                token in low
+                for token in ("sensor", "monitor", "detect", "predict", "classif", "calibrat", "measure")
+            ) and len(sentence.split()) < 8:
+                continue
+        kept.append(sentence)
+    statement = " ".join(kept).strip() or cleaned
+    return statement[:800]
+
+
+def _terms(text: str) -> list[str]:
+    words = re.findall(r"[A-Za-z][A-Za-z0-9.+/-]{1,}", text or "")
+    out: list[str] = []
+    seen: set[str] = set()
+    for word in words:
+        key = word.lower().strip(".-")
+        if len(key) < 3 or key in _STOP or key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+        if len(out) >= 16:
+            break
+    return out
+
+
+def _has_any(text: str, phrases: Iterable[str]) -> bool:
+    return any(phrase in text for phrase in phrases)
+
+
+def parse_research_intent(
+    message: str,
+    *,
+    idea: str = "",
+    history: Iterable[str] | None = None,
+    domain_hint: str | None = None,
+) -> ResearchIntent:
+    """Build one intent from the full idea, message, and recent student text."""
+    chunks = [idea or "", message or ""]
+    if history:
+        chunks.extend(str(item) for item in history if item)
+    full = "\n".join(part for part in chunks if part and part.strip())
+    low = _norm(full)
+    problem = _problem_statement(full)
+    terms = _terms(problem + " " + _strip_openers(full))
+
+    sections: list[str] = []
+    for name, phrases in _SECTION_GROUPS:
+        if _has_any(low, phrases) and name not in sections:
+            sections.append(name)
+    if not sections:
+        sections.append("direct")
+
+    questions = [
+        sentence
+        for sentence in _sentences(full)
+        if sentence.endswith("?") or sentence.lower().startswith(("what ", "how ", "which ", "why "))
+    ][:6]
+
+    constraints: list[str] = []
+    for needle in ("low-cost", "low cost", "cheap", "no gpu", "offline", "on-device", "budget"):
+        if needle in low:
+            constraints.append(needle)
+
+    budget = None
+    budget_match = re.search(
+        r"(?:budget|under|below|less than)\s*(?:of\s*)?(?:rs\.?|inr|usd|\$|₹)?\s*\d[\d,]*(?:\s*(?:usd|inr|rupees))?",
+        low,
+    )
+    if budget_match:
+        budget = budget_match.group(0)
+    elif any(word in low for word in ("cheap", "low-cost", "low cost")):
+        budget = "low-cost"
+
+    timeline = None
+    if _has_any(
+        low,
+        (
+            "next two weeks",
+            "next 2 weeks",
+            "two-week",
+            "two week",
+            "2-week",
+            "2 week",
+        ),
+    ):
+        timeline = "two weeks"
+    elif "semester" in low:
+        timeline = "semester"
+    elif "timeline" in low or "schedule" in low:
+        timeline = "requested"
+
+    dataset_requirements: list[str] = []
+    if "datasets" in sections:
+        dataset_requirements.append("public or free data matching this problem")
+        dataset_requirements.append("student-collected measurements where public data is not enough")
+
+    sensors = [term for term in terms if any(tech in term or term in tech for tech in _TECH)]
+    for tech in _TECH:
+        if tech in low and tech not in sensors:
+            sensors.append(tech)
+
+    methods = [name for name in _METHODS if name in low]
+    domain = (domain_hint or "").strip()
+    if not domain:
+        domain = " ".join(terms[:4]) or "general"
+
+    if "datasets" in sections or "literature" in sections:
+        user_intent = "research coaching with prior work"
+    elif "timeline" in sections:
+        user_intent = "planning"
+    elif "explain" in sections:
+        user_intent = "explanation"
+    else:
+        user_intent = "direct answer"
+
+    return ResearchIntent(
+        domain=domain[:120],
+        problem_statement=problem,
+        user_intent=user_intent,
+        research_questions=questions,
+        technical_constraints=constraints,
+        budget=budget,
+        timeline=timeline,
+        dataset_requirements=dataset_requirements,
+        requested_sections=sections,
+        search_terms=terms,
+        sensors_or_technologies=sensors[:8],
+        methods_named=methods,
+    )
+
+
+def intent_kinds(intent: ResearchIntent) -> list[str]:
+    """Map structured sections onto the existing coaching kind names."""
+    mapping = {
+        "literature": "literature",
+        "datasets": "datasets",
+        "timeline": "timeline",
+        "evaluation": "evaluation",
+        "methods": "methods",
+        "implement": "implement",
+        "novelty": "novelty",
+        "ethics": "ethics",
+        "hardware": "hardware",
+        "writing": "writing",
+        "explain": "explain",
+        "compare": "compare",
+        "results": "results",
+        "reviewer": "reviewer",
+        "direct": "direct",
+    }
+    kinds: list[str] = []
+    if any(name in intent.requested_sections for name in ("literature", "implement", "methods")):
+        if "literature" in intent.requested_sections or "implement" in intent.requested_sections:
+            kinds.append("paper")
+    for name in intent.requested_sections:
+        kind = mapping.get(name)
+        if kind and kind not in kinds:
+            kinds.append(kind)
+    return kinds or ["direct"]
+
+
+def plan_search_queries(intent: ResearchIntent) -> list[str]:
+    """Search variations from the full structured context, not the first line."""
+    terms = " ".join(intent.search_terms[:10]).strip()
+    problem = " ".join(intent.search_terms[:8]).strip() or intent.problem_statement[:160]
+    queries = [
+        problem,
+        f"{terms} research".strip(),
+        f"{terms} methods {' '.join(intent.methods_named)}".strip(),
+        f"{' '.join(intent.sensors_or_technologies)} {terms}".strip(),
+        f"{terms} dataset".strip(),
+        f"{terms} evaluation accuracy".strip(),
+        f"{terms} limitations".strip(),
+    ]
+    out: list[str] = []
+    seen: set[str] = set()
+    for query in queries:
+        key = re.sub(r"\s+", " ", query).strip().lower()
+        if len(key) < 8 or key in seen:
+            continue
+        seen.add(key)
+        out.append(re.sub(r"\s+", " ", query).strip()[:180])
+    return out

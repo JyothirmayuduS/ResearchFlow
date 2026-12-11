@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v13-ask-adaptive"
+PROMPT_VERSION = "idea-analyst-v14-structured-evidence"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -815,6 +815,9 @@ def _latest_student_ask(user: str) -> str:
 
 def classify_student_asks(message: str) -> list[str]:
     """Return the question kinds this student message is actually asking."""
+    from .research_intent import intent_kinds, parse_research_intent
+
+    structured = intent_kinds(parse_research_intent(message or ""))
     low = (message or "").lower()
     kinds: list[str] = []
 
@@ -875,6 +878,11 @@ def classify_student_asks(message: str) -> list[str]:
     _hit("results", ("my result", "i got", "accuracy is", "is this good", "overfit", "my model", "confusion"))
     _hit("reviewer", ("reviewer", "review comment", "rejected", "revise the paper", "response to reviewer"))
     _hit("implement", ("implement", "how do i start", "steps", "build this", "prototype", "pipeline"))
+    for kind in structured:
+        if kind not in kinds:
+            kinds.append(kind)
+    if "direct" in kinds and len(kinds) > 1:
+        kinds = [kind for kind in kinds if kind != "direct"]
     if not kinds:
         kinds.append("direct")
     return kinds
@@ -1038,8 +1046,17 @@ def _literature_block_for_user(user: str, *, ask_text: str = "") -> tuple[str, i
     try:
         from .academic_hooks import accuracy_priors_for_query, dataset_pack_for_query
 
+        from .render import remember_intent, remember_papers
+        from .research_intent import parse_research_intent
+
+        ask = ask_text or _latest_student_ask(user)
+        intent = parse_research_intent(ask, idea=user)
+        remember_intent(intent)
         ctx = prefetch_literature_context(query=user)
-        kinds = classify_student_asks(ask_text or _latest_student_ask(user))
+        if isinstance(ctx, dict):
+            remember_papers(ctx.get("papers") or [], query=user)
+            remember_intent(intent)
+        kinds = classify_student_asks(ask)
         wants_table = any(
             k in kinds
             for k in ("paper", "literature", "novelty", "datasets", "methods", "implement")
@@ -1151,6 +1168,14 @@ def _normalize_chat_payload(raw: dict[str, Any]) -> dict[str, Any]:
         payload = dict(payload)
         reply = payload.get("reply")
         if isinstance(reply, str):
+            from .render import apply_deterministic_facts, current_turn
+
+            turn = current_turn() or {}
+            reply = apply_deterministic_facts(
+                reply,
+                turn.get("intent"),
+                turn.get("papers") or [],
+            )
             payload["reply"] = _normalize_student_markdown(reply)
         out["output"] = payload
     return out
@@ -2131,6 +2156,20 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
 
 
 def run_chat(req: ChatRequest) -> ChatOutput:
+    from .render import remember_intent
+    from .research_intent import parse_research_intent
+
+    history_bits = [
+        m.content for m in req.messages[-12:] if getattr(m, "role", "") == "user"
+    ]
+    remember_intent(
+        parse_research_intent(
+            req.user_message,
+            idea=req.raw_idea or "",
+            history=history_bits,
+            domain_hint=req.domain,
+        )
+    )
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )

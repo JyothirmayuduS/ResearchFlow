@@ -21,6 +21,11 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Literal
 
+from .evidence import extract_paper_evidence, metric_lines
+from .ranking import rank_papers
+from .render import remember_papers
+from .research_intent import parse_research_intent, plan_search_queries
+
 
 USER_AGENT = os.getenv(
     "OPENALEX_USER_AGENT",
@@ -298,7 +303,13 @@ def _idea_seed_query(query: str) -> str:
     if m:
         seed = re.sub(r"\s+", " ", m.group(1)).strip()
         if len(seed) >= 12:
-            return seed[:180]
+            intent = parse_research_intent(seed)
+            terms = " ".join(intent.search_terms[:12]).strip()
+            return (terms or intent.problem_statement or seed)[:180]
+    intent = parse_research_intent(raw)
+    terms = " ".join(intent.search_terms[:12]).strip()
+    if len(terms) >= 8:
+        return terms[:180]
     # Fallback: first non-empty line that isn't boilerplate.
     for line in raw.splitlines():
         s = line.strip()
@@ -394,11 +405,16 @@ def extract_abstract_metrics(abstract: str) -> list[str]:
     """
     Pull grounded accuracy figures from an abstract snippet (no LLM).
 
-    Each hit is labeled with nearby method when present:
-      method=DenseNet121 | ctx → RMSE = 4.14
-    If no method is nearby: method=(unspecified in window) | …
-    Never synthesize a min–max across different matches, and never invent pairings.
+    Each hit keeps the method the abstract states as the producer, or unknown.
+    A nearby catalog name is not copied onto the number.
     """
+    return metric_lines(
+        extract_paper_evidence({"abstract": abstract or "", "doi": "", "title": ""})
+    )
+
+
+def _extract_abstract_metrics_legacy(abstract: str) -> list[str]:
+    """Legacy matcher kept only as a fallback when structured extraction finds nothing."""
     if not abstract or not abstract.strip():
         return []
     text = re.sub(r"\s+", " ", abstract)
@@ -1152,16 +1168,17 @@ def _idea_terms(query: str) -> list[str]:
 
 
 def _search_queries(query: str) -> list[str]:
+    intent = parse_research_intent(query)
     seed = _idea_seed_query(query)
     domain = detect_domain(query)
-    # Seed + idea keywords first so a new idea is searched as itself.
-    # Soil/air packs fill only those domains. General ideas do not get the
-    # old generic calibration queries.
+    # Planned queries come from the full structured intent, not the first line.
+    # Existing domain packs stay after those planned queries.
     keywords = _idea_keyword_query(query)
     idea_queries = [seed, keywords]
     if keywords:
         idea_queries.append(f"{keywords} evaluation accuracy dataset")
     queries = [
+        *plan_search_queries(intent),
         seed,
         keywords,
         *_modality_queries(query),
@@ -1196,18 +1213,28 @@ def _merge_papers(
     return out
 
 
-def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]:
-    # Drop strongly off-topic hits when we have enough on-topic candidates.
-    ranked = sorted(
-        papers,
+def _rank_and_trim(
+    papers: list[dict[str, Any]],
+    *,
+    limit: int,
+    query: str = "",
+) -> list[dict[str, Any]]:
+    # Rank by structured relevance first. Evidence completeness is a later tie-break.
+    intent = parse_research_intent(query or "")
+    prepared: list[dict[str, Any]] = []
+    for paper in papers:
+        item = dict(paper)
+        item["cited_by"] = item.get("cited_by_count") or item.get("cited_by") or 0
+        prepared.append(item)
+    ranked = rank_papers(prepared, intent)
+    # Keep the previous retrieval relevance as a secondary signal only after
+    # the structured score has been stored.
+    ranked.sort(
         key=lambda p: (
-            len(p.get("extracted_metrics") or []),
-            len(p.get("extracted_methods") or []),
-            1 if (p.get("abstract") or "").strip() else 0,
-            float(p.get("relevance") or 0.0),
-            float(p.get("cited_by_count") or 0),
-        ),
-        reverse=True,
+            -float(p.get("relevance") or 0.0),
+            -float(p.get("evidence_completeness") or 0.0),
+            -int(p.get("year") or 0),
+        )
     )
     on_topic = [p for p in ranked if float(p.get("relevance") or 0) >= 3.0]
     weak = [p for p in ranked if 0.5 <= float(p.get("relevance") or 0) < 3.0]
@@ -1220,24 +1247,6 @@ def _rank_and_trim(papers: list[dict[str, Any]], *, limit: int) -> list[dict[str
         ranked = on_topic + weak + junk[:1]
     else:
         ranked = on_topic + weak + junk
-    # Prefer papers that have BOTH metrics and methods, then metrics, then methods.
-    both = [p for p in ranked if p.get("extracted_metrics") and p.get("extracted_methods")]
-    metrics_only = [
-        p
-        for p in ranked
-        if p.get("extracted_metrics") and not p.get("extracted_methods")
-    ]
-    methods_only = [
-        p
-        for p in ranked
-        if p.get("extracted_methods") and not p.get("extracted_metrics")
-    ]
-    rest = [
-        p
-        for p in ranked
-        if not p.get("extracted_metrics") and not p.get("extracted_methods")
-    ]
-    ranked = both + metrics_only + methods_only + rest
     return ranked[:limit]
 
 
@@ -1287,7 +1296,6 @@ def search_literature(
     budget = float(os.getenv("LITERATURE_FETCH_BUDGET_SEC", "10") or "10")
     budget = max(4.0, min(budget, 18.0))
     t0 = time.monotonic()
-    enough_metrics = 3  # stop diversifying once we can quote real RMSE/R²
 
     def _left() -> float:
         return budget - (time.monotonic() - t0)
@@ -1297,41 +1305,36 @@ def search_literature(
             return []
         return _safe_provider_search(_openalex_search, search_q, limit=n)
 
-    def _metric_count(rows: list[dict[str, Any]]) -> int:
-        return sum(1 for p in rows if extract_abstract_metrics(str(p.get("abstract") or "")))
-
-    # Search the student's own queries on OpenAlex until abstracts yield metrics.
-    # Stopping after the first two left later idea-specific queries unused.
-    for sq in queries[:6]:
+    # Search planned queries until the fetch budget is spent or the queries are done.
+    # Do not stop because a few papers already have extractable metrics.
+    for sq in queries:
         if _left() < 1.2:
             break
         papers = _merge_papers(papers, _openalex_one(sq), limit=pool_cap)
-        if _metric_count(papers) >= enough_metrics:
-            break
 
-    primary_q = queries[0]
+    primary_q = queries[0] if queries else seed
     # Serial diversify only — NEVER use ThreadPoolExecutor here.
     # `with ThreadPoolExecutor` shutdown(wait=True) re-blocks on slow workers even
     # after as_completed times out (caused multi-minute Render stalls).
-    if _metric_count(papers) < enough_metrics and _left() > 1.5:
+    if _left() > 1.5:
         papers = _merge_papers(
             papers,
             _safe_provider_search(_europepmc_search, primary_q, limit=n),
             limit=pool_cap,
         )
-    if _metric_count(papers) < enough_metrics and _left() > 2.0:
+    if _left() > 2.0:
         papers = _merge_papers(
             papers,
             _safe_provider_search(_pubmed_search, primary_q, limit=n),
             limit=pool_cap,
         )
-    if _metric_count(papers) < 2 and _left() > 2.0:
+    if _left() > 2.0:
         papers = _merge_papers(
             papers,
             _safe_provider_search(_semanticscholar_search, primary_q, limit=n),
             limit=pool_cap,
         )
-    if _metric_count(papers) < 2 and _left() > 2.0:
+    if _left() > 2.0:
         papers = _merge_papers(
             papers,
             _safe_provider_search(_crossref_search, primary_q, limit=n),
@@ -1351,7 +1354,9 @@ def search_literature(
     ]
     papers = [_enrich_paper(p, domain=domain) for p in papers]
     papers = _score_against_idea(papers, query, domain=domain)
-    return _rank_and_trim(papers, limit=n)
+    ranked = _rank_and_trim(papers, limit=n, query=query)
+    remember_papers(ranked)
+    return ranked
 
 
 def _score_against_idea(
@@ -1403,6 +1408,9 @@ def dataset_pack_for_query(query: str) -> str:
 
 
 def should_include_dataset_pack(query: str) -> bool:
+    intent = parse_research_intent(query or "")
+    if "datasets" in intent.requested_sections:
+        return True
     return any(
         k in (query or "").lower()
         for k in (
@@ -1458,6 +1466,7 @@ def prefetch_literature_context(
     with_methods = sum(1 for p in papers if p.get("extracted_methods"))
     datasets = dataset_pack_for_query(q)
     priors = accuracy_priors_for_query(q)
+    remember_papers(papers, query=q)
     return {
         "available": bool(papers),
         "query": _clean_query(q),

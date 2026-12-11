@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v10-ml-cal-polish"
+PROMPT_VERSION = "idea-analyst-v13-ask-adaptive"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -175,25 +175,27 @@ DEBATE_SYNTHESIS_ORDER: tuple[ProviderId, ...] = (
 # Shared research-coach discipline — aim to beat Claude/ChatGPT on uniqueness turns.
 RESEARCH_QUALITY_RULES = (
     "HARD RESEARCH RULES (never violate):\n"
+    "0) IDEA FIRST: coach THIS student's idea, sensor, task, and metric. Do NOT reuse "
+    "a soil-moisture, air-quality, or any other project's checklist, units, datasets, "
+    "or novelty example unless THIS idea is about that topic. A wrist PPG idea is not "
+    "a soil probe. A leaf-disease idea is not a calibration node.\n"
     "1) NOVELTY-SENTENCE PURITY (critical): the novelty claim must be ONE sentence that "
     "names ONLY the research contribution. FORBIDDEN inside that sentence: LoRa, LoRaWAN, "
     "NB-IoT, Wi-Fi, edge ML, TinyML, MCU brand, dollar cost, 'low-cost', 'smallholder', "
     "battery life, or packet delivery. Those belong in a FOLLOWING paragraph labeled as "
-    "the enabling stack. Good example: 'On-device calibration and drift correction that "
-    "makes a cheap capacitive probe approach commercial VWC accuracy across multiple "
-    "Indian soil types without per-field lab recalibration.' Bad example: 'A <$10 "
-    "LoRa TinyML node achieving ≤3% RMSE…'\n"
-    "2) Accuracy must be falsifiable. Prefer VWC RMSE vs oven-dry/gravimetric truth "
-    "(target ≤3%, stretch ≤2%). Include drift over weeks and what baseline must be beaten "
-    "(raw sensor and/or per-soil linear/polynomial). Avoid vague '≤5% vs some reference'.\n"
-    "3) ML must earn its place: require ablation (raw vs polynomial vs your model).\n"
-    "4) Credibility protocol: ≥3 soil types (name locally relevant soils when possible, "
-    "e.g. black cotton / red / sandy), wet-dry cycles (not static samples), "
-    "temperature/salinity sweep, and a real multi-week field deployment — dismiss "
-    "single-soil lab-only plans.\n"
-    "5) Resource + reliability targets when relevant: RAM, battery life, unit cost "
-    "(e.g. ~$2–20/node class), packet delivery, and fault-detection recall for "
-    "dead/air-exposed/corroded probes when sensing hardware is discussed.\n"
+    "the enabling stack. Bad example: 'A <$10 LoRa TinyML node achieving ≤3% RMSE…'\n"
+    "2) Accuracy must be falsifiable against THIS idea's reference (the instrument, "
+    "label, or ground truth the student named). State the metric in the idea's own units "
+    "(bpm, MAE, RMSE, F1, accuracy — whatever fits). Name the baseline that must be beaten. "
+    "Avoid vague 'better accuracy'.\n"
+    "3) ML must earn its place: require an ablation against the simple baseline for THIS "
+    "task (for example raw signal vs filtered vs your model).\n"
+    "4) Credibility protocol must match the idea: held-out subjects, sites, or time blocks "
+    "as appropriate; the conditions that actually break the method; a real deployment or "
+    "collection the student can finish. Do not demand soil types, VWC, or gravimetric "
+    "truth unless the idea is soil moisture.\n"
+    "5) Resource + reliability targets only when the student discusses hardware: RAM, "
+    "battery, unit cost, and the failure modes of THEIR sensor.\n"
     "6) STUDENT-FIRST TEACHING: write for undergrad/early-grad researchers. After each "
     "key claim or target, add 1–2 plain-language sentences explaining WHY it matters, "
     "what goes wrong if they skip it, and how a reviewer will attack it. Prefer short "
@@ -203,18 +205,20 @@ RESEARCH_QUALITY_RULES = (
     "row per line. Never smash an entire table onto one line. Never leave blank lines "
     "between table rows. Use ≤ ≥ ± °C and % as plain text — never LaTeX.\n"
     "8) Hardware honesty: never invent sensor modalities or units the student did not "
-    "name (no upgrading capacitive→impedance; salinity in dS/m or µS/cm, not 'ppm EC').\n"
+    "name. Keep the units they (or their field) actually use.\n"
     "9) CITATION HONESTY (critical): never invent papers, DOIs, authors, or years. "
     "You MAY cite titles/DOIs from the RETRIEVED LITERATURE block when provided. "
     "ABSTRACT-ONLY METRICS: quote EACH 'Extracted metrics from abstract' item separately "
-    "(they include context → figure). NEVER merge two RMSE/MAE hits from one abstract "
-    "into a single min–max (different experiments). Methods/models may be attributed to "
-    "a paper ONLY from 'Extracted methods from abstract'. If (none), write "
-    "'abstract does not report <metric/method> — verify full text'. "
-    "Use COACHING ACCURACY PRIORS for typical ranges/targets and label them as coaching — "
-    "never as 'Paper X reports…'. Name FREE DATASETS with URLs. If retrieval is empty, "
-    "still teach with priors + datasets + Scholar/OpenAlex/IEEE queries. "
-    "Do not name providers or API keys.\n"
+    "(each starts with method=...). NEVER merge two RMSE/MAE hits into one min–max. "
+    "Keep each metric's method= tag glued to THAT metric — never re-pair a method from "
+    "the paper's method inventory onto a different metric (e.g. DenseNet RMSE must stay "
+    "DenseNet, not Random Forest). If method=(unspecified in window), say so — do not "
+    "guess. 'Extracted methods from abstract' is an inventory only. "
+    "Mark verify-full-text ONLY when Extracted metrics is (none); if metrics exist, quote "
+    "them. Use COACHING ACCURACY PRIORS for typical ranges/targets and label them as "
+    "coaching — never as 'Paper X reports…'. Name FREE DATASETS with URLs. If retrieval "
+    "is empty, still teach with priors + datasets + Scholar/OpenAlex/IEEE queries. "
+    "Skip off-topic papers. Do not name providers or API keys.\n"
     "10) Never paste prompt instructions, schema hints, or template meta-text into the "
     "student reply. Only write the coaching answer itself.\n"
 )
@@ -229,24 +233,30 @@ ADAPTIVE_COACHING = (
     "novelty sentence (no LoRa/cost/edge/TinyML/battery words in that sentence) then "
     "explain enabling stack separately.\n"
     "When (and only when) the ask involves implement/write-a-paper/literature:\n"
-    "- Build a literature table (Paper | DOI | Extracted metric(s) | Method(s) | Gap) "
-    "using ONLY extracted lines; quote metrics separately — never merge ranges.\n"
-    "- Methods from literature: name models that appear in Extracted methods "
-    "(Random Forest, SVR, etc.); if few ML papers, say so honestly and recommend "
-    "baselines + search queries for TinyML/on-device calibration.\n"
-    "- Prior accuracy: quote extracted RMSE/R², then state coaching targets in a "
-    "separate clearly labeled table (raw / polynomial / publishable ML).\n"
+    "- Build a literature table (Paper | DOI | Metric with method= tag | Other methods | "
+    "Gap) using ONLY extracted lines; quote metrics separately — never merge ranges; "
+    "never re-pair methods across metrics.\n"
+    "- Methods from literature: list models from Extracted methods as an inventory; "
+    "when discussing accuracy, only name the method= attached to that metric. If few ML "
+    "papers, say so honestly and recommend baselines + search queries.\n"
+    "- Prior accuracy: quote extracted RMSE/R²/MAE with their method= tags, then state "
+    "coaching targets in a separate clearly labeled table.\n"
     "- Datasets: list FREE DATASETS with URLs + what each is good/bad for; require "
     "own labeled collection protocol.\n"
-    "- Implement plan: numbered steps (1 hardware collocation, 2 labeling protocol, "
-    "3 feature set, 4 ablation baselines, 5 on-device constraints, 6 validation split, "
-    "7 logging/reliability metrics). Be concrete enough to start this week.\n"
-    "- Also give 2–3 Google Scholar / OpenAlex / IEEE search queries.\n"
+    "- Implement plan: numbered steps that fit THIS idea (data or hardware the student "
+    "can start, labeling, baseline, ablation, validation split, write-up). Be concrete "
+    "enough to start this week. Do not force a soil-probe collocation checklist onto a "
+    "different project.\n"
+    "- Also give 2–3 Google Scholar / OpenAlex / IEEE search queries for THIS topic.\n"
     "If Retrieved literature is (none): still answer with coaching priors + datasets + "
     "queries — never invent DOIs or phrase coaching ranges as paper results. "
+    "Never tell the student that retrieval failed, crossed domains, or returned papers "
+    "from another field. Just coach this idea.\n"
     "Plain text ≤ and % — never LaTeX.\n"
-    "When moisture sensing accuracy is discussed: prefer falsifiable VWC RMSE vs "
+    "When THIS idea is soil-moisture sensing: prefer falsifiable VWC RMSE vs "
     "gravimetric (≤3%, stretch ≤2%), baselines/ablation, multi-soil credibility.\n"
+    "When THIS idea is wearable PPG heart rate: prefer MAE in bpm vs ECG, "
+    "subject-held-out validation, and separate walk vs jog results.\n"
     "End with at most one optional clarifying question.\n"
 )
 
@@ -281,10 +291,11 @@ JUDGE_SCHEMA = (
 
 ENSEMBLE_MERGE_HINT = (
     "Merge the strongest concrete points from EVERY draft into ONE student-facing JSON. "
-    "Take the best novelty claim, the strictest falsifiable metrics, the clearest "
-    "ablation/baselines, and the best farm-realism details. Drop vague or contradictory "
-    "filler. Do not average into mush — prefer the sharpest proven points. "
-    "Never name providers. Never invent citations. Plain markdown only (no LaTeX)."
+    "Take the best answer to THIS question, the strictest falsifiable metrics in this "
+    "idea's units, the clearest ablation/baselines, and the details that fit THIS idea. "
+    "Drop vague or contradictory filler. Do not average into mush — prefer the sharpest "
+    "proven points. Never name providers. Never invent citations. Plain markdown only "
+    "(no LaTeX)."
 )
 
 
@@ -789,6 +800,191 @@ def _pick_debate_synthesizer(
     )
 
 
+def _latest_student_ask(user: str) -> str:
+    """Pull the latest student message out of a composed chat prompt."""
+    text = user or ""
+    marker = "Student's latest message:"
+    if marker in text:
+        tail = text.split(marker, 1)[1]
+        for stop in ("\n\nRetrieved literature", "\n\nCOACHING FOR THIS QUESTION", "\n\nAnswer "):
+            if stop in tail:
+                tail = tail.split(stop, 1)[0]
+        return tail.strip()
+    return text.strip()
+
+
+def classify_student_asks(message: str) -> list[str]:
+    """Return the question kinds this student message is actually asking."""
+    low = (message or "").lower()
+    kinds: list[str] = []
+
+    def _hit(name: str, needles: tuple[str, ...]) -> None:
+        if any(n in low for n in needles) and name not in kinds:
+            kinds.append(name)
+
+    _hit(
+        "paper",
+        (
+            "write a research paper",
+            "write a paper",
+            "research paper",
+            "implement this",
+            "if i want to implement",
+            "related work",
+            "literature review",
+            "previous papers",
+        ),
+    )
+    _hit("literature", ("literature", "papers", "citation", "citations", "references", "doi", "prior work"))
+    _hit("novelty", ("novel", "novelty", "unique", "uniqueness", "contribution", "original"))
+    _hit("datasets", ("dataset", "datasets", "data set", "where can i get data", "public data"))
+    _hit("methods", ("method", "methods", "algorithm", "model should", "which model", "architecture", "baseline"))
+    _hit(
+        "evaluation",
+        (
+            "accuracy",
+            "evaluate",
+            "evaluation",
+            "metric",
+            "rmse",
+            "mae",
+            "f1",
+            "validation",
+            "how good",
+            "is that good",
+        ),
+    )
+    _hit("ethics", ("ethic", "consent", "privacy", "irb", "gdpr", "permission", "anonym"))
+    _hit("timeline", ("timeline", "schedule", "how long", "week by week", "semester plan", "gantt", "deadline"))
+    _hit("hardware", ("hardware", "microcontroller", "which board", "esp32", "arduino", "raspberry", "sensor should", "budget", "bom"))
+    _hit(
+        "writing",
+        (
+            "write an abstract",
+            "write a title",
+            "write the abstract",
+            "write the title",
+            "write an introduction",
+            "suggest a title",
+            "thesis statement",
+            "paper keywords",
+        ),
+    )
+    _hit("explain", ("what is", "what does", "explain", "meaning of", "difference between", "why does", "how does"))
+    _hit("compare", ("compare", "versus", " vs ", "which is better", "tradeoff", "trade-off"))
+    _hit("results", ("my result", "i got", "accuracy is", "is this good", "overfit", "my model", "confusion"))
+    _hit("reviewer", ("reviewer", "review comment", "rejected", "revise the paper", "response to reviewer"))
+    _hit("implement", ("implement", "how do i start", "steps", "build this", "prototype", "pipeline"))
+    if not kinds:
+        kinds.append("direct")
+    return kinds
+
+
+def coaching_for_asks(message: str, idea: str = "") -> str:
+    """Turn-specific coaching. One paper outline must not answer every question."""
+    kinds = classify_student_asks(message)
+    needs_papers = any(k in kinds for k in ("paper", "literature", "novelty", "datasets", "methods", "implement"))
+    lines = [
+        "COACHING FOR THIS QUESTION:",
+        f"Question kinds detected: {', '.join(kinds)}.",
+        "Answer the latest question first, in the student's own idea, units, and reference. "
+        "Do not switch to a different project's checklist.",
+        "Start with the direct answer. Then teach why it matters for THIS idea.",
+    ]
+    if idea.strip():
+        lines.append(f"Keep every recommendation tied to this idea: {idea.strip()[:400]}")
+    guides = {
+        "paper": (
+            "This ask wants a paper/implementation path. Include a literature table only from "
+            "retrieved papers, methods kept with their own metrics, datasets, a baseline, an "
+            "ablation, and steps the student can start. Do not copy a soil or air outline "
+            "unless this idea is that topic."
+        ),
+        "literature": (
+            "Compare prior work for THIS topic. Quote each extracted metric with its method= "
+            "tag. Name the gap relative to this idea. Give search queries the student can rerun."
+        ),
+        "novelty": (
+            "State one contribution sentence for THIS idea, then the enabling stack separately. "
+            "Say what is not novel. Do not borrow another field's novelty example."
+        ),
+        "datasets": (
+            "Name datasets that match THIS modality, with URLs, what each is good for, and "
+            "what the student must still collect. Do not list datasets from another field."
+        ),
+        "methods": (
+            "Recommend methods for THIS task, the simple baseline they must beat, and when "
+            "a heavier model is not worth it. Tie any cited method to the metric it produced."
+        ),
+        "evaluation": (
+            "Define the metric in this idea's units, the reference it is measured against, "
+            "the split that matches the claim, and what number would be weak, acceptable, or strong. "
+            "Label typical ranges as coaching targets, not as a named paper's result."
+        ),
+        "ethics": (
+            "Answer the ethics question directly: consent, privacy, what not to collect, "
+            "storage, and who could be harmed by THIS project. Do not replace this with a paper outline."
+        ),
+        "timeline": (
+            "Give a week-by-week plan for THIS project, with what must finish first and what "
+            "can slip. Do not dump literature unless a step depends on it."
+        ),
+        "hardware": (
+            "Recommend hardware that matches the sensor and task the student named. "
+            "Label cost ranges as estimates. Cover the failure mode that matters for this build. "
+            "Do not invent a modality the student did not ask about."
+        ),
+        "writing": (
+            "Produce the requested writing (title, abstract, paragraph, or similar) for THIS idea, "
+            "then a short note on why that wording works. Do not answer with a full project plan "
+            "unless they asked for one."
+        ),
+        "explain": (
+            "Define the concept in plain language, then apply it to THIS idea with one small example. "
+            "Do not expand into an unrelated literature review."
+        ),
+        "compare": (
+            "Compare the options for THIS decision in a short table: what each is good at, "
+            "what fails, and which one fits this student's constraints."
+        ),
+        "results": (
+            "Interpret the student's result against the reference, split, and baseline. "
+            "Say what would make the number trustworthy and what to try next."
+        ),
+        "reviewer": (
+            "Answer the reviewer comment, propose the revision, and say what evidence to add. "
+            "Do not restart the whole paper plan."
+        ),
+        "implement": (
+            "Give ordered steps for THIS build: data or hardware to start, labeling, baseline, "
+            "ablation, validation, and what to write down. Keep steps specific enough for this week."
+        ),
+        "direct": (
+            "This question does not match a paper template. Answer it directly and specifically. "
+            "Add literature, datasets, or a plan only if they help this question."
+        ),
+    }
+    for kind in kinds:
+        guide = guides.get(kind)
+        if guide:
+            lines.append(f"- {kind}: {guide}")
+    if needs_papers:
+        lines.append(
+            "Use retrieved papers when they are on topic. Cite only those titles and DOIs. "
+            "If none fit, give search queries and say so without inventing papers."
+        )
+    else:
+        lines.append(
+            "Do not force a literature table, dataset dump, or paper outline onto this question. "
+            "Mention a paper only if it directly helps the answer, and only from retrieved literature."
+        )
+    lines.append(
+        "A strong answer beats a generic model by being specific to this idea and this question, "
+        "honest about citations, and concrete enough for the student to act on."
+    )
+    return "\n".join(lines)
+
+
 def _quality_system(system: str) -> str:
     return f"{system}\n\n{RESEARCH_QUALITY_RULES}\n\n{ADAPTIVE_COACHING}"
 
@@ -826,7 +1022,7 @@ def _pick_strong_reviser(
     return None
 
 
-def _literature_block_for_user(user: str) -> tuple[str, int]:
+def _literature_block_for_user(user: str, *, ask_text: str = "") -> tuple[str, int]:
     """Prefetch OpenAlex/S2/Crossref/EuropePMC papers; return prompt block + count."""
     if not literature_discovery_available():
         return ("", 0)
@@ -843,7 +1039,12 @@ def _literature_block_for_user(user: str) -> tuple[str, int]:
         from .academic_hooks import accuracy_priors_for_query, dataset_pack_for_query
 
         ctx = prefetch_literature_context(query=user)
-        block = format_literature_for_prompt(ctx)
+        kinds = classify_student_asks(ask_text or _latest_student_ask(user))
+        wants_table = any(
+            k in kinds
+            for k in ("paper", "literature", "novelty", "datasets", "methods", "implement")
+        )
+        block = format_literature_for_prompt(ctx, literature_table=wants_table)
         n = len(ctx.get("papers") or []) if isinstance(ctx, dict) else 0
         # Never return a fully empty block — priors + datasets still keep rating up.
         if not block.strip():
@@ -852,7 +1053,8 @@ def _literature_block_for_user(user: str) -> tuple[str, int]:
                     "papers": [],
                     "datasets": dataset_pack_for_query(user),
                     "accuracy_priors": accuracy_priors_for_query(user),
-                }
+                },
+                literature_table=wants_table,
             )
         return (block, n)
     except Exception as exc:  # noqa: BLE001
@@ -961,24 +1163,26 @@ def _draft_heuristic_score(raw: dict[str, Any]) -> float:
     except (TypeError, ValueError):
         return 0.0
     score = 0.0
-    # Reward Claude-like discipline signals.
+    # Reward answers that stay specific. Do not prefer soil-moisture wording.
     for needle, pts in (
-        ("novelty", 2.0),
+        ("novelty", 1.5),
         ("contribution", 1.5),
-        ("rmse", 2.5),
-        ("gravimetric", 2.5),
-        ("oven-dry", 2.0),
-        ("ablation", 3.0),
-        ("polynomial", 2.0),
+        ("rmse", 1.5),
+        ("mae", 1.5),
+        ("accuracy", 1.0),
+        ("ablation", 2.0),
         ("baseline", 2.0),
-        ("drift", 1.5),
-        ("soil type", 1.5),
-        ("≤3%", 2.0),
-        ("<=3%", 2.0),
-        ("3%", 1.0),
+        ("because", 0.5),
+        ("dataset", 1.0),
     ):
         if needle in text:
             score += pts
+    for needle, pts in (
+        ("retrieved literature query pulled soil", 4.0),
+        ("soil moisture", 0.0),
+    ):
+        if needle in text and needle.startswith("retrieved"):
+            score -= pts
     # Penalize stack-as-uniqueness fluff.
     for needle, pts in (
         ("lora-wan", 0.5),
@@ -1066,8 +1270,11 @@ def _judge_best_draft(
     judge_user = (
         f"Original student request / context:\n{user}\n\n"
         f"Candidate drafts:\n{json.dumps(bundle, ensure_ascii=False)}\n\n"
-        "Pick winner_id matching one candidate id. Prefer novelty honesty, "
-        "falsifiable ≤3%-class metrics, baselines/ablation, and multi-soil credibility."
+        "Pick winner_id matching one candidate id. Prefer the draft that answers THIS "
+        "student's idea and domain, with honest citations, falsifiable metrics in that "
+        "idea's units, and baselines/ablation. Prefer the draft that answers the latest "
+        "question. Do not prefer a soil-moisture checklist unless the student asked about "
+        "soil moisture. Do not prefer a paper outline when the student asked something else."
     )
     try:
         judged, _jm = _call_provider(
@@ -1117,8 +1324,9 @@ def _merge_best_points(
         f"Independent model drafts (use ALL of them):\n"
         f"{json.dumps(bundle, ensure_ascii=False)}\n\n"
         "Build ONE final-quality draft JSON matching the required schema by taking "
-        "the best novelty claim, metrics, ablation, soils/field protocol, and "
-        "resource/fault targets from across the drafts. Drop weak or duplicate points."
+        "the best answer to this question, metrics in this idea's units, ablation, "
+        "validation protocol, and resource targets from across the drafts. "
+        "Drop weak or duplicate points."
     )
     try:
         merged, merge_model = _call_provider(
@@ -1810,13 +2018,16 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
     lit_block, _lit_n = _literature_block_for_user(
-        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}"
+        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}",
+        ask_text=req.user_message,
     )
+    ask_block = coaching_for_asks(req.user_message, req.raw_idea)
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{ask_block}\n\n"
         f"{lit_block}\n\n"
         "Answer that message helpfully and specifically. Adapt structure to THEIR ask — "
         "never a fixed uniqueness/paper template. Cite retrieved papers only; "
@@ -1924,13 +2135,16 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
     lit_block, _lit_n = _literature_block_for_user(
-        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}"
+        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}",
+        ask_text=req.user_message,
     )
+    ask_block = coaching_for_asks(req.user_message, req.raw_idea)
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{ask_block}\n\n"
         f"{lit_block}\n\n"
         "Answer that message like Claude/ChatGPT for a student: clear markdown, real "
         "tables, and deep explanations of WHY. If this is the first assistant turn, "
@@ -1950,7 +2164,7 @@ def run_chat(req: ChatRequest) -> ChatOutput:
             + "\n"
             + ADAPTIVE_COACHING
             + "\n"
-            + STUDENT_REPLY_SHAPE,
+            + coaching_for_asks(req.user_message, req.raw_idea),
             user,
             CHAT_SCHEMA,
             "chat",

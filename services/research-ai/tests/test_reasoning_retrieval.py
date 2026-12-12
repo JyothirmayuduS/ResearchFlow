@@ -12,14 +12,46 @@ if str(ROOT) not in sys.path:
 
 from app.academic_hooks import (  # noqa: E402
     _idea_seed_query,
+    _merge_papers,
+    _rank_and_trim,
     _search_queries,
     extract_abstract_metrics,
 )
+from app.datasets import scrub_dataset_urls  # noqa: E402
+from app.doi_verify import filter_verified_papers, verify_paper  # noqa: E402
 from app.evidence import extract_results  # noqa: E402
 from app.provider import classify_student_asks  # noqa: E402
 from app.ranking import rank_papers  # noqa: E402
-from app.render import apply_deterministic_facts  # noqa: E402
-from app.research_intent import parse_research_intent, plan_search_queries  # noqa: E402
+from app.render import (  # noqa: E402
+    FACT_END,
+    FACT_START,
+    apply_deterministic_facts,
+    reset_turn,
+)
+from app.research_intent import (  # noqa: E402
+    intent_fingerprint,
+    parse_research_intent,
+    plan_search_queries,
+)
+
+HOSTEL_INFORMAL = (
+    "hey, my guide said this idea is too thin and I panicked a bit.\n\n"
+    "I want to watch the drinking water in our hostel tank with a cheap turbidity "
+    "sensor and a pH probe, and ping the warden when it goes bad. I am not sure this "
+    "is even a research question.\n\n"
+    "Can you tell me, in plain words, what I should actually study? Also what papers "
+    "already did something close, what numbers they reported, which free data I can "
+    "start with, and what I should do in the next two weeks. Please stay on water "
+    "quality. Don't turn this into a soil or farm project.\n\n"
+    "If you cite a paper, keep each accuracy number with the method that produced it. "
+    "If the abstract has no number, say verify full text."
+)
+
+HOSTEL_STRUCTURED = (
+    "Monitor hostel drinking-water tank turbidity and pH with a cheap sensor. "
+    "Include literature, datasets, evaluation numbers, and a two-week timeline. "
+    "Stay on water quality."
+)
 
 
 PROMPTS: list[tuple[str, str, str]] = [
@@ -317,11 +349,11 @@ class RenderTests(unittest.TestCase):
         ]
         revised = (
             "The retrieved paper reports XGBoost RMSE of 1.181.\n\n"
-            "<!-- researchflow-verified-facts -->\n"
+            f"{FACT_START}\n"
             "| Paper | DOI | Year | Method | Metric | Value | Quote |\n"
             "| --- | --- | --- | --- | --- | --- | --- |\n"
             "| Decision tree turbidity estimation | 10.1016/j.pce.2026.104319 | 2026 | XGBoost | RMSE | 1.181 | changed |\n"
-            "<!-- /researchflow-verified-facts -->\n"
+            f"{FACT_END}\n"
         )
         rendered = apply_deterministic_facts(revised, intent, papers)
         self.assertIn("Decision Tree", rendered)
@@ -329,15 +361,170 @@ class RenderTests(unittest.TestCase):
         self.assertIn("10.1016/j.pce.2026.104319", rendered)
         self.assertIn("https://zenodo.org", rendered)
         self.assertIn("https://archive.ics.uci.edu", rendered)
-        fact = rendered.split("<!-- researchflow-verified-facts -->", 1)[1]
-        self.assertIn("Decision Tree", fact)
-        self.assertNotIn("| XGBoost | RMSE | 1.181 |", fact)
+        self.assertNotIn("researchflow-verified-facts", rendered)
+        self.assertNotIn("<!--", rendered)
+        self.assertNotIn("| XGBoost | RMSE | 1.181 |", rendered)
 
     def test_timeline_section_is_kept_when_requested(self) -> None:
         intent = parse_research_intent("Plan the next two weeks for the turbidity sensor.")
         rendered = apply_deterministic_facts("Start by reading one paper.", intent, [])
         self.assertIn("Requested timeline", rendered)
         self.assertIn("two weeks", rendered)
+        self.assertNotIn("researchflow-verified-facts", rendered)
+
+
+class ReliabilityTests(unittest.TestCase):
+    def test_hostel_query_plan_excludes_hey(self) -> None:
+        informal = parse_research_intent(HOSTEL_INFORMAL)
+        structured = parse_research_intent(HOSTEL_STRUCTURED)
+        for intent in (informal, structured):
+            joined = " ".join(plan_search_queries(intent)).lower()
+            self.assertIn("turbidity", joined)
+            self.assertNotIn(" hey ", f" {joined} ")
+            self.assertFalse(joined.startswith("hey"))
+        planned = _search_queries(HOSTEL_INFORMAL)
+        joined = " ".join(planned).lower()
+        self.assertTrue(any("turbidity" in q.lower() or "water" in q.lower() for q in planned))
+        self.assertNotIn("hey", joined.split())
+        seed = _idea_seed_query(HOSTEL_INFORMAL)
+        self.assertNotIn("hey", seed.lower().split())
+
+    def test_informal_and_structured_share_query_fingerprint(self) -> None:
+        left = parse_research_intent(HOSTEL_INFORMAL)
+        right = parse_research_intent(HOSTEL_STRUCTURED)
+        shared = set(left.search_terms) & set(right.search_terms)
+        self.assertTrue(shared)
+        self.assertTrue({"turbidity", "water"} & set(left.search_terms + right.search_terms))
+        self.assertNotIn("hey", intent_fingerprint(left).split())
+        self.assertNotIn("hey", intent_fingerprint(right).split())
+
+    def test_circumpolar_doi_is_dropped_water_paper_kept(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        junk = {
+            "title": "Proceedings of the 15th International Congress on Circumpolar Health",
+            "doi": "10.3402/ijch.v72i0.22447",
+            "year": 2013,
+            "abstract": "Arctic public health proceedings covering circumpolar communities.",
+            "source": "openalex",
+        }
+        good = {
+            "title": "Low-cost turbidity and pH sensor calibration for drinking water tanks",
+            "doi": "10.1016/j.pce.2026.104319",
+            "year": 2026,
+            "abstract": (
+                "Cheap turbidity and pH sensors were calibrated for hostel drinking water "
+                "monitoring. Decision Tree achieved RMSE of 1.181."
+            ),
+            "source": "openalex",
+        }
+        verified = filter_verified_papers([junk, good], intent)
+        dois = {p["doi"] for p in verified}
+        self.assertIn("10.1016/j.pce.2026.104319", dois)
+        self.assertNotIn("10.3402/ijch.v72i0.22447", dois)
+        ranked = _rank_and_trim([junk, good], limit=8, query=HOSTEL_INFORMAL)
+        ranked_dois = [p.get("doi") for p in ranked]
+        self.assertIn("10.1016/j.pce.2026.104319", ranked_dois)
+        self.assertNotIn("10.3402/ijch.v72i0.22447", ranked_dois)
+
+    def test_empty_verified_pool_cites_no_doi(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        junk = {
+            "title": "Proceedings of the 15th International Congress on Circumpolar Health",
+            "doi": "10.3402/ijch.v72i0.22447",
+            "year": 2013,
+            "abstract": "Arctic public health proceedings covering circumpolar communities.",
+        }
+        verified = filter_verified_papers([junk], intent)
+        self.assertEqual(verified, [])
+        rendered = apply_deterministic_facts(
+            "No papers yet.",
+            intent,
+            [],
+        )
+        self.assertNotIn("10.3402/ijch.v72i0.22447", rendered)
+        self.assertNotIn("Verified literature", rendered)
+
+    def test_failed_provider_preserves_prior_successes(self) -> None:
+        first = [{"title": "Water A", "doi": "10.1000/a"}]
+        second = [{"title": "Water B", "doi": "10.1000/b"}]
+        merged = _merge_papers(first, second, limit=8)
+        self.assertEqual(len(merged), 2)
+        # Simulating a failed provider returning [] must not clear the pool.
+        merged = _merge_papers(merged, [], limit=8)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual({p["doi"] for p in merged}, {"10.1000/a", "10.1000/b"})
+
+    def test_duplicate_papers_are_deduped(self) -> None:
+        a = {"title": "Turbidity sensor study", "doi": "10.1000/same"}
+        b = {"title": "Turbidity sensor study copy", "doi": "10.1000/same"}
+        merged = _merge_papers([a], [b], limit=8)
+        self.assertEqual(len(merged), 1)
+
+    def test_broken_uci_url_is_scrubbed(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        prose = (
+            "Start with UCI Water Quality Data Set "
+            "https://archive.ics.uci.edu/ml/datasets/Water+Quality for practice."
+        )
+        cleaned = scrub_dataset_urls(prose, intent)
+        self.assertNotIn("/ml/datasets/Water+Quality", cleaned)
+        self.assertIn("https://archive.ics.uci.edu", cleaned)
+        rendered = apply_deterministic_facts(prose, intent, [])
+        self.assertNotIn("/ml/datasets/Water+Quality", rendered)
+        self.assertIn("https://archive.ics.uci.edu", rendered)
+        self.assertIn("Dataset sources", rendered)
+        self.assertIn("[status=verified_portal]", rendered)
+
+    def test_html_comment_markers_are_stripped(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        papers = [
+            {
+                "title": "Low-cost turbidity sensor",
+                "doi": "10.1000/water",
+                "year": 2024,
+                "abstract": "Turbidity and pH sensor calibration for drinking water.",
+                "topic_relevant": True,
+            }
+        ]
+        revised = (
+            "Coaching prose.\n"
+            "<!-- researchflow-verified-facts -->\n"
+            "old block\n"
+            "<!-- /researchflow-verified-facts -->\n"
+        )
+        rendered = apply_deterministic_facts(revised, intent, papers)
+        self.assertNotIn("<!--", rendered)
+        self.assertNotIn("researchflow-verified-facts", rendered)
+        self.assertNotIn(FACT_START, rendered)
+        self.assertNotIn(FACT_END, rendered)
+
+    def test_reset_turn_clears_context(self) -> None:
+        from app.render import current_turn, remember_papers
+
+        remember_papers(
+            [{"title": "x", "doi": "10.1000/x"}],
+            query="turbidity water",
+        )
+        self.assertTrue(current_turn())
+        reset_turn()
+        self.assertIsNone(current_turn())
+
+    def test_verify_paper_preserves_abstract(self) -> None:
+        intent = parse_research_intent(HOSTEL_STRUCTURED)
+        paper = {
+            "title": "Turbidity drinking water sensor",
+            "doi": "10.1000/water-good",
+            "abstract": "Original abstract about turbidity and pH in drinking water tanks.",
+            "source": "openalex",
+        }
+        verified = verify_paper(paper, intent)
+        self.assertEqual(
+            verified["abstract"],
+            "Original abstract about turbidity and pH in drinking water tanks.",
+        )
+        self.assertTrue(verified["doi_verified"])
+        self.assertTrue(verified["topic_relevant"])
+        self.assertEqual(verified["provider"], "openalex")
 
 
 if __name__ == "__main__":

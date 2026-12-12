@@ -21,10 +21,16 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Literal
 
+from .doi_verify import filter_verified_papers, verify_paper
 from .evidence import extract_paper_evidence, metric_lines
 from .ranking import rank_papers
 from .render import remember_papers
-from .research_intent import parse_research_intent, plan_search_queries
+from .research_intent import (
+    intent_fingerprint,
+    parse_research_intent,
+    plan_search_queries,
+    search_context_from_intent,
+)
 
 
 USER_AGENT = os.getenv(
@@ -139,12 +145,14 @@ AIR_DATASET_PACK = (
 )
 
 GENERAL_DATASET_PACK = (
-    "FREE DATASETS (name concrete portals in the reply; verify access terms):\n"
+    "FREE DATASETS (use only these verified portal roots; do not invent dataset paths):\n"
     "1. Zenodo — https://zenodo.org/ — search this idea's own keywords plus dataset.\n"
     "2. Figshare — https://figshare.com/ and Mendeley Data — https://data.mendeley.com/\n"
-    "3. UCI Machine Learning Repository — https://archive.ics.uci.edu/\n"
+    "3. UCI Machine Learning Repository — https://archive.ics.uci.edu/ "
+    "(portal root only; do not invent /ml/datasets/… landing pages).\n"
     "4. OpenML — https://www.openml.org/\n"
-    "5. Collect your own labeled set under reviewer conditions "
+    "5. Kaggle — https://www.kaggle.com/datasets\n"
+    "6. Collect your own labeled set under reviewer conditions "
     "(the reference instrument or label this idea names, held-out validation).\n"
 )
 
@@ -567,12 +575,10 @@ def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> 
         score -= 8.0
     if domain == "soil" and ("pm2.5" in blob or "air quality" in blob or "aerosol" in blob):
         score -= 8.0
-    metrics = paper.get("extracted_metrics") or []
-    if metrics:
-        score += 4.0 + min(len(metrics), 3)
+    # Do not boost by extracted metric count — relevance is problem/method overlap.
     methods = paper.get("extracted_methods") or []
     if methods:
-        score += 3.0 + min(len(methods), 3)
+        score += 1.5
     for k in _ML_METHOD_BOOST:
         if k in blob:
             score += 2.0
@@ -1171,27 +1177,29 @@ def _search_queries(query: str) -> list[str]:
     intent = parse_research_intent(query)
     seed = _idea_seed_query(query)
     domain = detect_domain(query)
-    # Planned queries come from the full structured intent, not the first line.
-    # Existing domain packs stay after those planned queries.
+    # Order: problem seed → modality/sensors → evaluation/dataset → domain packs.
+    # Greeting tokens must never lead the list (budget burns early otherwise).
+    planned = plan_search_queries(intent)
+    modality = _modality_queries(query)
     keywords = _idea_keyword_query(query)
-    idea_queries = [seed, keywords]
-    if keywords:
-        idea_queries.append(f"{keywords} evaluation accuracy dataset")
     queries = [
-        *plan_search_queries(intent),
+        *planned[:2],
+        *modality,
+        *planned[2:],
         seed,
         keywords,
-        *_modality_queries(query),
-        *idea_queries[2:],
         *_focused_queries_for_domain(domain),
     ]
     seen: set[str] = set()
     out: list[str] = []
     for item in queries:
         key = (item or "").lower().strip()
-        if key and key not in seen:
-            seen.add(key)
-            out.append(item.strip())
+        if not key or key in seen:
+            continue
+        if any(noise in key.split() for noise in ("hey", "hi", "hello")):
+            continue
+        seen.add(key)
+        out.append(item.strip())
     return out
 
 
@@ -1220,15 +1228,15 @@ def _rank_and_trim(
     query: str = "",
 ) -> list[dict[str, Any]]:
     # Rank by structured relevance first. Evidence completeness is a later tie-break.
+    # Never keep off-topic junk to pad the list to three.
     intent = parse_research_intent(query or "")
     prepared: list[dict[str, Any]] = []
     for paper in papers:
-        item = dict(paper)
+        item = verify_paper(dict(paper), intent)
         item["cited_by"] = item.get("cited_by_count") or item.get("cited_by") or 0
         prepared.append(item)
+    prepared = filter_verified_papers(prepared, intent)
     ranked = rank_papers(prepared, intent)
-    # Keep the previous retrieval relevance as a secondary signal only after
-    # the structured score has been stored.
     ranked.sort(
         key=lambda p: (
             -float(p.get("relevance") or 0.0),
@@ -1236,17 +1244,14 @@ def _rank_and_trim(
             -int(p.get("year") or 0),
         )
     )
-    on_topic = [p for p in ranked if float(p.get("relevance") or 0) >= 3.0]
-    weak = [p for p in ranked if 0.5 <= float(p.get("relevance") or 0) < 3.0]
-    junk = [p for p in ranked if float(p.get("relevance") or 0) < 0.5]
-    if len(on_topic) >= max(3, limit // 2):
-        # Healthy on-topic pool: drop weak/junk even if they have metrics
-        # (metric-rich off-topic vision/remote-sensing papers used to crowd out probes).
-        ranked = on_topic
-    elif len(on_topic) + len(weak) >= 3:
-        ranked = on_topic + weak + junk[:1]
-    else:
-        ranked = on_topic + weak + junk
+    on_topic = [p for p in ranked if float(p.get("relevance") or 0) >= 1.2 and p.get("topic_relevant")]
+    weak = [
+        p
+        for p in ranked
+        if p.get("topic_relevant") and 0.4 <= float(p.get("relevance") or 0) < 1.2
+    ]
+    # Drop junk entirely — empty is better than an irrelevant DOI.
+    ranked = on_topic + weak
     return ranked[:limit]
 
 
@@ -1255,7 +1260,10 @@ def _safe_provider_search(
     search_q: str,
     *,
     limit: int,
+    failures: list[str] | None = None,
+    provider_name: str = "",
 ) -> list[dict[str, Any]]:
+    """Return provider hits, or [] on failure without clearing prior successes."""
     try:
         return fn(search_q, limit=limit)
     except (
@@ -1266,8 +1274,17 @@ def _safe_provider_search(
         ValueError,
         OSError,
         ET.ParseError,
-    ):
+    ) as exc:
+        if failures is not None:
+            failures.append(f"{provider_name or getattr(fn, '__name__', 'provider')}:{type(exc).__name__}")
         return []
+
+
+_LAST_RETRIEVAL_PROVENANCE: dict[str, Any] = {}
+
+
+def last_retrieval_provenance() -> dict[str, Any]:
+    return dict(_LAST_RETRIEVAL_PROVENANCE)
 
 
 def search_literature(
@@ -1282,15 +1299,33 @@ def search_literature(
     """
     import time
 
+    global _LAST_RETRIEVAL_PROVENANCE
+    failures: list[str] = []
+    provider_counts: dict[str, int] = {}
+
     if not literature_discovery_available():
+        _LAST_RETRIEVAL_PROVENANCE = {
+            "available": False,
+            "queries": [],
+            "failures": ["literature_disabled"],
+            "selected_dois": [],
+        }
         return []
+    intent = parse_research_intent(query)
     seed = _idea_seed_query(query)
     if len(seed) < 8 and len(_clean_query(query)) < 8:
+        _LAST_RETRIEVAL_PROVENANCE = {
+            "intent_fingerprint": intent_fingerprint(intent),
+            "queries": [],
+            "failures": ["seed_too_short"],
+            "selected_dois": [],
+        }
         return []
     n = limit or int(os.getenv("LITERATURE_RETRIEVAL_LIMIT", "8") or "8")
     n = max(1, min(n, 12))
     domain = detect_domain(query)
     papers: list[dict[str, Any]] = []
+    # One approved query plan for this request; all providers reuse it.
     queries = _search_queries(query)
     pool_cap = max(n * 3, 12)
     budget = float(os.getenv("LITERATURE_FETCH_BUDGET_SEC", "10") or "10")
@@ -1303,10 +1338,19 @@ def search_literature(
     def _openalex_one(search_q: str) -> list[dict[str, Any]]:
         if _left() < 1.2:
             return []
-        return _safe_provider_search(_openalex_search, search_q, limit=n)
+        rows = _safe_provider_search(
+            _openalex_search,
+            search_q,
+            limit=n,
+            failures=failures,
+            provider_name="openalex",
+        )
+        provider_counts["openalex"] = provider_counts.get("openalex", 0) + len(rows)
+        return rows
 
     # Search planned queries until the fetch budget is spent or the queries are done.
     # Do not stop because a few papers already have extractable metrics.
+    # Provider failures keep already-merged successes.
     for sq in queries:
         if _left() < 1.2:
             break
@@ -1314,32 +1358,20 @@ def search_literature(
 
     primary_q = queries[0] if queries else seed
     # Serial diversify only — NEVER use ThreadPoolExecutor here.
-    # `with ThreadPoolExecutor` shutdown(wait=True) re-blocks on slow workers even
-    # after as_completed times out (caused multi-minute Render stalls).
-    if _left() > 1.5:
-        papers = _merge_papers(
-            papers,
-            _safe_provider_search(_europepmc_search, primary_q, limit=n),
-            limit=pool_cap,
+    diversifiers: list[tuple[str, Callable[..., list[dict[str, Any]]], float]] = [
+        ("europepmc", _europepmc_search, 1.5),
+        ("pubmed", _pubmed_search, 2.0),
+        ("semanticscholar", _semanticscholar_search, 2.0),
+        ("crossref", _crossref_search, 2.0),
+    ]
+    for name, fn, need in diversifiers:
+        if _left() <= need:
+            continue
+        rows = _safe_provider_search(
+            fn, primary_q, limit=n, failures=failures, provider_name=name
         )
-    if _left() > 2.0:
-        papers = _merge_papers(
-            papers,
-            _safe_provider_search(_pubmed_search, primary_q, limit=n),
-            limit=pool_cap,
-        )
-    if _left() > 2.0:
-        papers = _merge_papers(
-            papers,
-            _safe_provider_search(_semanticscholar_search, primary_q, limit=n),
-            limit=pool_cap,
-        )
-    if _left() > 2.0:
-        papers = _merge_papers(
-            papers,
-            _safe_provider_search(_crossref_search, primary_q, limit=n),
-            limit=pool_cap,
-        )
+        provider_counts[name] = provider_counts.get(name, 0) + len(rows)
+        papers = _merge_papers(papers, rows, limit=pool_cap)
 
     if _left() > 1.5:
         need_fill = sum(
@@ -1356,6 +1388,14 @@ def search_literature(
     papers = _score_against_idea(papers, query, domain=domain)
     ranked = _rank_and_trim(papers, limit=n, query=query)
     remember_papers(ranked)
+    _LAST_RETRIEVAL_PROVENANCE = {
+        "intent_fingerprint": intent_fingerprint(intent),
+        "queries": list(queries),
+        "provider_counts": provider_counts,
+        "failures": failures,
+        "selected_dois": [str(p.get("doi") or "") for p in ranked if p.get("doi")],
+        "selected_count": len(ranked),
+    }
     return ranked
 
 
@@ -1455,13 +1495,17 @@ def prefetch_literature_context(
             "papers": [],
             "datasets": "",
             "domain": "general",
+            "retrieval_provenance": {"available": False},
             "note": "Literature retrieval disabled (LITERATURE_RETRIEVAL=off).",
         }
-    q = query
+    intent = parse_research_intent(query)
+    # Prefer cleaned problem context; optional domain hint only after cleaning.
+    q = search_context_from_intent(intent) or query
     if domain:
-        q = f"{domain} {query}"
+        q = f"{domain} {q}"
     detected = detect_domain(q)
     papers = search_literature(q)
+    provenance = last_retrieval_provenance()
     with_metrics = sum(1 for p in papers if p.get("extracted_metrics"))
     with_methods = sum(1 for p in papers if p.get("extracted_methods"))
     datasets = dataset_pack_for_query(q)
@@ -1476,19 +1520,23 @@ def prefetch_literature_context(
         "papers_with_methods": with_methods,
         "datasets": datasets,
         "accuracy_priors": priors,
+        "retrieval_provenance": provenance,
         "note": (
             "Cite ONLY papers from this list (by title/DOI). "
             "QUOTE each 'Extracted metrics' line SEPARATELY — never merge RMSE hits. "
             "Keep each metric's method= tag glued to that metric; never re-pair methods. "
             "If metrics say (none), write verify full text — never invent numbers. "
             "If metrics exist, quote them (do not mark verify-full-text). "
-            "Name FREE DATASETS with URLs. Use COACHING ACCURACY PRIORS only as labeled "
-            "coaching targets, never as 'Paper X reports…'."
+            "Name FREE DATASETS only with the verified portal URLs provided. "
+            "Do not invent dataset landing pages. Use COACHING ACCURACY PRIORS only as "
+            "labeled coaching targets, never as 'Paper X reports…'."
             if papers
             else (
-                "No papers retrieved; do not invent citations — use search-query guidance. "
-                "Still teach using COACHING ACCURACY PRIORS + FREE DATASETS, clearly labeled "
-                "as coaching ranges (not 'Paper X reports…')."
+                "No verified papers retrieved for this idea; do not invent citations — "
+                "give search-query guidance instead. "
+                "Still teach using COACHING ACCURACY PRIORS + verified FREE DATASET portals, "
+                "clearly labeled as coaching ranges (not 'Paper X reports…'). "
+                "Do not invent dataset landing pages."
             )
         ),
     }

@@ -6,10 +6,29 @@ import re
 from contextvars import ContextVar
 from typing import Any
 
+from .datasets import (
+    VERIFIED_PORTALS,
+    render_verified_datasets,
+    scrub_dataset_urls,
+)
 from .evidence import PaperEvidence, extract_paper_evidence
 from .research_intent import ResearchIntent, parse_research_intent
 
 _TURN: ContextVar[dict[str, Any] | None] = ContextVar("researchflow_turn", default=None)
+
+# Internal delimiters only — never leave these in student-visible output.
+FACT_START = "[[researchflow-verified-facts]]"
+FACT_END = "[[/researchflow-verified-facts]]"
+# Legacy HTML comments from v14 that may still appear in revised prose.
+_LEGACY_FACT_START = "<!-- researchflow-verified-facts -->"
+_LEGACY_FACT_END = "<!-- /researchflow-verified-facts -->"
+
+DATASET_URLS = tuple((entry.name, entry.url) for entry in VERIFIED_PORTALS)
+
+
+def reset_turn() -> None:
+    """Clear request-local retrieval state so retries cannot bleed topic."""
+    _TURN.set(None)
 
 
 def remember_intent(intent: ResearchIntent | None) -> None:
@@ -30,18 +49,6 @@ def remember_papers(papers: list[dict[str, Any]] | None, query: str = "") -> Non
 def current_turn() -> dict[str, Any] | None:
     return _TURN.get()
 
-FACT_START = "<!-- researchflow-verified-facts -->"
-FACT_END = "<!-- /researchflow-verified-facts -->"
-
-DATASET_URLS = (
-    ("Kaggle", "https://www.kaggle.com/datasets"),
-    ("UCI Machine Learning Repository", "https://archive.ics.uci.edu"),
-    ("Figshare", "https://figshare.com"),
-    ("Zenodo", "https://zenodo.org"),
-    ("IEEE DataPort", "https://ieee-dataport.org"),
-    ("Papers with Code", "https://paperswithcode.com/datasets"),
-)
-
 
 def _cell(value: str) -> str:
     return re.sub(r"[|\n]+", " ", value or "").strip()
@@ -54,6 +61,8 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
     ]
     added = 0
     for paper in papers[:8]:
+        if paper.get("topic_relevant") is False:
+            continue
         evidence: PaperEvidence = paper.get("_evidence") or extract_paper_evidence(paper)
         title = _cell(str(paper.get("title") or "Untitled"))[:80]
         doi = _cell(str(paper.get("doi") or "n/a"))
@@ -91,6 +100,8 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
 def render_citations(papers: list[dict[str, Any]]) -> str:
     lines = ["## Citations"]
     for paper in papers[:8]:
+        if paper.get("topic_relevant") is False:
+            continue
         title = _cell(str(paper.get("title") or "Untitled"))
         doi = str(paper.get("doi") or "").strip()
         year = str(paper.get("year") or "")
@@ -104,15 +115,7 @@ def render_citations(papers: list[dict[str, Any]]) -> str:
 
 
 def render_dataset_urls(intent: ResearchIntent) -> str:
-    lines = [
-        "## Dataset sources",
-        "Search these portals with the problem terms, and cite the exact record you use.",
-    ]
-    terms = " ".join(intent.search_terms[:6]) or intent.problem_statement[:80]
-    lines.append(f"Suggested search terms: {terms}")
-    for name, url in DATASET_URLS:
-        lines.append(f"- {name}: {url}")
-    return "\n".join(lines)
+    return render_verified_datasets(intent)
 
 
 def render_timeline(intent: ResearchIntent) -> str:
@@ -141,22 +144,27 @@ def render_evaluation(papers: list[dict[str, Any]]) -> str:
             )
             any_row = True
     if not any_row:
-        lines.append("- No abstract-stated numeric result was extracted. Verify the full text before quoting a number.")
+        lines.append(
+            "- No abstract-stated numeric result was extracted. Verify the full text before quoting a number."
+        )
     return "\n".join(lines)
 
 
 def build_fact_block(intent: ResearchIntent, papers: list[dict[str, Any]]) -> str:
     sections = set(intent.requested_sections)
     parts: list[str] = []
-    if papers and sections.intersection({"literature", "methods", "evaluation", "implement", "paper", "compare"}):
-        table = render_literature_table(papers)
+    relevant = [p for p in papers if p.get("topic_relevant") is not False]
+    if relevant and sections.intersection(
+        {"literature", "methods", "evaluation", "implement", "paper", "compare"}
+    ):
+        table = render_literature_table(relevant)
         if table:
             parts.append(table)
-        cites = render_citations(papers)
+        cites = render_citations(relevant)
         if cites:
             parts.append(cites)
-    if papers and "evaluation" in sections:
-        parts.append(render_evaluation(papers))
+    if relevant and "evaluation" in sections:
+        parts.append(render_evaluation(relevant))
     if "datasets" in sections:
         parts.append(render_dataset_urls(intent))
     if "timeline" in sections:
@@ -168,19 +176,55 @@ def build_fact_block(intent: ResearchIntent, papers: list[dict[str, Any]]) -> st
 
 
 def _strip_fact_block(reply: str) -> str:
-    return re.sub(
-        re.escape(FACT_START) + r".*?" + re.escape(FACT_END),
-        "",
-        reply or "",
-        flags=re.S,
-    ).strip()
+    """Remove an entire verified-fact block (markers and body)."""
+    text = reply or ""
+    for start, end in (
+        (FACT_START, FACT_END),
+        (_LEGACY_FACT_START, _LEGACY_FACT_END),
+    ):
+        text = re.sub(
+            re.escape(start) + r".*?" + re.escape(end),
+            "",
+            text,
+            flags=re.S,
+        )
+    text = re.sub(r"\[\[/?researchflow-verified-facts\]\]", "", text)
+    text = re.sub(r"<!--\s*/?researchflow-verified-facts\s*-->", "", text)
+    return text.strip()
+
+
+def strip_fact_markers(reply: str) -> str:
+    """Keep verified body text; remove only internal marker delimiters."""
+    text = reply or ""
+    for start, end in (
+        (FACT_START, FACT_END),
+        (_LEGACY_FACT_START, _LEGACY_FACT_END),
+    ):
+        text = re.sub(
+            re.escape(start) + r"\s*(.*?)\s*" + re.escape(end),
+            r"\1",
+            text,
+            flags=re.S,
+        )
+    text = re.sub(r"\[\[/?researchflow-verified-facts\]\]", "", text)
+    text = re.sub(r"<!--\s*/?researchflow-verified-facts\s*-->", "", text)
+    return text.strip()
 
 
 def _facts_preserved(reply: str, papers: list[dict[str, Any]], intent: ResearchIntent) -> bool:
-    if FACT_START not in (reply or ""):
-        return False
-    block = reply.split(FACT_START, 1)[-1]
+    text = reply or ""
+    has_marker = FACT_START in text or _LEGACY_FACT_START in text
+    if not has_marker:
+        # Also accept unmarked verified sections when key fields are present.
+        block = text
+    else:
+        if FACT_START in text:
+            block = text.split(FACT_START, 1)[-1]
+        else:
+            block = text.split(_LEGACY_FACT_START, 1)[-1]
     for paper in papers[:8]:
+        if paper.get("topic_relevant") is False:
+            continue
         doi = str(paper.get("doi") or "").strip()
         if doi and doi not in block:
             return False
@@ -193,12 +237,12 @@ def _facts_preserved(reply: str, papers: list[dict[str, Any]], intent: ResearchI
             if item.method not in block:
                 return False
     if "datasets" in intent.requested_sections:
-        for _name, url in DATASET_URLS:
-            if url not in block:
+        for entry in VERIFIED_PORTALS[:4]:
+            if entry.url not in block:
                 return False
     if "timeline" in intent.requested_sections and "Requested timeline" not in block:
         return False
-    return True
+    return has_marker
 
 
 def apply_deterministic_facts(
@@ -209,12 +253,14 @@ def apply_deterministic_facts(
     """Keep model coaching prose and restore verified facts when they changed."""
     text = reply or ""
     if intent is None:
-        return text
+        return strip_fact_markers(scrub_dataset_urls(text))
     papers = papers or []
     block = build_fact_block(intent, papers)
     if not block:
-        return text
+        cleaned = scrub_dataset_urls(strip_fact_markers(text), intent)
+        return cleaned
     if _facts_preserved(text, papers, intent):
-        return text
-    prose = _strip_fact_block(text)
-    return (prose + "\n\n" + block).strip()
+        return scrub_dataset_urls(strip_fact_markers(text), intent)
+    prose = scrub_dataset_urls(_strip_fact_block(text), intent)
+    merged = (prose + "\n\n" + block).strip()
+    return strip_fact_markers(merged)

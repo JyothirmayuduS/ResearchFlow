@@ -43,6 +43,8 @@ _STOP = frozenset(
     papers paper literature previous accuracy method methods keep each produced
     abstract number say verify full text write research implement question
     questions give also don't dont turn into stay on
+    hey hi hello dear please our show guide panicked thin idea ping even sure
+    watch when goes bad wardens warden
     """.split()
 )
 
@@ -231,7 +233,8 @@ def _problem_statement(text: str) -> str:
 
 
 def _terms(text: str) -> list[str]:
-    words = re.findall(r"[A-Za-z][A-Za-z0-9.+/-]{1,}", text or "")
+    cleaned = _strip_openers(text or "")
+    words = re.findall(r"[A-Za-z][A-Za-z0-9.+/-]{1,}", cleaned)
     out: list[str] = []
     seen: set[str] = set()
     for word in words:
@@ -243,6 +246,17 @@ def _terms(text: str) -> list[str]:
         if len(out) >= 16:
             break
     return out
+
+
+def intent_fingerprint(intent: ResearchIntent) -> str:
+    """Stable key for the cleaned search context (same ask → same plan)."""
+    parts = [
+        " ".join(intent.search_terms[:12]),
+        " ".join(intent.sensors_or_technologies[:6]),
+        " ".join(intent.methods_named[:6]),
+        " ".join(sorted(intent.requested_sections)),
+    ]
+    return re.sub(r"\s+", " ", " | ".join(parts)).strip().lower()[:240]
 
 
 def _has_any(text: str, phrases: Iterable[str]) -> bool:
@@ -383,16 +397,20 @@ def intent_kinds(intent: ResearchIntent) -> list[str]:
 
 def plan_search_queries(intent: ResearchIntent) -> list[str]:
     """Search variations from the full structured context, not the first line."""
-    terms = " ".join(intent.search_terms[:10]).strip()
-    problem = " ".join(intent.search_terms[:8]).strip() or intent.problem_statement[:160]
+    core_terms = list(dict.fromkeys(intent.search_terms[:10] + intent.sensors_or_technologies[:6]))
+    terms = " ".join(core_terms).strip()
+    problem = " ".join(core_terms[:8]).strip() or _strip_openers(intent.problem_statement)[:160]
+    sensors = " ".join(intent.sensors_or_technologies[:6]).strip()
+    methods = " ".join(intent.methods_named[:4]).strip()
+    # Problem and sensor queries first so the fetch budget is not spent on greetings.
     queries = [
         problem,
-        f"{terms} research".strip(),
-        f"{terms} methods {' '.join(intent.methods_named)}".strip(),
-        f"{' '.join(intent.sensors_or_technologies)} {terms}".strip(),
-        f"{terms} dataset".strip(),
+        f"{sensors} {problem}".strip() if sensors else "",
+        f"{problem} {methods}".strip() if methods else f"{terms} methods".strip(),
         f"{terms} evaluation accuracy".strip(),
+        f"{terms} dataset".strip(),
         f"{terms} limitations".strip(),
+        f"{terms} research".strip(),
     ]
     out: list[str] = []
     seen: set[str] = set()
@@ -400,6 +418,19 @@ def plan_search_queries(intent: ResearchIntent) -> list[str]:
         key = re.sub(r"\s+", " ", query).strip().lower()
         if len(key) < 8 or key in seen:
             continue
+        if any(noise in key.split() for noise in ("hey", "hi", "hello")):
+            continue
         seen.add(key)
         out.append(re.sub(r"\s+", " ", query).strip()[:180])
     return out
+
+
+def search_context_from_intent(intent: ResearchIntent) -> str:
+    """Compact search blob for providers: problem + sensors, no greeting title noise."""
+    bits = [
+        intent.problem_statement,
+        " ".join(intent.search_terms[:12]),
+        " ".join(intent.sensors_or_technologies[:6]),
+        " ".join(intent.methods_named[:4]),
+    ]
+    return re.sub(r"\s+", " ", " ".join(bit for bit in bits if bit)).strip()[:500]

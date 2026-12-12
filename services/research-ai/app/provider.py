@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v14-structured-evidence"
+PROMPT_VERSION = "idea-analyst-v15-retrieval-reliability"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -1047,14 +1047,16 @@ def _literature_block_for_user(user: str, *, ask_text: str = "") -> tuple[str, i
         from .academic_hooks import accuracy_priors_for_query, dataset_pack_for_query
 
         from .render import remember_intent, remember_papers
-        from .research_intent import parse_research_intent
+        from .research_intent import parse_research_intent, search_context_from_intent
 
         ask = ask_text or _latest_student_ask(user)
         intent = parse_research_intent(ask, idea=user)
         remember_intent(intent)
-        ctx = prefetch_literature_context(query=user)
+        # Search cleaned problem context — not title+greeting concatenated blindly.
+        search_q = search_context_from_intent(intent) or ask or user
+        ctx = prefetch_literature_context(query=search_q)
         if isinstance(ctx, dict):
-            remember_papers(ctx.get("papers") or [], query=user)
+            remember_papers(ctx.get("papers") or [], query=search_q)
             remember_intent(intent)
         kinds = classify_student_asks(ask)
         wants_table = any(
@@ -2042,8 +2044,13 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
+    from .research_intent import parse_research_intent, search_context_from_intent
+
+    compare_intent = parse_research_intent(
+        req.user_message, idea=req.raw_idea or "", domain_hint=req.domain
+    )
     lit_block, _lit_n = _literature_block_for_user(
-        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}",
+        search_context_from_intent(compare_intent) or f"{req.raw_idea} {req.user_message}",
         ask_text=req.user_message,
     )
     ask_block = coaching_for_asks(req.user_message, req.raw_idea)
@@ -2156,25 +2163,29 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
 
 
 def run_chat(req: ChatRequest) -> ChatOutput:
-    from .render import remember_intent
-    from .research_intent import parse_research_intent
+    from .render import remember_intent, reset_turn
+    from .research_intent import parse_research_intent, search_context_from_intent
 
+    # Isolate each request so retries cannot inherit another project's papers.
+    reset_turn()
     history_bits = [
         m.content for m in req.messages[-12:] if getattr(m, "role", "") == "user"
     ]
-    remember_intent(
-        parse_research_intent(
-            req.user_message,
-            idea=req.raw_idea or "",
-            history=history_bits,
-            domain_hint=req.domain,
-        )
+    intent = parse_research_intent(
+        req.user_message,
+        idea=req.raw_idea or "",
+        history=history_bits,
+        domain_hint=req.domain,
     )
+    remember_intent(intent)
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
+    search_q = search_context_from_intent(intent) or (
+        f"{req.raw_idea} {req.user_message}"
+    )
     lit_block, _lit_n = _literature_block_for_user(
-        f"{req.project_title or ''} {req.domain or ''} {req.raw_idea} {req.user_message}",
+        search_q,
         ask_text=req.user_message,
     )
     ask_block = coaching_for_asks(req.user_message, req.raw_idea)

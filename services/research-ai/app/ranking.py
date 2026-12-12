@@ -35,6 +35,26 @@ def _overlap(needles: set[str], haystack: set[str]) -> float:
     return hit / max(len(needles), 1)
 
 
+def _modality_penalty(blob: str, intent: ResearchIntent) -> float:
+    """Hard cross-topic penalties so rank_papers does not discard them."""
+    low = blob.lower()
+    terms = " ".join(intent.search_terms + intent.sensors_or_technologies).lower()
+    penalty = 0.0
+    soil_ask = any(k in terms for k in ("soil", "vwc", "gravimetric", "capacitive"))
+    air_ask = any(k in terms for k in ("pm2.5", "pm10", "air quality", "plantower"))
+    water_ask = any(k in terms for k in ("water", "turbidity", "ph", "dissolved"))
+    ppg_ask = any(k in terms for k in ("ppg", "heart", "wearable"))
+    if not soil_ask and ("soil moisture" in low or "soil water content" in low):
+        penalty += 4.0
+    if not air_ask and ("pm2.5" in low or "air quality" in low):
+        penalty += 4.0
+    if water_ask and ("circumpolar" in low or "arctic health" in low):
+        penalty += 5.0
+    if ppg_ask and not any(k in low for k in ("ppg", "photoplethysm", "heart rate", "wearable")):
+        penalty += 3.0
+    return penalty
+
+
 def score_paper(
     paper: dict[str, Any],
     intent: ResearchIntent,
@@ -51,9 +71,8 @@ def score_paper(
     dataset_needles = _tokens(" ".join(intent.dataset_requirements) + " dataset")
     datasets = _overlap(dataset_needles, hay)
     questions = _overlap(_tokens(" ".join(intent.research_questions)), hay)
+    # Abstract presence only — do not boost by extracted metric count.
     quality = 1.0 if paper.get("abstract") else 0.2
-    if evidence.results:
-        quality += 0.2
     try:
         year = int(paper.get("year") or 0)
     except (TypeError, ValueError):
@@ -74,6 +93,7 @@ def score_paper(
         + weights.evidence_quality * quality
         + weights.recency * recency
         + weights.citations * citations
+        - _modality_penalty(blob, intent)
     )
     return {
         "relevance": round(relevance, 4),

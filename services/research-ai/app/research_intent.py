@@ -31,6 +31,12 @@ _PANIC = re.compile(
     r"\b(?:i panicked(?: a bit)?|my guide said|this idea is too thin)\b[^.?!]*[.?!]?",
     re.I,
 )
+# Negation / off-topic disclaimers must not become search terms (e.g. "soil"/"farm").
+_NEGATE_TOPIC = re.compile(
+    r"\b(?:don'?t|do not|never)\s+(?:turn\s+this\s+into|make\s+this(?:\s+into)?|"
+    r"convert\s+this(?:\s+into)?)\s+[^.?!]*[.?!]?",
+    re.I,
+)
 _STOP = frozenset(
     """
     about after again also been being both could does doing each from have having
@@ -45,6 +51,7 @@ _STOP = frozenset(
     questions give also don't dont turn into stay on
     hey hi hello dear please our show guide panicked thin idea ping even sure
     watch when goes bad wardens warden
+    study did don cite has project
     """.split()
 )
 
@@ -203,9 +210,11 @@ def _strip_openers(text: str) -> str:
             continue
         line = _GREETING.sub("", line).strip()
         line = _PANIC.sub(" ", line).strip()
+        line = _NEGATE_TOPIC.sub(" ", line).strip()
         if line:
             lines.append(line)
     cleaned = " ".join(lines)
+    cleaned = _NEGATE_TOPIC.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned or (text or "").strip()
 

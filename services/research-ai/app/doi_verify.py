@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 
 from .research_intent import ResearchIntent
+
+RelevanceClass = Literal["direct", "methodological", "background", "irrelevant"]
 
 
 def _tokens(text: str) -> set[str]:
     return {word for word in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
+
+
+def normalize_doi(doi: str | None) -> str:
+    """Strip URL prefixes so the same work dedupes across providers."""
+    raw = str(doi or "").strip()
+    if not raw:
+        return ""
+    raw = re.sub(r"^https?://(dx\.)?doi\.org/", "", raw, flags=re.I)
+    return raw.strip().rstrip("/").lower()
 
 
 def problem_needles(intent: ResearchIntent) -> set[str]:
@@ -37,7 +48,11 @@ def paper_passes_topic_gate(
     *,
     min_hits: int = 2,
 ) -> bool:
-    """Require title/abstract overlap with the student's problem terms."""
+    """Require title/abstract overlap with the student's problem terms.
+
+    Does not require the exact words "hostel" or "water tank". Sensor/tech
+    overlap alone is enough when the student named those sensors.
+    """
     hits = topic_overlap(paper, intent)
     if hits >= min_hits:
         return True
@@ -49,24 +64,77 @@ def paper_passes_topic_gate(
     return False
 
 
+def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> RelevanceClass:
+    """Explainable label for audit logs — not a keep/drop rule by itself."""
+    blob = _tokens(f"{paper.get('title') or ''} {paper.get('abstract') or ''}")
+    problem = _tokens(" ".join(intent.search_terms + [intent.problem_statement or ""]))
+    methods = _tokens(" ".join(intent.methods_named + intent.sensors_or_technologies))
+    # Exclude ultra-generic tokens so "sensor" alone is not "direct".
+    generic = {"sensor", "sensors", "probe", "system", "based", "using", "data", "study"}
+    problem_core = problem - generic
+    method_core = methods - generic
+    problem_hits = len(problem_core & blob)
+    method_hits = len(method_core & blob)
+    if not paper_passes_topic_gate(paper, intent):
+        return "irrelevant"
+    if problem_hits >= 2 and method_hits >= 1:
+        return "direct"
+    if method_hits >= 1 or problem_hits >= 2:
+        return "methodological"
+    if problem_hits >= 1 or method_hits >= 1:
+        return "background"
+    return "irrelevant"
+
+
 def has_stable_source_id(paper: dict[str, Any]) -> bool:
-    doi = str(paper.get("doi") or "").strip()
+    """DOI is preferred but not mandatory when a stable URL or provider id exists."""
+    doi = normalize_doi(str(paper.get("doi") or ""))
     if doi and re.match(r"^10\.\d{4,9}/\S+", doi):
         return True
-    source = str(paper.get("source_id") or paper.get("id") or paper.get("openalex_id") or "").strip()
-    return bool(source)
+    source = str(
+        paper.get("source_id")
+        or paper.get("id")
+        or paper.get("openalex_id")
+        or paper.get("arxiv_id")
+        or ""
+    ).strip()
+    if source:
+        return True
+    url = str(paper.get("url") or "").strip()
+    return bool(re.match(r"^https?://\S+", url, flags=re.I))
+
+
+def has_usable_publication_metadata(paper: dict[str, Any]) -> bool:
+    """Non-DOI keep path: title + authors + venue/source + stable URL/id."""
+    title = str(paper.get("title") or "").strip()
+    if not title:
+        return False
+    authors = paper.get("authors") or []
+    if isinstance(authors, str):
+        authors = [authors] if authors.strip() else []
+    if not authors:
+        return False
+    venue = str(paper.get("venue") or paper.get("source") or paper.get("provider") or "").strip()
+    if not venue and not has_stable_source_id(paper):
+        return False
+    return has_stable_source_id(paper)
 
 
 def verify_paper(paper: dict[str, Any], intent: ResearchIntent) -> dict[str, Any]:
     """Attach verification fields. Preserve abstract and provider identifiers."""
     item = dict(paper)
-    doi = str(item.get("doi") or "").strip()
+    doi = normalize_doi(str(item.get("doi") or ""))
+    if doi:
+        item["doi"] = doi
     doi_ok = bool(doi and re.match(r"^10\.\d{4,9}/\S+", doi))
     relevant = paper_passes_topic_gate(item, intent)
-    source_ok = has_stable_source_id(item)
+    source_ok = has_stable_source_id(item) or has_usable_publication_metadata(item)
     item["doi_verified"] = doi_ok
     item["topic_relevant"] = relevant
-    item["source_id"] = doi or str(item.get("id") or item.get("title") or "")
+    item["relevance_class"] = classify_relevance(item, intent)
+    item["source_id"] = doi or str(
+        item.get("id") or item.get("openalex_id") or item.get("url") or item.get("title") or ""
+    )
     item["provider"] = str(item.get("source") or item.get("provider") or "")
     item["verification_status"] = (
         "verified"
@@ -77,6 +145,15 @@ def verify_paper(paper: dict[str, Any], intent: ResearchIntent) -> dict[str, Any
         if not source_ok
         else "partial"
     )
+    if not relevant:
+        item["rejection_reason"] = (
+            f"topic_gate: overlap={topic_overlap(item, intent)} "
+            f"(need ≥2 problem tokens or a sensor hit); class={item['relevance_class']}"
+        )
+    elif not source_ok:
+        item["rejection_reason"] = "source_missing: no DOI, provider id, or stable URL"
+    else:
+        item.pop("rejection_reason", None)
     return item
 
 
@@ -91,11 +168,18 @@ def filter_verified_papers(
         item = verify_paper(paper, intent)
         if not item.get("topic_relevant"):
             continue
-        if not has_stable_source_id(item):
+        if not (has_stable_source_id(item) or has_usable_publication_metadata(item)):
             continue
-        key = (str(item.get("doi") or "").lower() or str(item.get("title") or "").lower())
+        key = normalize_doi(str(item.get("doi") or "")) or str(item.get("title") or "").lower()
         if not key or key in seen:
             continue
         seen.add(key)
         kept.append(item)
     return kept
+
+
+def explain_topic_rejection(paper: dict[str, Any], intent: ResearchIntent) -> str:
+    return (
+        f"topic_gate: overlap={topic_overlap(paper, intent)} "
+        f"class={classify_relevance(paper, intent)}"
+    )

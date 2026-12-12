@@ -21,7 +21,14 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Literal
 
-from .doi_verify import filter_verified_papers, verify_paper
+from .doi_verify import (
+    classify_relevance,
+    filter_verified_papers,
+    has_stable_source_id,
+    has_usable_publication_metadata,
+    normalize_doi,
+    verify_paper,
+)
 from .evidence import extract_paper_evidence, metric_lines
 from .ranking import rank_papers
 from .render import remember_papers
@@ -695,16 +702,19 @@ def _openalex_search(
         doi = r.get("doi")
         if isinstance(doi, str) and doi.startswith("https://doi.org/"):
             doi = doi.replace("https://doi.org/", "")
+        openalex_id = str(r.get("id") or "").strip()
         out.append(
             {
                 "source": "openalex",
+                "id": openalex_id,
+                "openalex_id": openalex_id,
                 "title": r.get("title"),
                 "year": r.get("publication_year"),
-                "doi": doi,
+                "doi": normalize_doi(doi) if doi else None,
                 "url": (
-                    f"https://doi.org/{doi}"
+                    f"https://doi.org/{normalize_doi(doi)}"
                     if doi
-                    else (loc.get("landing_page_url") if isinstance(loc, dict) else None)
+                    else (loc.get("landing_page_url") if isinstance(loc, dict) else openalex_id or None)
                 ),
                 "authors": authors,
                 "venue": venue,
@@ -918,10 +928,12 @@ def _arxiv_search(query: str, *, limit: int) -> list[dict[str, Any]]:
         out.append(
             {
                 "source": "arxiv",
+                "id": arxiv_id or arxiv_url,
+                "arxiv_id": arxiv_id,
                 "title": title,
                 "year": year,
-                "doi": doi,
-                "url": arxiv_url or (f"https://doi.org/{doi}" if doi else None),
+                "doi": normalize_doi(doi) if doi else None,
+                "url": arxiv_url or (f"https://doi.org/{normalize_doi(doi)}" if doi else None),
                 "authors": authors,
                 "venue": f"arXiv:{arxiv_id}" if arxiv_id else "arXiv",
                 "cited_by_count": None,
@@ -1116,10 +1128,26 @@ def _modality_queries(query: str) -> list[str]:
             "plant leaf disease classification CNN accuracy dataset",
             "tomato leaf disease deep learning classification accuracy",
         ]
-    if any(k in low for k in ("water quality", "turbidity", "ph sensor", "dissolved oxygen")):
+    if any(
+        k in low
+        for k in (
+            "water quality",
+            "turbidity",
+            "ph sensor",
+            "pH probe",
+            "ph probe",
+            "dissolved oxygen",
+            "drinking water",
+            "hostel tank",
+        )
+    ):
+        # Keep this pack short: each OpenAlex call burns wall-clock budget.
+        # Cover calibration, drift/biofouling, IoT, and anomaly detection.
         return [
-            "low-cost water quality sensor calibration RMSE turbidity pH",
-            "water quality monitoring machine learning prediction accuracy",
+            "low-cost drinking water quality monitoring turbidity pH sensor",
+            "optical turbidity sensor calibration drift compensation",
+            "biofouling turbidity pH sensor drift compensation drinking water",
+            "IoT water quality monitoring anomaly detection turbidity time-series",
         ]
     if any(k in low for k in ("ecg", "electrocardiogram", "arrhythmia")):
         return [
@@ -1173,34 +1201,48 @@ def _idea_terms(query: str) -> list[str]:
     return [w.lower() for w in _idea_keyword_query(query).split() if len(w) >= 4]
 
 
-def _search_queries(query: str) -> list[str]:
+def _search_queries_tagged(query: str) -> list[dict[str, str]]:
+    """Return ordered queries with research-context source labels for provenance."""
     intent = parse_research_intent(query)
     seed = _idea_seed_query(query)
     domain = detect_domain(query)
-    # Order: problem seed → modality/sensors → evaluation/dataset → domain packs.
-    # Greeting tokens must never lead the list (budget burns early otherwise).
+    # Order: modality complementary queries first (budget), then problem seed,
+    # then remaining planned variants. Greeting tokens never lead.
     planned = plan_search_queries(intent)
     modality = _modality_queries(query)
     keywords = _idea_keyword_query(query)
-    queries = [
-        *planned[:2],
-        *modality,
-        *planned[2:],
-        seed,
-        keywords,
-        *_focused_queries_for_domain(domain),
+    focused = _focused_queries_for_domain(domain)
+    tagged_raw: list[tuple[str, str]] = [
+        *((q, "modality") for q in modality),
+        *((q, "planned") for q in planned[:2]),
+        (seed, "seed"),
+        (keywords, "keywords"),
+        *((q, "planned") for q in planned[2:]),
+        *((q, "domain_pack") for q in focused),
     ]
     seen: set[str] = set()
-    out: list[str] = []
-    for item in queries:
+    out: list[dict[str, str]] = []
+    for item, source in tagged_raw:
         key = (item or "").lower().strip()
         if not key or key in seen:
             continue
         if any(noise in key.split() for noise in ("hey", "hi", "hello")):
             continue
         seen.add(key)
-        out.append(item.strip())
+        out.append({"query": item.strip(), "source": source})
     return out
+
+
+def _search_queries(query: str) -> list[str]:
+    return [row["query"] for row in _search_queries_tagged(query)]
+
+
+def _paper_dedupe_key(paper: dict[str, Any]) -> str:
+    doi = normalize_doi(str(paper.get("doi") or ""))
+    if doi:
+        return f"doi:{doi}"
+    title = str(paper.get("title") or "").strip().lower()
+    return f"title:{title}" if title else ""
 
 
 def _merge_papers(
@@ -1209,12 +1251,16 @@ def _merge_papers(
     *,
     limit: int,
 ) -> list[dict[str, Any]]:
-    seen = {(p.get("doi") or p.get("title") or "").lower() for p in primary}
+    seen = {_paper_dedupe_key(p) for p in primary if _paper_dedupe_key(p)}
     out = list(primary)
     for p in extra:
-        key = (p.get("doi") or p.get("title") or "").lower()
+        item = dict(p)
+        doi = normalize_doi(str(item.get("doi") or ""))
+        if doi:
+            item["doi"] = doi
+        key = _paper_dedupe_key(item)
         if key and key not in seen:
-            out.append(p)
+            out.append(item)
             seen.add(key)
         if len(out) >= limit * 3:  # keep pool for ranking
             break
@@ -1226,17 +1272,39 @@ def _rank_and_trim(
     *,
     limit: int,
     query: str = "",
+    funnel: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     # Rank by structured relevance first. Evidence completeness is a later tie-break.
     # Never keep off-topic junk to pad the list to three.
     intent = parse_research_intent(query or "")
     prepared: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
     for paper in papers:
         item = verify_paper(dict(paper), intent)
         item["cited_by"] = item.get("cited_by_count") or item.get("cited_by") or 0
         prepared.append(item)
-    prepared = filter_verified_papers(prepared, intent)
-    ranked = rank_papers(prepared, intent)
+        if not item.get("topic_relevant"):
+            rejected.append(
+                {
+                    "title": item.get("title"),
+                    "doi": item.get("doi"),
+                    "reason": item.get("rejection_reason") or "topic_rejected",
+                    "relevance_class": item.get("relevance_class"),
+                    "provider": item.get("provider"),
+                }
+            )
+        elif not (has_stable_source_id(item) or has_usable_publication_metadata(item)):
+            rejected.append(
+                {
+                    "title": item.get("title"),
+                    "doi": item.get("doi"),
+                    "reason": item.get("rejection_reason") or "source_missing",
+                    "relevance_class": item.get("relevance_class"),
+                    "provider": item.get("provider"),
+                }
+            )
+    verified = filter_verified_papers(prepared, intent)
+    ranked = rank_papers(verified, intent)
     ranked.sort(
         key=lambda p: (
             -float(p.get("relevance") or 0.0),
@@ -1250,9 +1318,32 @@ def _rank_and_trim(
         for p in ranked
         if p.get("topic_relevant") and 0.4 <= float(p.get("relevance") or 0) < 1.2
     ]
+    floor_rejected = [
+        {
+            "title": p.get("title"),
+            "doi": p.get("doi"),
+            "reason": f"relevance_floor: score={p.get('relevance')}",
+            "relevance_class": p.get("relevance_class") or classify_relevance(p, intent),
+            "provider": p.get("provider") or p.get("source"),
+        }
+        for p in ranked
+        if float(p.get("relevance") or 0) < 0.4
+    ]
     # Drop junk entirely — empty is better than an irrelevant DOI.
-    ranked = on_topic + weak
-    return ranked[:limit]
+    kept = (on_topic + weak)[:limit]
+    if funnel is not None:
+        funnel["raw_unique"] = len(papers)
+        funnel["after_verify_topic"] = len(verified)
+        funnel["topic_or_source_rejected"] = rejected[:40]
+        funnel["relevance_floor_rejected"] = floor_rejected[:40]
+        funnel["kept_with_doi"] = sum(1 for p in kept if p.get("doi_verified"))
+        funnel["kept_without_doi"] = sum(1 for p in kept if not p.get("doi_verified"))
+        funnel["presented"] = len(kept)
+        funnel["presented_classes"] = {
+            label: sum(1 for p in kept if (p.get("relevance_class") or classify_relevance(p, intent)) == label)
+            for label in ("direct", "methodological", "background", "irrelevant")
+        }
+    return kept
 
 
 def _safe_provider_search(
@@ -1294,7 +1385,7 @@ def search_literature(
 ) -> list[dict[str, Any]]:
     """Return normalized, ranked paper dicts from free multi-source search.
 
-    Hard wall-clock budget (default 12s) so lit prefetch cannot starve the
+    Hard wall-clock budget (default 10s) so lit prefetch cannot starve the
     Next→FastAPI debate timeout (often 55–90s for the whole turn).
     """
     import time
@@ -1302,6 +1393,8 @@ def search_literature(
     global _LAST_RETRIEVAL_PROVENANCE
     failures: list[str] = []
     provider_counts: dict[str, int] = {}
+    attempts: list[dict[str, Any]] = []
+    funnel: dict[str, Any] = {}
 
     if not literature_discovery_available():
         _LAST_RETRIEVAL_PROVENANCE = {
@@ -1309,6 +1402,7 @@ def search_literature(
             "queries": [],
             "failures": ["literature_disabled"],
             "selected_dois": [],
+            "funnel": {"presented": 0},
         }
         return []
     intent = parse_research_intent(query)
@@ -1319,58 +1413,136 @@ def search_literature(
             "queries": [],
             "failures": ["seed_too_short"],
             "selected_dois": [],
+            "funnel": {"presented": 0},
         }
         return []
     n = limit or int(os.getenv("LITERATURE_RETRIEVAL_LIMIT", "8") or "8")
     n = max(1, min(n, 12))
     domain = detect_domain(query)
     papers: list[dict[str, Any]] = []
-    # One approved query plan for this request; all providers reuse it.
-    queries = _search_queries(query)
+    tagged = _search_queries_tagged(query)
+    queries = [row["query"] for row in tagged]
     pool_cap = max(n * 3, 12)
     budget = float(os.getenv("LITERATURE_FETCH_BUDGET_SEC", "10") or "10")
     budget = max(4.0, min(budget, 18.0))
+    # Cap OpenAlex passes so diversifiers still run inside the wall-clock budget.
+    openalex_cap = int(os.getenv("LITERATURE_OPENALEX_QUERY_CAP", "4") or "4")
+    openalex_cap = max(2, min(openalex_cap, 8))
     t0 = time.monotonic()
 
     def _left() -> float:
         return budget - (time.monotonic() - t0)
 
-    def _openalex_one(search_q: str) -> list[dict[str, Any]]:
-        if _left() < 1.2:
-            return []
-        rows = _safe_provider_search(
-            _openalex_search,
-            search_q,
-            limit=n,
-            failures=failures,
-            provider_name="openalex",
+    def _record_attempt(
+        *,
+        search_q: str,
+        source: str,
+        provider: str,
+        status: str,
+        raw: int,
+        normalized: int,
+    ) -> None:
+        attempts.append(
+            {
+                "query": search_q,
+                "research_context_source": source,
+                "provider": provider,
+                "request_status": status,
+                "raw_records": raw,
+                "normalized_records": normalized,
+            }
         )
-        provider_counts["openalex"] = provider_counts.get("openalex", 0) + len(rows)
+
+    def _run_provider(
+        name: str,
+        fn: Callable[..., list[dict[str, Any]]],
+        search_q: str,
+        *,
+        source: str,
+        need: float,
+    ) -> list[dict[str, Any]]:
+        if _left() <= need:
+            _record_attempt(
+                search_q=search_q,
+                source=source,
+                provider=name,
+                status="skipped_budget",
+                raw=0,
+                normalized=0,
+            )
+            return []
+        before_fail = len(failures)
+        rows = _safe_provider_search(
+            fn, search_q, limit=n, failures=failures, provider_name=name
+        )
+        status = "ok"
+        if len(failures) > before_fail:
+            status = "error"
+        elif not rows:
+            status = "empty"
+        provider_counts[name] = provider_counts.get(name, 0) + len(rows)
+        _record_attempt(
+            search_q=search_q,
+            source=source,
+            provider=name,
+            status=status,
+            raw=len(rows),
+            normalized=len(rows),
+        )
         return rows
 
-    # Search planned queries until the fetch budget is spent or the queries are done.
-    # Do not stop because a few papers already have extractable metrics.
-    # Provider failures keep already-merged successes.
-    for sq in queries:
-        if _left() < 1.2:
-            break
-        papers = _merge_papers(papers, _openalex_one(sq), limit=pool_cap)
+    # One complementary diversifier query (modality preferred).
+    complementary = [row["query"] for row in tagged if row["source"] == "modality"][:1]
+    if not complementary and queries:
+        complementary = queries[:1]
 
-    primary_q = queries[0] if queries else seed
     # Serial diversify only — NEVER use ThreadPoolExecutor here.
+    # arXiv first: often recovers ML/sensing hits without DOI and fails fast.
     diversifiers: list[tuple[str, Callable[..., list[dict[str, Any]]], float]] = [
+        ("arxiv", _arxiv_search, 1.5),
         ("europepmc", _europepmc_search, 1.5),
         ("pubmed", _pubmed_search, 2.0),
         ("semanticscholar", _semanticscholar_search, 2.0),
         ("crossref", _crossref_search, 2.0),
     ]
-    for name, fn, need in diversifiers:
-        if _left() <= need:
-            continue
-        rows = _safe_provider_search(
-            fn, primary_q, limit=n, failures=failures, provider_name=name
+
+    def _run_diversifiers() -> None:
+        nonlocal papers
+        for div_q in complementary:
+            source = "modality" if any(
+                row["query"] == div_q and row["source"] == "modality" for row in tagged
+            ) else "planned"
+            for name, fn, need in diversifiers:
+                rows = _run_provider(name, fn, div_q, source=source, need=need)
+                papers = _merge_papers(papers, rows, limit=pool_cap)
+
+    # Interleave: first OpenAlex passes, then diversifiers (so they are not
+    # starved when OpenAlex is slow), then remaining OpenAlex up to the cap.
+    early_openalex = min(2, openalex_cap)
+    for row in tagged[:early_openalex]:
+        if _left() < 1.2:
+            break
+        rows = _run_provider(
+            "openalex",
+            _openalex_search,
+            row["query"],
+            source=row["source"],
+            need=1.2,
         )
-        provider_counts[name] = provider_counts.get(name, 0) + len(rows)
+        papers = _merge_papers(papers, rows, limit=pool_cap)
+
+    _run_diversifiers()
+
+    for row in tagged[early_openalex:openalex_cap]:
+        if _left() < 1.2:
+            break
+        rows = _run_provider(
+            "openalex",
+            _openalex_search,
+            row["query"],
+            source=row["source"],
+            need=1.2,
+        )
         papers = _merge_papers(papers, rows, limit=pool_cap)
 
     if _left() > 1.5:
@@ -1379,22 +1551,32 @@ def search_literature(
         )
         papers = _backfill_missing_abstracts(papers, max_fills=min(2, need_fill))
 
+    before_junk = len(papers)
     papers = [
         p
         for p in papers
         if not str(p.get("title") or "").lower().startswith(("table ", "figure ", "fig. "))
     ]
+    funnel["junk_title_dropped"] = before_junk - len(papers)
     papers = [_enrich_paper(p, domain=domain) for p in papers]
     papers = _score_against_idea(papers, query, domain=domain)
-    ranked = _rank_and_trim(papers, limit=n, query=query)
+    ranked = _rank_and_trim(papers, limit=n, query=query, funnel=funnel)
     remember_papers(ranked)
+    elapsed = round(time.monotonic() - t0, 3)
     _LAST_RETRIEVAL_PROVENANCE = {
         "intent_fingerprint": intent_fingerprint(intent),
         "queries": list(queries),
+        "query_sources": tagged,
+        "attempts": attempts,
         "provider_counts": provider_counts,
         "failures": failures,
+        "funnel": funnel,
+        "budget_sec": budget,
+        "elapsed_sec": elapsed,
         "selected_dois": [str(p.get("doi") or "") for p in ranked if p.get("doi")],
+        "selected_titles": [str(p.get("title") or "") for p in ranked],
         "selected_count": len(ranked),
+        "openalex_query_cap": openalex_cap,
     }
     return ranked
 

@@ -13,12 +13,19 @@ if str(ROOT) not in sys.path:
 from app.academic_hooks import (  # noqa: E402
     _idea_seed_query,
     _merge_papers,
+    _modality_queries,
     _rank_and_trim,
     _search_queries,
+    _search_queries_tagged,
     extract_abstract_metrics,
 )
 from app.datasets import scrub_dataset_urls  # noqa: E402
-from app.doi_verify import filter_verified_papers, verify_paper  # noqa: E402
+from app.doi_verify import (  # noqa: E402
+    classify_relevance,
+    filter_verified_papers,
+    normalize_doi,
+    verify_paper,
+)
 from app.evidence import extract_results  # noqa: E402
 from app.provider import classify_student_asks  # noqa: E402
 from app.ranking import rank_papers  # noqa: E402
@@ -525,6 +532,167 @@ class ReliabilityTests(unittest.TestCase):
         self.assertTrue(verified["doi_verified"])
         self.assertTrue(verified["topic_relevant"])
         self.assertEqual(verified["provider"], "openalex")
+
+
+class CoverageDiagnosisTests(unittest.TestCase):
+    def test_negation_does_not_inject_soil_farm_terms(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        self.assertNotIn("soil", intent.search_terms)
+        self.assertNotIn("farm", intent.search_terms)
+        joined = " ".join(_search_queries(HOSTEL_INFORMAL)).lower()
+        self.assertNotIn(" soil", f" {joined} ")
+
+    def test_equivalent_hostel_prompts_share_coverage_terms(self) -> None:
+        reworded = (
+            "Please coach me on a low-cost hostel drinking-water monitor using "
+            "turbidity and pH probes. I need prior papers, free datasets, metrics, "
+            "and a two-week plan. Stay on water quality."
+        )
+        greeting = "hey, " + HOSTEL_STRUCTURED
+        left = parse_research_intent(HOSTEL_INFORMAL)
+        right = parse_research_intent(reworded)
+        greet = parse_research_intent(greeting)
+        for intent in (left, right, greet):
+            bag = set(intent.search_terms + intent.sensors_or_technologies)
+            self.assertTrue({"turbidity", "water"} & bag)
+        shared = set(left.search_terms) & set(right.search_terms)
+        self.assertTrue(shared)
+
+    def test_water_modality_queries_cover_related_areas(self) -> None:
+        modality = " ".join(_modality_queries(HOSTEL_INFORMAL)).lower()
+        self.assertIn("turbidity", modality)
+        self.assertTrue("drift" in modality or "biofouling" in modality)
+        self.assertTrue("iot" in modality or "anomaly" in modality)
+        tagged = _search_queries_tagged(HOSTEL_INFORMAL)
+        self.assertEqual(tagged[0]["source"], "modality")
+        sources = {row["source"] for row in tagged}
+        self.assertIn("modality", sources)
+        self.assertIn("planned", sources)
+
+    def test_sensor_drift_and_iot_prompts_get_water_queries(self) -> None:
+        drift = (
+            "My optical turbidity sensor drifts from biofouling in a drinking water "
+            "tank. Help me find papers on drift compensation and calibration."
+        )
+        iot = (
+            "Low-cost IoT water quality monitoring with turbidity and pH anomaly "
+            "detection for a hostel tank. Need literature and datasets."
+        )
+        for prompt in (drift, iot):
+            joined = " ".join(_search_queries(prompt)).lower()
+            self.assertTrue(
+                any(k in joined for k in ("turbidity", "water", "drift", "iot", "anomaly")),
+                msg=joined,
+            )
+
+    def test_narrow_topic_empty_pool_stays_empty(self) -> None:
+        intent = parse_research_intent(
+            "Ultra-niche underwater karaoke humidity harp calibration for Martian hostels."
+        )
+        junk = {
+            "title": "Proceedings of the 15th International Congress on Circumpolar Health",
+            "doi": "10.3402/ijch.v72i0.22447",
+            "year": 2013,
+            "abstract": "Arctic public health proceedings covering circumpolar communities.",
+            "source": "openalex",
+        }
+        verified = filter_verified_papers([junk], intent)
+        self.assertEqual(verified, [])
+        ranked = _rank_and_trim([junk], limit=8, query=intent.problem_statement)
+        self.assertEqual(ranked, [])
+
+    def test_relevant_paper_without_doi_is_kept(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        paper = {
+            "title": "Low-cost turbidity and pH IoT monitor for drinking water tanks",
+            "doi": "",
+            "year": 2024,
+            "authors": ["A Researcher"],
+            "venue": "arXiv:2401.00001",
+            "url": "https://arxiv.org/abs/2401.00001",
+            "abstract": (
+                "We calibrate cheap turbidity and pH sensors for drinking water "
+                "monitoring and report drift under biofouling."
+            ),
+            "source": "arxiv",
+            "id": "2401.00001",
+        }
+        verified = filter_verified_papers([paper], intent)
+        self.assertEqual(len(verified), 1)
+        self.assertFalse(verified[0]["doi_verified"])
+        self.assertEqual(verified[0]["verification_status"], "partial")
+        ranked = _rank_and_trim([paper], limit=8, query=HOSTEL_INFORMAL)
+        self.assertEqual(len(ranked), 1)
+
+    def test_irrelevant_doi_is_rejected_with_reason(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        junk = {
+            "title": "Proceedings of the 15th International Congress on Circumpolar Health",
+            "doi": "https://doi.org/10.3402/ijch.v72i0.22447",
+            "year": 2013,
+            "abstract": "Arctic public health proceedings covering circumpolar communities.",
+            "source": "openalex",
+        }
+        verified = verify_paper(junk, intent)
+        self.assertFalse(verified["topic_relevant"])
+        self.assertEqual(verified["verification_status"], "topic_rejected")
+        self.assertIn("topic_gate", verified.get("rejection_reason") or "")
+        self.assertEqual(normalize_doi(junk["doi"]), "10.3402/ijch.v72i0.22447")
+        self.assertEqual(classify_relevance(junk, intent), "irrelevant")
+
+    def test_doi_url_prefix_dedupes_across_providers(self) -> None:
+        a = {
+            "title": "Turbidity sensor study",
+            "doi": "https://doi.org/10.1000/same",
+            "source": "openalex",
+        }
+        b = {
+            "title": "Turbidity sensor study copy",
+            "doi": "10.1000/same",
+            "source": "crossref",
+        }
+        merged = _merge_papers([a], [b], limit=8)
+        self.assertEqual(len(merged), 1)
+
+    def test_rank_and_trim_records_funnel_rejects(self) -> None:
+        funnel: dict = {}
+        junk = {
+            "title": "Proceedings of the 15th International Congress on Circumpolar Health",
+            "doi": "10.3402/ijch.v72i0.22447",
+            "year": 2013,
+            "abstract": "Arctic public health proceedings covering circumpolar communities.",
+            "source": "openalex",
+        }
+        good = {
+            "title": "Low-cost turbidity and pH sensor calibration for drinking water tanks",
+            "doi": "10.1016/j.pce.2026.104319",
+            "year": 2026,
+            "abstract": (
+                "Cheap turbidity and pH sensors were calibrated for hostel drinking water "
+                "monitoring. Decision Tree achieved RMSE of 1.181."
+            ),
+            "source": "openalex",
+        }
+        ranked = _rank_and_trim([junk, good], limit=8, query=HOSTEL_INFORMAL, funnel=funnel)
+        self.assertEqual([p.get("doi") for p in ranked], ["10.1016/j.pce.2026.104319"])
+        self.assertGreaterEqual(funnel.get("presented", 0), 1)
+        reasons = [row.get("reason", "") for row in funnel.get("topic_or_source_rejected") or []]
+        self.assertTrue(any("topic_gate" in reason for reason in reasons))
+
+    def test_hostel_gate_does_not_require_hostel_token(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        paper = {
+            "title": "Optical turbidity sensor calibration for drinking water quality monitoring",
+            "doi": "10.1000/no-hostel-word",
+            "abstract": (
+                "Low-cost optical turbidity and pH sensors are calibrated for drinking "
+                "water quality monitoring with drift compensation."
+            ),
+            "source": "openalex",
+        }
+        verified = verify_paper(paper, intent)
+        self.assertTrue(verified["topic_relevant"])
+        self.assertNotEqual(classify_relevance(paper, intent), "irrelevant")
 
 
 if __name__ == "__main__":

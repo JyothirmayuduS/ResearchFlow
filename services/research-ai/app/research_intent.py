@@ -52,7 +52,16 @@ _STOP = frozenset(
     hey hi hello dear please our show guide panicked thin idea ping even sure
     watch when goes bad wardens warden
     study did don cite has project
+    quick context final year undergrad undergraduate ece advisor said
+    final-year early-grad capstone semester panic panicked rough
     """.split()
+)
+
+_FRAMING_PREFIX = re.compile(
+    r"^(?:hi|hey|hello|dear)[\s,—-]*"
+    r"|(?:^|\b)quick context\s*[:\-–]?\s*"
+    r"|(?:i'?m|i am)\s+(?:a\s+)?(?:final[- ]year\s+)?(?:undergrad(?:uate)?|student)\b[^.?!]{0,80}[.?!]?\s*",
+    re.I,
 )
 
 _SECTION_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -209,12 +218,22 @@ def _strip_openers(text: str) -> str:
         if not line:
             continue
         line = _GREETING.sub("", line).strip()
+        line = _FRAMING_PREFIX.sub(" ", line).strip()
         line = _PANIC.sub(" ", line).strip()
         line = _NEGATE_TOPIC.sub(" ", line).strip()
+        # Drop leftover framing crumbs mid-line.
+        line = re.sub(
+            r"\b(?:quick context|final[- ]year|undergrad(?:uate)?|ece|advisor)\b",
+            " ",
+            line,
+            flags=re.I,
+        )
+        line = re.sub(r"\s+", " ", line).strip(" ,.—-")
         if line:
             lines.append(line)
     cleaned = " ".join(lines)
     cleaned = _NEGATE_TOPIC.sub(" ", cleaned)
+    cleaned = _FRAMING_PREFIX.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned or (text or "").strip()
 
@@ -248,8 +267,17 @@ def _terms(text: str) -> list[str]:
     seen: set[str] = set()
     for word in words:
         key = word.lower().strip(".-")
+        parts = [p for p in re.split(r"[-_/]+", key) if p]
         if len(key) < 3 or key in _STOP or key in seen:
             continue
+        if any(part in _STOP for part in parts):
+            # Drop hyphenated framing like final-year; keep technical tokens.
+            technical = [part for part in parts if part not in _STOP and len(part) >= 3]
+            if not technical:
+                continue
+            key = "-".join(technical) if len(technical) > 1 else technical[0]
+            if key in seen or key in _STOP:
+                continue
         seen.add(key)
         out.append(key)
         if len(out) >= 16:

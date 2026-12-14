@@ -19,26 +19,59 @@ from app.academic_hooks import (  # noqa: E402
     _search_queries_tagged,
     extract_abstract_metrics,
 )
-from app.datasets import scrub_dataset_urls  # noqa: E402
+from app.datasets import (  # noqa: E402
+    clean_dataset_search_terms,
+    render_verified_datasets,
+    scrub_dataset_urls,
+)
+from app.claims import WATER_SAFEGUARDS, render_gap_validation  # noqa: E402
 from app.doi_verify import (  # noqa: E402
     classify_relevance,
     filter_verified_papers,
     normalize_doi,
     verify_paper,
 )
-from app.evidence import extract_results  # noqa: E402
+from app.evidence import extract_paper_evidence, extract_results  # noqa: E402
+from app.novelty import (  # noqa: E402
+    analyze_novelty_overlaps,
+    has_already_done_overlap,
+    scrub_overlapping_novelty_claims,
+)
 from app.provider import classify_student_asks  # noqa: E402
 from app.ranking import rank_papers  # noqa: E402
 from app.render import (  # noqa: E402
     FACT_END,
     FACT_START,
     apply_deterministic_facts,
+    render_evaluation,
     reset_turn,
 )
 from app.research_intent import (  # noqa: E402
     intent_fingerprint,
     parse_research_intent,
     plan_search_queries,
+)
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ppg"
+
+
+def _load_ppg_fixture(doi: str) -> dict:
+    slug = doi.replace("/", "_").replace(".", "_")
+    return __import__("json").loads((FIXTURES / f"{slug}.json").read_text())
+
+
+PPG_PROMPT = (
+    'hi — quick context: I\'m a final-year undergrad in ECE and my advisor said '
+    '"wearable fitness tracking is saturated."\n\n'
+    "I want to estimate heart rate from a cheap wrist PPG sensor while people walk "
+    "and jog, and somehow beat a naive peak-detector baseline. Budget is low "
+    "(no medical IRB yet), and I only have about three weeks before the proposal "
+    "deadline.\n\n"
+    "In plain words: what is the actual research question I should defend? What prior "
+    "papers already did something close, what error numbers they reported (keep each "
+    "number with its method), which free datasets I can start with, and a concrete "
+    "three-week plan. Please stay on PPG / heart-rate estimation — don't turn this "
+    "into ECG hospital monitoring or a general IoT dashboard."
 )
 
 HOSTEL_INFORMAL = (
@@ -693,6 +726,321 @@ class CoverageDiagnosisTests(unittest.TestCase):
         verified = verify_paper(paper, intent)
         self.assertTrue(verified["topic_relevant"])
         self.assertNotEqual(classify_relevance(paper, intent), "irrelevant")
+
+
+DOI_73066_ABSTRACT = (
+    "Water quality monitoring protects human health, aquatic habitats, and sustainable "
+    "water resource management. A proof-of-concept IoT-Enabled Water Quality Monitoring "
+    "System that uses an IoT-based sensor architecture and machine learning for intelligent "
+    "water quality evaluation is presented in this work. The framework predicts water "
+    "potability using pH, hardness, total dissolved solids, chloramines, sulfate, "
+    "conductivity, organic carbon, trihalomethanes, and turbidity. The publicly available "
+    "Kaggle Water Potability dataset, comprising 3,276 water samples, was used for "
+    "experimental assessment. After median-based missing-value imputation, Min-Max "
+    "normalization, and an 80:20 training-testing split, performance assessment was "
+    "performed. The suggested prediction model has 98.21% accuracy, 97.86% precision, "
+    "98.04% recall, 97.95% F1-score, and a receiver operating characteristic area under "
+    "the curve (ROC-AUC) of 0.991. The model showed steady and dependable performance "
+    "with an average prediction latency of 0.18 s per sample and a mean accuracy of "
+    "97.94% ± 0.42% after 10-fold cross-validation. Scalability investigation indicated "
+    "that increasing the dataset size from 20% to 100% increased execution time from "
+    "1.8 s to 7.9 s while keeping prediction accuracy above 97.5%."
+)
+
+DOI_SCIREP_ABSTRACT = (
+    "This paper presents a low-cost real-time Smart Water Quality Monitoring System. "
+    "A neural network, trained on a custom 6,000-point dataset and deployed using the "
+    "TensorFlow Lite for Microcontrollers framework, distinguishes between Normal, "
+    "Rainwater Runoff, and Chemical impurity profiles with 99.28% accuracy."
+)
+
+DOI_WER_ABSTRACT = (
+    "This study uses data from the Rohri Canal in the Pakistani city of SBA to develop "
+    "a combined IoT-based advanced deep learning model that can accurately forecast the "
+    "water quality index (WQI) and water quality class (WQC). Indeed, one can see the "
+    "incredible results of the proposed experimental research because the R2 score "
+    "obtained therein equals 0.999, the mean absolute error (MAE) equals 0.008, and the "
+    "overall water quality classification accuracy is equal to 99.96%."
+)
+
+
+class ClaimVerificationTests(unittest.TestCase):
+    def test_doi_73066_preserves_precision_recall_f1_accuracy(self) -> None:
+        rows = extract_results(DOI_73066_ABSTRACT, source_id="10.3791/73066")
+        by_metric: dict[str, list] = {}
+        for row in rows:
+            by_metric.setdefault(row.metric, []).append(row)
+        self.assertTrue(any(r.value == "98.21" for r in by_metric["accuracy"]))
+        self.assertTrue(any(r.value == "97.86" for r in by_metric["precision"]))
+        self.assertTrue(any(r.value == "98.04" for r in by_metric["recall"]))
+        self.assertTrue(any(r.value == "97.95" for r in by_metric["F1"]))
+        # Must not swap accuracy onto precision's 97.86.
+        self.assertFalse(
+            any(r.value == "97.86" for r in by_metric["accuracy"] if "±" not in r.value)
+        )
+        cv = [r for r in by_metric["accuracy"] if "±" in r.value]
+        self.assertTrue(cv)
+        self.assertEqual(cv[0].evaluation_protocol, "10-fold cross-validation")
+        self.assertEqual(by_metric["precision"][0].prediction_target, "water potability")
+        self.assertIn("Kaggle", by_metric["accuracy"][0].dataset or "")
+        self.assertEqual(by_metric["F1"][0].evidence_location, "abstract")
+        self.assertIn(by_metric["F1"][0].verification_status, {"abstract_only", "incomplete"})
+
+    def test_doi_scirep_identifies_neural_network_method(self) -> None:
+        rows = extract_results(DOI_SCIREP_ABSTRACT, source_id="10.1038/s41598-026-37287-3")
+        acc = [r for r in rows if r.metric == "accuracy" and r.value.startswith("99.28")]
+        self.assertTrue(acc)
+        self.assertEqual(acc[0].method, "neural network")
+        self.assertIn("6,000", acc[0].dataset or "")
+        self.assertEqual(acc[0].prediction_target, "water impurity / anomaly class")
+        evidence = extract_paper_evidence(
+            {"abstract": DOI_SCIREP_ABSTRACT, "doi": "10.1038/s41598-026-37287-3"}
+        )
+        self.assertIn("neural network", evidence.methods)
+
+    def test_doi_wer_mae_is_wqi_not_ntu(self) -> None:
+        rows = extract_results(DOI_WER_ABSTRACT, source_id="10.1002/wer.70466")
+        mae = [r for r in rows if r.metric == "MAE"]
+        r2 = [r for r in rows if r.metric == "R2"]
+        acc = [r for r in rows if r.metric == "accuracy"]
+        self.assertTrue(mae)
+        self.assertEqual(mae[0].value, "0.008")
+        self.assertEqual(mae[0].prediction_target, "water quality index (WQI)")
+        self.assertNotEqual((mae[0].unit or "").upper(), "NTU")
+        self.assertTrue(r2)
+        self.assertEqual(r2[0].value, "0.999")
+        self.assertEqual(r2[0].prediction_target, "water quality index (WQI)")
+        self.assertTrue(acc)
+        self.assertEqual(acc[0].value, "99.96")
+        self.assertEqual(acc[0].prediction_target, "water quality class (WQC)")
+
+    def test_source_passage_preserved(self) -> None:
+        rows = extract_results(DOI_73066_ABSTRACT, source_id="10.3791/73066")
+        prec = next(r for r in rows if r.metric == "precision")
+        self.assertIn("97.86% precision", prec.quote)
+        self.assertIn("98.21% accuracy", prec.quote)
+
+    def test_missing_and_duplicate_metrics(self) -> None:
+        empty = extract_results("This abstract reports no numeric scores.")
+        self.assertEqual(empty, [])
+        rows = extract_results(
+            "Model A achieved accuracy of 90%. Later they report accuracy of 90% again "
+            "on the same split."
+        )
+        acc = [r for r in rows if r.metric == "accuracy"]
+        self.assertEqual(len(acc), 1)
+
+    def test_final_response_keeps_verified_numbers(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        papers = [
+            {
+                "title": "Internet of Things-Enabled Water Quality Monitoring System",
+                "doi": "10.3791/73066",
+                "year": 2026,
+                "abstract": DOI_73066_ABSTRACT,
+                "topic_relevant": True,
+                "relevance_class": "methodological",
+            },
+            {
+                "title": "An Intelligent, low-cost water quality monitoring system",
+                "doi": "10.1038/s41598-026-37287-3",
+                "year": 2026,
+                "abstract": DOI_SCIREP_ABSTRACT,
+                "topic_relevant": True,
+                "relevance_class": "direct",
+            },
+            {
+                "title": "IoT-Based Monitoring and Prediction of Water Quality",
+                "doi": "10.1002/wer.70466",
+                "year": 2026,
+                "abstract": DOI_WER_ABSTRACT,
+                "topic_relevant": True,
+                "relevance_class": "methodological",
+            },
+        ]
+        for paper in papers:
+            paper["_evidence"] = extract_paper_evidence(paper)
+        # Simulate a reviser that swaps labels and invents NTU.
+        corrupted = (
+            "Prior work reports accuracy 97.86% and precision 98.21% for DOI 10.3791/73066. "
+            "The MAE of 0.008 NTU proves turbidity calibration. Novelty is confirmed."
+        )
+        rendered = apply_deterministic_facts(corrupted, intent, papers)
+        self.assertIn("98.21", rendered)
+        self.assertIn("97.86", rendered)
+        self.assertIn("precision", rendered.lower())
+        self.assertIn("water quality index (WQI)", rendered)
+        self.assertNotIn("0.008 NTU", rendered)
+        self.assertIn("WQI", rendered)
+        self.assertIn("abstract", rendered.lower())
+        self.assertIn("candidate", rendered.lower())  # gaps are candidates
+        self.assertIn("pathogen", WATER_SAFEGUARDS.lower())
+        self.assertIn(WATER_SAFEGUARDS.split("\n", 1)[0], rendered)
+        eval_block = render_evaluation(papers)
+        self.assertIn("98.21", eval_block)
+        self.assertIn("neural network", eval_block)
+        self.assertIn("water quality index (WQI)", eval_block)
+        gap = render_gap_validation(papers, intent)
+        self.assertIn("candidate gaps only", gap.lower())
+        self.assertIn("not", gap.lower())
+        self.assertIn("novelty", gap.lower())
+        self.assertIn("Directly related", gap)
+
+    def test_unsupported_novelty_not_in_gap_block(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        papers = [
+            {
+                "title": "IoT water monitor",
+                "doi": "10.3791/73066",
+                "abstract": DOI_73066_ABSTRACT,
+                "topic_relevant": True,
+                "relevance_class": "methodological",
+            }
+        ]
+        gap = render_gap_validation(papers, intent)
+        self.assertIn("candidate gaps only", gap.lower())
+        self.assertIn("Do not present a gap as proven novelty", gap)
+        self.assertNotIn("Novelty is confirmed", gap)
+
+
+class PpgQueryHygieneTests(unittest.TestCase):
+    def test_quick_context_undergrad_framing_stripped(self) -> None:
+        intent = parse_research_intent(PPG_PROMPT)
+        joined = " ".join(intent.search_terms).lower()
+        for bad in (
+            "quick",
+            "context",
+            "undergrad",
+            "undergraduate",
+            "advisor",
+            "ece",
+            "final-year",
+            "final",
+            "year",
+        ):
+            self.assertNotIn(bad, intent.search_terms)
+            self.assertNotIn(bad, joined.split())
+        self.assertIn("ppg", intent.search_terms)
+        self.assertIn("wrist", intent.search_terms)
+        seed = _idea_seed_query(PPG_PROMPT).lower()
+        self.assertNotIn("quick", seed.split())
+        self.assertNotIn("undergrad", seed.split())
+        self.assertNotIn("advisor", seed.split())
+        self.assertIn("ppg", seed)
+        terms = clean_dataset_search_terms(intent).lower()
+        self.assertNotIn("quick", terms)
+        self.assertNotIn("advisor", terms)
+        self.assertIn("ppg", terms)
+
+    def test_greeting_prefixed_ppg_matches_clean_seed(self) -> None:
+        clean = (
+            "Estimate heart rate from a cheap wrist PPG sensor while people walk and jog."
+        )
+        greeting = "hey, " + clean
+        a = parse_research_intent(greeting)
+        b = parse_research_intent(clean)
+        self.assertIn("ppg", a.search_terms)
+        self.assertIn("ppg", b.search_terms)
+        self.assertTrue(set(a.search_terms) & set(b.search_terms))
+
+
+class PpgDatasetRecordTests(unittest.TestCase):
+    def test_ppg_intent_renders_records_not_generic_portals(self) -> None:
+        intent = parse_research_intent(PPG_PROMPT)
+        block = render_verified_datasets(intent)
+        self.assertIn("wrist PPG records", block)
+        self.assertIn("physionet.org/content/wrist", block.lower())
+        self.assertIn("ppg+dalia", block.lower())
+        self.assertIn("IEEE Signal Processing Cup 2015", block)
+        self.assertNotIn("Suggested search terms: quick", block)
+        self.assertNotIn("https://www.kaggle.com/datasets", block)
+
+    def test_water_intent_still_gets_portals(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        block = render_verified_datasets(intent)
+        self.assertIn("https://www.kaggle.com/datasets", block)
+        self.assertIn("https://zenodo.org", block)
+
+
+class PpgEvidenceTests(unittest.TestCase):
+    def test_nlms_doi_metrics_and_method(self) -> None:
+        d = _load_ppg_fixture("10.1109/access.2026.3730182")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE"]
+        self.assertTrue(any(r.value == "2.43" and r.unit == "bpm" for r in mae))
+        self.assertTrue(any(r.value == "3.35" and r.unit == "bpm" for r in mae))
+        self.assertTrue(all(r.method in {"SMD-NLMS", "NLMS"} for r in mae))
+        self.assertTrue(all(r.prediction_target == "heart rate (bpm)" for r in mae))
+        self.assertTrue(any("IEEE" in (r.dataset or "") for r in mae))
+        self.assertFalse(any(r.value == "47.65" for r in mae))
+
+    def test_qppg_does_not_steal_energy_as_mae(self) -> None:
+        d = _load_ppg_fixture("10.1109/tbcas.2021.3122017")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE"]
+        self.assertTrue(any(r.value.startswith("4.41") and r.unit == "bpm" for r in mae))
+        self.assertTrue(any(r.value == "8" and r.unit == "bpm" for r in mae))
+        self.assertFalse(any(r.value.startswith("47.65") for r in mae))
+        self.assertTrue(any(r.method in {"TCN", "quantization"} for r in mae))
+
+    def test_lstm_superlet_mae(self) -> None:
+        d = _load_ppg_fixture("10.1109/tim.2025.3606047")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE" and r.value.startswith("0.93")]
+        self.assertTrue(mae)
+        self.assertEqual(mae[0].unit, "bpm")
+        self.assertEqual(mae[0].method, "LSTM")
+        self.assertIn("15 subjects", mae[0].evaluation_protocol or "")
+
+    def test_deep_ppg_cnn_mae_on_dalia(self) -> None:
+        d = _load_ppg_fixture("10.1109/icaet63349.2025.10932185")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE"]
+        self.assertTrue(mae)
+        self.assertTrue(mae[0].value.startswith("7.1"))
+        self.assertEqual(mae[0].unit, "bpm")
+        self.assertEqual(mae[0].method, "CNN")
+        self.assertIn("PPG-DaLiA", mae[0].dataset or "")
+
+    def test_jbhi_pulse_mae_not_percent_as_bpm(self) -> None:
+        d = _load_ppg_fixture("10.1109/jbhi.2025.3580474")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE"]
+        self.assertTrue(any(r.value.startswith("4.81") and r.unit == "bpm" for r in mae))
+        # 22.6% relative reduction must not appear as a bpm MAE.
+        self.assertFalse(any(r.value.startswith("22.6") for r in mae))
+        self.assertFalse(any((r.unit or "").lower() == "%" for r in mae))
+
+
+class PpgNoveltyOverlapTests(unittest.TestCase):
+    def test_nlms_blocks_identical_novelty_claim(self) -> None:
+        intent = parse_research_intent(PPG_PROMPT)
+        d = _load_ppg_fixture("10.1109/access.2026.3730182")
+        paper = {
+            "title": d["title"],
+            "doi": d["doi"],
+            "abstract": d["abstract"],
+            "topic_relevant": True,
+            "relevance_class": "direct",
+        }
+        paper["_evidence"] = extract_paper_evidence(paper)
+        overlaps = analyze_novelty_overlaps([paper], intent)
+        self.assertTrue(has_already_done_overlap(overlaps))
+        gap = render_gap_validation([paper], intent)
+        self.assertIn("Overlap with proposed contribution", gap)
+        self.assertIn("already_done", gap)
+        self.assertIn("10.1109/access.2026.3730182", gap)
+        self.assertIn("peak-detector", gap.lower())
+        corrupted = (
+            "That is your contribution-pure novelty sentence. "
+            "We propose single-channel NLMS adaptive filtering without auxiliary IMU "
+            "as the novel contribution."
+        )
+        scrubbed = scrub_overlapping_novelty_claims(corrupted, overlaps)
+        self.assertIn("10.1109/access.2026.3730182", scrubbed)
+        rendered = apply_deterministic_facts(corrupted, intent, [paper])
+        self.assertIn("Overlap with proposed contribution", rendered)
+        self.assertIn("physionet.org/content/wrist", rendered.lower())
 
 
 if __name__ == "__main__":

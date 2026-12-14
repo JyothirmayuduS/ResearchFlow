@@ -19,7 +19,11 @@ from app.academic_hooks import (  # noqa: E402
     _search_queries_tagged,
     extract_abstract_metrics,
 )
-from app.datasets import scrub_dataset_urls  # noqa: E402
+from app.datasets import (  # noqa: E402
+    clean_dataset_search_terms,
+    render_verified_datasets,
+    scrub_dataset_urls,
+)
 from app.claims import WATER_SAFEGUARDS, render_gap_validation  # noqa: E402
 from app.doi_verify import (  # noqa: E402
     classify_relevance,
@@ -28,6 +32,11 @@ from app.doi_verify import (  # noqa: E402
     verify_paper,
 )
 from app.evidence import extract_paper_evidence, extract_results  # noqa: E402
+from app.novelty import (  # noqa: E402
+    analyze_novelty_overlaps,
+    has_already_done_overlap,
+    scrub_overlapping_novelty_claims,
+)
 from app.provider import classify_student_asks  # noqa: E402
 from app.ranking import rank_papers  # noqa: E402
 from app.render import (  # noqa: E402
@@ -41,6 +50,28 @@ from app.research_intent import (  # noqa: E402
     intent_fingerprint,
     parse_research_intent,
     plan_search_queries,
+)
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ppg"
+
+
+def _load_ppg_fixture(doi: str) -> dict:
+    slug = doi.replace("/", "_").replace(".", "_")
+    return __import__("json").loads((FIXTURES / f"{slug}.json").read_text())
+
+
+PPG_PROMPT = (
+    'hi — quick context: I\'m a final-year undergrad in ECE and my advisor said '
+    '"wearable fitness tracking is saturated."\n\n'
+    "I want to estimate heart rate from a cheap wrist PPG sensor while people walk "
+    "and jog, and somehow beat a naive peak-detector baseline. Budget is low "
+    "(no medical IRB yet), and I only have about three weeks before the proposal "
+    "deadline.\n\n"
+    "In plain words: what is the actual research question I should defend? What prior "
+    "papers already did something close, what error numbers they reported (keep each "
+    "number with its method), which free datasets I can start with, and a concrete "
+    "three-week plan. Please stay on PPG / heart-rate estimation — don't turn this "
+    "into ECG hospital monitoring or a general IoT dashboard."
 )
 
 HOSTEL_INFORMAL = (
@@ -870,6 +901,146 @@ class ClaimVerificationTests(unittest.TestCase):
         self.assertIn("candidate gaps only", gap.lower())
         self.assertIn("Do not present a gap as proven novelty", gap)
         self.assertNotIn("Novelty is confirmed", gap)
+
+
+class PpgQueryHygieneTests(unittest.TestCase):
+    def test_quick_context_undergrad_framing_stripped(self) -> None:
+        intent = parse_research_intent(PPG_PROMPT)
+        joined = " ".join(intent.search_terms).lower()
+        for bad in (
+            "quick",
+            "context",
+            "undergrad",
+            "undergraduate",
+            "advisor",
+            "ece",
+            "final-year",
+            "final",
+            "year",
+        ):
+            self.assertNotIn(bad, intent.search_terms)
+            self.assertNotIn(bad, joined.split())
+        self.assertIn("ppg", intent.search_terms)
+        self.assertIn("wrist", intent.search_terms)
+        seed = _idea_seed_query(PPG_PROMPT).lower()
+        self.assertNotIn("quick", seed.split())
+        self.assertNotIn("undergrad", seed.split())
+        self.assertNotIn("advisor", seed.split())
+        self.assertIn("ppg", seed)
+        terms = clean_dataset_search_terms(intent).lower()
+        self.assertNotIn("quick", terms)
+        self.assertNotIn("advisor", terms)
+        self.assertIn("ppg", terms)
+
+    def test_greeting_prefixed_ppg_matches_clean_seed(self) -> None:
+        clean = (
+            "Estimate heart rate from a cheap wrist PPG sensor while people walk and jog."
+        )
+        greeting = "hey, " + clean
+        a = parse_research_intent(greeting)
+        b = parse_research_intent(clean)
+        self.assertIn("ppg", a.search_terms)
+        self.assertIn("ppg", b.search_terms)
+        self.assertTrue(set(a.search_terms) & set(b.search_terms))
+
+
+class PpgDatasetRecordTests(unittest.TestCase):
+    def test_ppg_intent_renders_records_not_generic_portals(self) -> None:
+        intent = parse_research_intent(PPG_PROMPT)
+        block = render_verified_datasets(intent)
+        self.assertIn("wrist PPG records", block)
+        self.assertIn("physionet.org/content/wrist", block.lower())
+        self.assertIn("ppg+dalia", block.lower())
+        self.assertIn("IEEE Signal Processing Cup 2015", block)
+        self.assertNotIn("Suggested search terms: quick", block)
+        self.assertNotIn("https://www.kaggle.com/datasets", block)
+
+    def test_water_intent_still_gets_portals(self) -> None:
+        intent = parse_research_intent(HOSTEL_INFORMAL)
+        block = render_verified_datasets(intent)
+        self.assertIn("https://www.kaggle.com/datasets", block)
+        self.assertIn("https://zenodo.org", block)
+
+
+class PpgEvidenceTests(unittest.TestCase):
+    def test_nlms_doi_metrics_and_method(self) -> None:
+        d = _load_ppg_fixture("10.1109/access.2026.3730182")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE"]
+        self.assertTrue(any(r.value == "2.43" and r.unit == "bpm" for r in mae))
+        self.assertTrue(any(r.value == "3.35" and r.unit == "bpm" for r in mae))
+        self.assertTrue(all(r.method in {"SMD-NLMS", "NLMS"} for r in mae))
+        self.assertTrue(all(r.prediction_target == "heart rate (bpm)" for r in mae))
+        self.assertTrue(any("IEEE" in (r.dataset or "") for r in mae))
+        self.assertFalse(any(r.value == "47.65" for r in mae))
+
+    def test_qppg_does_not_steal_energy_as_mae(self) -> None:
+        d = _load_ppg_fixture("10.1109/tbcas.2021.3122017")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE"]
+        self.assertTrue(any(r.value.startswith("4.41") and r.unit == "bpm" for r in mae))
+        self.assertTrue(any(r.value == "8" and r.unit == "bpm" for r in mae))
+        self.assertFalse(any(r.value.startswith("47.65") for r in mae))
+        self.assertTrue(any(r.method in {"TCN", "quantization"} for r in mae))
+
+    def test_lstm_superlet_mae(self) -> None:
+        d = _load_ppg_fixture("10.1109/tim.2025.3606047")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE" and r.value.startswith("0.93")]
+        self.assertTrue(mae)
+        self.assertEqual(mae[0].unit, "bpm")
+        self.assertEqual(mae[0].method, "LSTM")
+        self.assertIn("15 subjects", mae[0].evaluation_protocol or "")
+
+    def test_deep_ppg_cnn_mae_on_dalia(self) -> None:
+        d = _load_ppg_fixture("10.1109/icaet63349.2025.10932185")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE"]
+        self.assertTrue(mae)
+        self.assertTrue(mae[0].value.startswith("7.1"))
+        self.assertEqual(mae[0].unit, "bpm")
+        self.assertEqual(mae[0].method, "CNN")
+        self.assertIn("PPG-DaLiA", mae[0].dataset or "")
+
+    def test_jbhi_pulse_mae_not_percent_as_bpm(self) -> None:
+        d = _load_ppg_fixture("10.1109/jbhi.2025.3580474")
+        rows = extract_results(d["abstract"], source_id=d["doi"])
+        mae = [r for r in rows if r.metric == "MAE"]
+        self.assertTrue(any(r.value.startswith("4.81") and r.unit == "bpm" for r in mae))
+        # 22.6% relative reduction must not appear as a bpm MAE.
+        self.assertFalse(any(r.value.startswith("22.6") for r in mae))
+        self.assertFalse(any((r.unit or "").lower() == "%" for r in mae))
+
+
+class PpgNoveltyOverlapTests(unittest.TestCase):
+    def test_nlms_blocks_identical_novelty_claim(self) -> None:
+        intent = parse_research_intent(PPG_PROMPT)
+        d = _load_ppg_fixture("10.1109/access.2026.3730182")
+        paper = {
+            "title": d["title"],
+            "doi": d["doi"],
+            "abstract": d["abstract"],
+            "topic_relevant": True,
+            "relevance_class": "direct",
+        }
+        paper["_evidence"] = extract_paper_evidence(paper)
+        overlaps = analyze_novelty_overlaps([paper], intent)
+        self.assertTrue(has_already_done_overlap(overlaps))
+        gap = render_gap_validation([paper], intent)
+        self.assertIn("Overlap with proposed contribution", gap)
+        self.assertIn("already_done", gap)
+        self.assertIn("10.1109/access.2026.3730182", gap)
+        self.assertIn("peak-detector", gap.lower())
+        corrupted = (
+            "That is your contribution-pure novelty sentence. "
+            "We propose single-channel NLMS adaptive filtering without auxiliary IMU "
+            "as the novel contribution."
+        )
+        scrubbed = scrub_overlapping_novelty_claims(corrupted, overlaps)
+        self.assertIn("10.1109/access.2026.3730182", scrubbed)
+        rendered = apply_deterministic_facts(corrupted, intent, [paper])
+        self.assertIn("Overlap with proposed contribution", rendered)
+        self.assertIn("physionet.org/content/wrist", rendered.lower())
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ from typing import Any
 
 from .doi_verify import classify_relevance
 from .evidence import PaperEvidence, extract_paper_evidence
+from .novelty import analyze_novelty_overlaps, render_novelty_overlaps
 from .research_intent import ResearchIntent
 
 
@@ -74,6 +75,11 @@ def render_gap_validation(papers: list[dict[str, Any]], intent: ResearchIntent) 
         "Any proposed research gap must name which papers above support the comparison "
         "and what those papers actually measured. Do not present a gap as proven novelty."
     )
+    overlaps = analyze_novelty_overlaps(papers, intent)
+    overlap_block = render_novelty_overlaps(overlaps)
+    if overlap_block:
+        lines.append("")
+        lines.append(overlap_block)
     return "\n".join(lines)
 
 

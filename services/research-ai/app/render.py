@@ -9,10 +9,16 @@ from typing import Any
 from .claims import WATER_SAFEGUARDS, render_gap_validation, water_intent
 from .datasets import (
     VERIFIED_PORTALS,
+    WRIST_PPG_RECORDS,
+    is_ppg_dataset_intent,
     render_verified_datasets,
     scrub_dataset_urls,
 )
 from .evidence import PaperEvidence, extract_paper_evidence, format_result_bullet
+from .novelty import (
+    analyze_novelty_overlaps,
+    scrub_overlapping_novelty_claims,
+)
 from .research_intent import ResearchIntent, parse_research_intent
 
 _TURN: ContextVar[dict[str, Any] | None] = ContextVar("researchflow_turn", default=None)
@@ -178,7 +184,7 @@ def build_fact_block(intent: ResearchIntent, papers: list[dict[str, Any]]) -> st
     parts: list[str] = []
     relevant = [p for p in papers if p.get("topic_relevant") is not False]
     if relevant and sections.intersection(
-        {"literature", "methods", "evaluation", "implement", "paper", "compare"}
+        {"literature", "methods", "evaluation", "implement", "paper", "compare", "novelty"}
     ):
         table = render_literature_table(relevant)
         if table:
@@ -265,9 +271,15 @@ def _facts_preserved(reply: str, papers: list[dict[str, Any]], intent: ResearchI
             if item.method not in block:
                 return False
     if "datasets" in intent.requested_sections:
-        for entry in VERIFIED_PORTALS[:4]:
-            if entry.url not in block:
-                return False
+        if is_ppg_dataset_intent(intent):
+            needed = [r.url for r in WRIST_PPG_RECORDS if r.url][:2]
+            for url in needed:
+                if url not in block:
+                    return False
+        else:
+            for entry in VERIFIED_PORTALS[:4]:
+                if entry.url not in block:
+                    return False
     if "timeline" in intent.requested_sections and "Requested timeline" not in block:
         return False
     return has_marker
@@ -319,6 +331,8 @@ def apply_deterministic_facts(
     if intent is None:
         return strip_fact_markers(scrub_dataset_urls(text))
     papers = papers or []
+    overlaps = analyze_novelty_overlaps(papers, intent, proposed_claim=text)
+    text = scrub_overlapping_novelty_claims(text, overlaps)
     block = build_fact_block(intent, papers)
     if not block:
         cleaned = scrub_dataset_urls(strip_fact_markers(text), intent)

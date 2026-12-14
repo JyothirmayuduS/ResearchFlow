@@ -319,10 +319,34 @@ def _idea_seed_query(query: str) -> str:
         seed = re.sub(r"\s+", " ", m.group(1)).strip()
         if len(seed) >= 12:
             intent = parse_research_intent(seed)
-            terms = " ".join(intent.search_terms[:12]).strip()
+            kept = [
+                term
+                for term in intent.search_terms[:16]
+                if term.lower() not in _IDEA_STOP
+                and not any(
+                    part in _IDEA_STOP
+                    for part in re.split(r"[-_/]+", term.lower())
+                    if part
+                )
+            ][:12]
+            terms = " ".join(kept).strip() or " ".join(intent.search_terms[:12]).strip()
             return (terms or intent.problem_statement or seed)[:180]
     intent = parse_research_intent(raw)
-    terms = " ".join(intent.search_terms[:12]).strip()
+    # Filter with academic stops so framing tokens never lead OpenAlex seeds.
+    kept: list[str] = []
+    seen: set[str] = set()
+    for term in intent.search_terms:
+        key = term.lower()
+        if key in _IDEA_STOP or key in seen or len(key) < 3:
+            continue
+        parts = [p for p in re.split(r"[-_/]+", key) if p]
+        if any(part in _IDEA_STOP for part in parts):
+            continue
+        seen.add(key)
+        kept.append(term)
+        if len(kept) >= 12:
+            break
+    terms = " ".join(kept).strip() or " ".join(intent.search_terms[:12]).strip()
     if len(terms) >= 8:
         return terms[:180]
     # Fallback: first non-empty line that isn't boilerplate.
@@ -1179,6 +1203,7 @@ _IDEA_STOP = frozenset(
     undergraduate undergrad research paper write please coach mentor help
     literature previous papers methods datasets accuracy numbers novel novelty
     implement semester plan step short real multiline markdown tables stay
+    quick context ece advisor said hello hey hi dear final-year early-grad
     """.split()
 )
 

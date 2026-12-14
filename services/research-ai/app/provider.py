@@ -39,7 +39,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v15.1-retrieval-coverage"
+PROMPT_VERSION = "idea-analyst-v15.2-evidence-claims"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -212,13 +212,19 @@ RESEARCH_QUALITY_RULES = (
     "(each starts with method=...). NEVER merge two RMSE/MAE hits into one min–max. "
     "Keep each metric's method= tag glued to THAT metric — never re-pair a method from "
     "the paper's method inventory onto a different metric (e.g. DenseNet RMSE must stay "
-    "DenseNet, not Random Forest). If method=(unspecified in window), say so — do not "
-    "guess. 'Extracted methods from abstract' is an inventory only. "
+    "DenseNet, not Random Forest). Never swap accuracy/precision/recall/F1 labels or "
+    "values. Never invent units (do not call WQI MAE an NTU turbidity error). "
+    "If target=/dataset=/protocol= fields are present, keep them; if missing, say "
+    "'not stated in abstract'. If method=unknown, say so — do not guess. "
+    "'Extracted methods from abstract' is an inventory only. "
+    "status=abstract_only means incomplete evidence — never call it full-text verified. "
     "Mark verify-full-text ONLY when Extracted metrics is (none); if metrics exist, quote "
     "them. Use COACHING ACCURACY PRIORS for typical ranges/targets and label them as "
-    "coaching — never as 'Paper X reports…'. Name FREE DATASETS with URLs. If retrieval "
-    "is empty, still teach with priors + datasets + Scholar/OpenAlex/IEEE queries. "
-    "Skip off-topic papers. Do not name providers or API keys.\n"
+    "coaching — never as 'Paper X reports…'. For water ideas: pH+turbidity ≠ pathogen "
+    "proof; tabular potability CSVs ≠ temporal tank drift logs; gaps are candidates only. "
+    "Name FREE DATASETS with URLs. If retrieval is empty, still teach with priors + "
+    "datasets + Scholar/OpenAlex/IEEE queries. Skip off-topic papers. Do not name "
+    "providers or API keys.\n"
     "10) Never paste prompt instructions, schema hints, or template meta-text into the "
     "student reply. Only write the coaching answer itself.\n"
 )

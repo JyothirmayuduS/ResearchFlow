@@ -6,12 +6,13 @@ import re
 from contextvars import ContextVar
 from typing import Any
 
+from .claims import WATER_SAFEGUARDS, render_gap_validation, water_intent
 from .datasets import (
     VERIFIED_PORTALS,
     render_verified_datasets,
     scrub_dataset_urls,
 )
-from .evidence import PaperEvidence, extract_paper_evidence
+from .evidence import PaperEvidence, extract_paper_evidence, format_result_bullet
 from .research_intent import ResearchIntent, parse_research_intent
 
 _TURN: ContextVar[dict[str, Any] | None] = ContextVar("researchflow_turn", default=None)
@@ -56,8 +57,8 @@ def _cell(value: str) -> str:
 
 def render_literature_table(papers: list[dict[str, Any]]) -> str:
     rows = [
-        "| Paper | DOI | Year | Method | Metric | Value | Quote |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Paper | DOI | Year | Method | Metric | Value | Target | Dataset | Evidence | Quote |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     added = 0
     for paper in papers[:8]:
@@ -80,6 +81,9 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
                             _cell(item.method or "unknown"),
                             _cell(item.metric),
                             _cell(f"{item.value}{unit}"),
+                            _cell(item.prediction_target or "not stated"),
+                            _cell(item.dataset or "not stated"),
+                            _cell(f"{item.evidence_location}/{item.verification_status}"),
                             _cell(item.quote)[:90],
                         )
                     )
@@ -89,12 +93,30 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
         else:
             method = _cell(", ".join(evidence.methods) or "unknown")
             rows.append(
-                f"| {title} | {doi} | {year} | {method} | n/a | verify full text | {_cell(str(paper.get('abstract') or ''))[:90]} |"
+                "| "
+                + " | ".join(
+                    (
+                        title,
+                        doi,
+                        year,
+                        method,
+                        "n/a",
+                        "verify full text",
+                        "not stated",
+                        "not stated",
+                        "abstract/incomplete",
+                        _cell(str(paper.get("abstract") or ""))[:90],
+                    )
+                )
+                + " |"
             )
             added += 1
     if not added:
         return ""
-    return "## Verified literature\n\n" + "\n".join(rows)
+    return (
+        "## Verified literature (abstract-extracted; do not relabel metrics)\n\n"
+        + "\n".join(rows)
+    )
 
 
 def render_citations(papers: list[dict[str, Any]]) -> str:
@@ -137,16 +159,17 @@ def render_evaluation(papers: list[dict[str, Any]]) -> str:
     any_row = False
     for paper in papers[:8]:
         evidence: PaperEvidence = paper.get("_evidence") or extract_paper_evidence(paper)
-        for item in evidence.results[:3]:
-            unit = f" {item.unit}" if item.unit else ""
-            lines.append(
-                f"- {item.metric} = {item.value}{unit}; method: {item.method}; source: {item.source_id}"
-            )
+        for item in evidence.results[:4]:
+            lines.append(format_result_bullet(item))
             any_row = True
     if not any_row:
         lines.append(
             "- No abstract-stated numeric result was extracted. Verify the full text before quoting a number."
         )
+    lines.append(
+        "- Do not change metric names, values, units, or methods above. "
+        "If a field is missing, say so — never infer NTU, pathogen status, or full-text verification."
+    )
     return "\n".join(lines)
 
 
@@ -163,8 +186,13 @@ def build_fact_block(intent: ResearchIntent, papers: list[dict[str, Any]]) -> st
         cites = render_citations(relevant)
         if cites:
             parts.append(cites)
+        parts.append(render_gap_validation(relevant, intent))
     if relevant and "evaluation" in sections:
         parts.append(render_evaluation(relevant))
+    if water_intent(intent) and sections.intersection(
+        {"literature", "methods", "evaluation", "implement", "paper", "hardware"}
+    ):
+        parts.append(WATER_SAFEGUARDS)
     if "datasets" in sections:
         parts.append(render_dataset_urls(intent))
     if "timeline" in sections:
@@ -245,6 +273,42 @@ def _facts_preserved(reply: str, papers: list[dict[str, Any]], intent: ResearchI
     return has_marker
 
 
+def scrub_unsafe_evidence_claims(reply: str, papers: list[dict[str, Any]]) -> str:
+    """Remove invented units / full-text claims that contradict abstract evidence."""
+    text = reply or ""
+    for paper in papers:
+        evidence: PaperEvidence = paper.get("_evidence") or extract_paper_evidence(paper)
+        for item in evidence.results:
+            if item.metric in {"MAE", "RMSE", "nRMSE", "R2"} and item.prediction_target:
+                if "WQI" in item.prediction_target or "index" in item.prediction_target.lower():
+                    text = re.sub(
+                        rf"\b{re.escape(item.value)}\s*NTU\b",
+                        f"{item.value} on {item.prediction_target} (unit not stated as NTU in abstract)",
+                        text,
+                        flags=re.I,
+                    )
+            if item.verification_status == "abstract_only":
+                text = re.sub(
+                    r"\bfull[- ]text verified\b",
+                    "abstract-only (verify full text)",
+                    text,
+                    flags=re.I,
+                )
+    text = re.sub(
+        r"\bnovelty is confirmed\b",
+        "candidate gap only (not confirmed novelty)",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(
+        r"(?<!\bnot )(?<!\bnot a )\bconfirmed novelty\b(?!\s+claim)",
+        "candidate gap only (not confirmed novelty)",
+        text,
+        flags=re.I,
+    )
+    return text
+
+
 def apply_deterministic_facts(
     reply: str,
     intent: ResearchIntent | None,
@@ -260,7 +324,13 @@ def apply_deterministic_facts(
         cleaned = scrub_dataset_urls(strip_fact_markers(text), intent)
         return cleaned
     if _facts_preserved(text, papers, intent):
-        return scrub_dataset_urls(strip_fact_markers(text), intent)
-    prose = scrub_dataset_urls(_strip_fact_block(text), intent)
+        return scrub_dataset_urls(
+            scrub_unsafe_evidence_claims(strip_fact_markers(text), papers),
+            intent,
+        )
+    prose = scrub_dataset_urls(
+        scrub_unsafe_evidence_claims(_strip_fact_block(text), papers),
+        intent,
+    )
     merged = (prose + "\n\n" + block).strip()
     return strip_fact_markers(merged)

@@ -625,8 +625,10 @@ def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> 
 def _enrich_paper(paper: dict[str, Any], *, domain: DomainId = "general") -> dict[str, Any]:
     out = dict(paper)
     abs_ = str(out.get("abstract") or "")
-    out["extracted_metrics"] = extract_abstract_metrics(abs_)
-    out["extracted_methods"] = extract_abstract_methods(abs_)
+    evidence = extract_paper_evidence(out)
+    out["_evidence"] = evidence
+    out["extracted_metrics"] = metric_lines(evidence) or extract_abstract_metrics(abs_)
+    out["extracted_methods"] = evidence.methods or extract_abstract_methods(abs_)
     out["relevance"] = _topic_relevance(out, domain=domain)
     out["domain"] = domain
     return out

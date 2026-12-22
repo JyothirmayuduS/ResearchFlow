@@ -116,6 +116,39 @@ def is_allowlisted_dataset_url(url: str) -> bool:
     return match.group(1) in _ALLOWLIST_HOSTS
 
 
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>])")
+_RECORD_PATH = re.compile(r"^/(?:records|record)/[^/]+/?$")
+
+
+def escape_untrusted_markdown(value: object) -> str:
+    """Render external metadata as inert text. Markdown and HTML stay literal."""
+    text = html.unescape(str(value or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    return _MARKDOWN_SPECIAL.sub(r"\\\1", text)
+
+
+def validated_dataset_record_url(url: str) -> str | None:
+    """Accept a record URL only when the existing dataset-host allowlist accepts it.
+
+    A Zenodo hit is not trusted merely because the URL starts with http. The
+    portal root is a search entry point, not a record.
+    """
+    raw = (url or "").strip()
+    if not raw.lower().startswith("https://"):
+        return None
+    if not is_allowlisted_dataset_url(raw):
+        return None
+    parsed = urllib.parse.urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return None
+    if host != "zenodo.org":
+        return None
+    if not _RECORD_PATH.match(parsed.path or ""):
+        return None
+    return f"https://zenodo.org{parsed.path.rstrip('/')}"
+
+
 _RECORD_FETCHER: Callable[[str], list[dict[str, Any]]] | None = None
 _RECORD_CACHE: dict[str, list[dict[str, Any]]] = {}
 
@@ -187,34 +220,47 @@ def _record_matches(intent: ResearchIntent, title: str, description: str) -> boo
     return hits >= 2
 
 
-def _zenodo_records(query: str) -> list[dict[str, Any]]:
+def _zenodo_records(query: str) -> list[dict[str, Any]] | None:
+    """Return retrieved Zenodo hits. None means the lookup failed and must not be cached."""
     # Ask for more than the display cap. Publications are common Zenodo hits and
     # are dropped later, so a short page can hide the matching dataset.
     params = urllib.parse.urlencode({"q": query, "size": "15", "sort": "bestmatch"})
     payload = _http_json(f"https://zenodo.org/api/records?{params}")
-    hits = ((payload or {}).get("hits") or {}).get("hits") or []
+    if payload is None:
+        return None
+    hits = (payload.get("hits") or {}).get("hits") or []
     records: list[dict[str, Any]] = []
     for hit in hits:
         if not isinstance(hit, dict):
             continue
         meta = hit.get("metadata") if isinstance(hit.get("metadata"), dict) else {}
         links = hit.get("links") if isinstance(hit.get("links"), dict) else {}
-        url = str(links.get("self_html") or links.get("html") or "").strip()
+        url = validated_dataset_record_url(str(links.get("self_html") or links.get("html") or ""))
         title = str(meta.get("title") or "").strip()
-        if not title or not url.startswith("http"):
+        if not title or not url:
             continue
         resource = meta.get("resource_type") if isinstance(meta.get("resource_type"), dict) else {}
         kind = str(resource.get("type") or "").strip().lower()
         # Zenodo also hosts papers and software. Those are not dataset records.
-        if kind and kind != "dataset":
+        if kind != "dataset":
             continue
-        description = html.unescape(re.sub(r"<[^>]+>", " ", str(meta.get("description") or "")))
+        description = html.unescape(str(meta.get("description") or ""))
         keywords = meta.get("keywords") or []
+        if not isinstance(keywords, list):
+            keywords = [keywords]
         license_info = meta.get("license")
         if isinstance(license_info, dict):
             license_id = str(license_info.get("id") or "").strip()
         else:
             license_id = str(license_info or "").strip()
+        creators = meta.get("creators") or []
+        authors: list[str] = []
+        if isinstance(creators, list):
+            for creator in creators[:8]:
+                if isinstance(creator, dict) and creator.get("name"):
+                    authors.append(str(creator.get("name")))
+                elif isinstance(creator, str) and creator.strip():
+                    authors.append(creator.strip())
         doi = str(hit.get("doi") or meta.get("doi") or "").strip()
         records.append(
             {
@@ -224,9 +270,11 @@ def _zenodo_records(query: str) -> list[dict[str, Any]]:
                 "identifier": str(hit.get("id") or doi or url),
                 "doi": doi,
                 "license": license_id,
+                "authors": ", ".join(authors),
                 "description": description[:400],
                 "labels": ", ".join(str(item) for item in keywords[:6]),
-                "verification_status": "verified_record",
+                "resource_type": kind,
+                "verification_status": "retrieved",
             }
         )
     return records
@@ -242,6 +290,27 @@ def _live_dataset_lookup_enabled() -> bool:
     return "unittest" not in sys.modules
 
 
+def _checked_record(intent: ResearchIntent, record: dict[str, Any]) -> dict[str, Any] | None:
+    """Promote a retrieved record only after URL and metadata checks pass."""
+    url = validated_dataset_record_url(str(record.get("url") or ""))
+    name = str(record.get("name") or "").strip()
+    if not url or not name:
+        return None
+    kind = str(record.get("resource_type") or "").strip().lower()
+    if kind and kind != "dataset":
+        return None
+    if not _record_matches(intent, name, str(record.get("description") or "")):
+        return None
+    checked = dict(record)
+    checked["url"] = url
+    checked["url_validated"] = True
+    checked["metadata_checked"] = True
+    # Verification here means the allowlisted record URL and the metadata checks
+    # passed. The record page was not independently opened.
+    checked["verification_status"] = "verified_record"
+    return checked
+
+
 def lookup_dataset_records(intent: ResearchIntent) -> list[dict[str, Any]]:
     """Return record-level matches. Portal roots are never treated as records."""
     query = scientific_query_core(intent) or " ".join(intent.search_terms[:6])
@@ -249,20 +318,32 @@ def lookup_dataset_records(intent: ResearchIntent) -> list[dict[str, Any]]:
         return []
     if query in _RECORD_CACHE:
         return list(_RECORD_CACHE[query])
+    failed = False
     if _RECORD_FETCHER is not None:
-        found = list(_RECORD_FETCHER(query) or [])
+        try:
+            found = list(_RECORD_FETCHER(query) or [])
+        except Exception:
+            failed = True
+            found = []
     elif _live_dataset_lookup_enabled():
-        found = _zenodo_records(query)
+        fetched = _zenodo_records(query)
+        if fetched is None:
+            failed = True
+            found = []
+        else:
+            found = fetched
     else:
         found = []
-    verified = [
-        record
-        for record in found
-        if record.get("url")
-        and record.get("name")
-        and _record_matches(intent, str(record.get("name") or ""), str(record.get("description") or ""))
-    ]
-    _RECORD_CACHE[query] = verified
+    verified = []
+    for record in found:
+        if not isinstance(record, dict):
+            continue
+        checked = _checked_record(intent, record)
+        if checked is not None:
+            verified.append(checked)
+    # A timeout or HTTP error is not "no dataset". Do not cache that failure.
+    if not failed:
+        _RECORD_CACHE[query] = verified
     return list(verified)
 
 
@@ -274,18 +355,35 @@ def render_verified_datasets(intent: ResearchIntent) -> str:
         "Portal roots are search entry points. They are not verified dataset records.",
         f"Suggested search terms: {terms}",
     ]
-    if records:
+    verified = [
+        record
+        for record in records
+        if record.get("verification_status") == "verified_record"
+        and record.get("url_validated")
+        and record.get("metadata_checked")
+        and validated_dataset_record_url(str(record.get("url") or ""))
+    ]
+    if verified:
         lines.append("Verified dataset records:")
-        for record in records[:5]:
-            labels = record.get("labels") or "variables not stated in the record"
-            identifier = record.get("identifier") or record.get("doi") or "identifier not stated in the record"
-            license_id = record.get("license") or "license not stated in the record"
-            evidence = record.get("description") or "relevance evidence not stated in the record"
+        for record in verified[:5]:
+            labels = escape_untrusted_markdown(record.get("labels") or "variables not stated in the record")
+            identifier = escape_untrusted_markdown(
+                record.get("identifier") or record.get("doi") or "identifier not stated in the record"
+            )
+            license_id = escape_untrusted_markdown(
+                record.get("license") or "license not stated in the record"
+            )
+            evidence = escape_untrusted_markdown(
+                str(record.get("description") or "relevance evidence not stated in the record")[:180]
+            )
+            authors = escape_untrusted_markdown(record.get("authors") or "authors not stated in the record")
+            name = escape_untrusted_markdown(record.get("name") or "untitled record")
+            url = validated_dataset_record_url(str(record.get("url") or "")) or ""
             lines.append(
-                f"- {record.get('name')}: {record.get('url')} "
+                f"- {name}: {url} "
                 f"[status=verified_record; identifier: {identifier}; "
-                f"license: {license_id}; variables: {labels}; "
-                f"relevance: {str(evidence)[:180]}]"
+                f"license: {license_id}; authors: {authors}; variables: {labels}; "
+                f"relevance: {evidence}]"
             )
     else:
         lines.append("No suitable verified dataset record was found.")

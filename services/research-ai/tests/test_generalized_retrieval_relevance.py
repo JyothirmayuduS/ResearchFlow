@@ -17,10 +17,13 @@ if str(ROOT) not in sys.path:
 
 from app.academic_hooks import _rank_and_trim, _search_queries  # noqa: E402
 from app.datasets import (  # noqa: E402
+    escape_untrusted_markdown,
     lookup_dataset_records,
     render_verified_datasets,
     set_dataset_record_fetcher,
+    validated_dataset_record_url,
 )
+from app import datasets as dataset_module  # noqa: E402
 from app.doi_verify import classify_relevance, intent_targets, paper_passes_topic_gate  # noqa: E402
 from app.render import apply_deterministic_facts  # noqa: E402
 from app.research_intent import parse_research_intent, search_context_from_intent  # noqa: E402
@@ -432,7 +435,7 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("https://zenodo.org/records/12345", rendered)
         self.assertIn("[status=verified_record", rendered)
         self.assertIn("identifier: 12345", rendered)
-        self.assertIn("license: cc-by-4.0", rendered)
+        self.assertIn("license: cc\\-by\\-4\\.0", rendered)
         self.assertIn("variables: anthocyanin, canopy", rendered)
         self.assertNotIn("records/999", rendered)
 
@@ -552,6 +555,175 @@ class ReportContractTests(unittest.TestCase):
         self.assertNotIn("Invented canopy network", rendered)
         self.assertNotIn("10.9999/fake.doi", rendered)
         self.assertIn("Directly relevant literature was not retrieved", rendered)
+
+
+class DatasetSecurityTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_dataset_record_fetcher(None)
+
+    def test_untrusted_metadata_is_escaped_in_every_rendered_field(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        payload = "[click](https://evil.example/phish) ![x](https://evil.example/p.png) <img src=x> **bold**"
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            return [
+                {
+                    "name": f"Foliar anthocyanin canopy {payload}",
+                    "url": "https://zenodo.org/records/12345",
+                    "identifier": payload,
+                    "license": payload,
+                    "authors": payload,
+                    "description": f"Canopy photographs labeled with foliar anthocyanin. {payload}",
+                    "labels": payload,
+                }
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        rendered = render_verified_datasets(intent)
+        self.assertIn("https://zenodo.org/records/12345", rendered)
+        self.assertNotIn("[click](https://evil.example/phish)", rendered)
+        self.assertNotIn("![x](https://evil.example/p.png)", rendered)
+        self.assertNotIn("<img src=x>", rendered)
+        self.assertNotIn("**bold**", rendered)
+        self.assertIn(escape_untrusted_markdown(payload), rendered)
+        self.assertIn("authors:", rendered)
+
+    def test_untrusted_record_urls_are_rejected(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        bad_urls = [
+            "https://evil.example/steal",
+            "http://zenodo.org/records/12345",
+            "https://zenodo.org.evil.example/records/12345",
+            "https://zenodo.org/",
+            "javascript:alert(1)",
+            "https://user:pass@zenodo.org/records/12345",
+        ]
+        for url in bad_urls:
+            self.assertIsNone(validated_dataset_record_url(url), url)
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            return [
+                {
+                    "name": "Foliar anthocyanin canopy photograph records",
+                    "url": url,
+                    "description": "Canopy photographs labeled with foliar anthocyanin.",
+                }
+                for url in bad_urls
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        self.assertEqual(lookup_dataset_records(intent), [])
+        rendered = render_verified_datasets(intent)
+        self.assertIn("No suitable verified dataset record was found.", rendered)
+        self.assertNotIn("evil.example", rendered)
+        self.assertNotIn("[status=verified_record", rendered)
+
+    def test_valid_zenodo_record_url_remains_usable(self) -> None:
+        self.assertEqual(
+            validated_dataset_record_url("https://zenodo.org/records/12345"),
+            "https://zenodo.org/records/12345",
+        )
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            return [
+                {
+                    "name": "Foliar anthocyanin canopy photograph records",
+                    "url": "https://zenodo.org/records/12345",
+                    "identifier": "12345",
+                    "license": "cc-by-4.0",
+                    "description": "Canopy photographs labeled with foliar anthocyanin.",
+                    "labels": "anthocyanin, canopy",
+                }
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        records = lookup_dataset_records(intent)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["verification_status"], "verified_record")
+        self.assertTrue(records[0]["url_validated"])
+        self.assertTrue(records[0]["metadata_checked"])
+        rendered = render_verified_datasets(intent)
+        self.assertIn("https://zenodo.org/records/12345", rendered)
+        self.assertIn("[status=verified_record", rendered)
+
+    def test_retrieved_record_is_not_verified_before_checks(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            return [
+                {
+                    "name": "Foliar anthocyanin canopy photograph records",
+                    "url": "https://evil.example/records/1",
+                    "description": "Canopy photographs labeled with foliar anthocyanin.",
+                    "verification_status": "verified_record",
+                },
+                {
+                    "name": "Unrelated particle physics tables",
+                    "url": "https://zenodo.org/records/999",
+                    "description": "Collider event counts.",
+                    "verification_status": "verified_record",
+                },
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        self.assertEqual(lookup_dataset_records(intent), [])
+        rendered = render_verified_datasets(intent)
+        self.assertNotIn("[status=verified_record", rendered)
+        self.assertNotIn("evil.example", rendered)
+
+    def test_failed_dataset_lookup_is_not_cached(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        calls = {"n": 0}
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("zenodo unavailable")
+            return [
+                {
+                    "name": "Foliar anthocyanin canopy photograph records",
+                    "url": "https://zenodo.org/records/12345",
+                    "description": "Canopy photographs labeled with foliar anthocyanin.",
+                }
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        self.assertEqual(lookup_dataset_records(intent), [])
+        recovered = lookup_dataset_records(intent)
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(recovered[0]["url"], "https://zenodo.org/records/12345")
+
+    def test_failed_zenodo_http_lookup_is_not_cached(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        calls = {"n": 0}
+        original = dataset_module._zenodo_records
+        original_live = dataset_module._live_dataset_lookup_enabled
+
+        def fake_zenodo(query: str):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None
+            return [
+                {
+                    "name": "Foliar anthocyanin canopy photograph records",
+                    "url": "https://zenodo.org/records/12345",
+                    "description": "Canopy photographs labeled with foliar anthocyanin.",
+                    "resource_type": "dataset",
+                }
+            ]
+
+        dataset_module._zenodo_records = fake_zenodo
+        dataset_module._live_dataset_lookup_enabled = lambda: True
+        set_dataset_record_fetcher(None)
+        try:
+            self.assertEqual(lookup_dataset_records(intent), [])
+            recovered = lookup_dataset_records(intent)
+        finally:
+            dataset_module._zenodo_records = original
+            dataset_module._live_dataset_lookup_enabled = original_live
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(recovered[0]["url"], "https://zenodo.org/records/12345")
 
 
 if __name__ == "__main__":

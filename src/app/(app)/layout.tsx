@@ -5,6 +5,9 @@ import { getSupabaseEnv } from "@/lib/supabase/env";
 import "@/components/juice-workspace/juice-idea-analyst-chat.css";
 import "@/components/juice-workspace/juice-shell-dashboard.css";
 
+/** Hobby plan maximum. Idea Analyst server actions can wait up to 240s for FastAPI. */
+export const maxDuration = 300;
+
 export default async function AppLayout({
   children,
 }: {

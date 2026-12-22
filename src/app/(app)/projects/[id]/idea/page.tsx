@@ -16,6 +16,9 @@ import {
   listQuestionsForLatestSetVersion,
 } from "@/lib/data";
 
+/** Server actions on this page wait for live FastAPI debate replies. Hobby max is 300s. */
+export const maxDuration = 300;
+
 export default async function ProjectIdeaPage({
   params,
 }: {

@@ -5,7 +5,9 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { BriefBodySchema } from "@/lib/idea-contracts";
 import { isClarificationPending } from "@/lib/clarification";
+import { planIdeaChatRetry } from "@/lib/idea-chat-retry";
 import {
+  ResearchAiError,
   runBrief,
   runChat,
   runClarify,
@@ -359,15 +361,33 @@ export async function sendIdeaChatMessage(
     history.push({ role: snap.role, content });
   }
 
-  await insertChatTurn(supabase, projectId, user.id, "user", userMessage);
+  const retryPlan = planIdeaChatRetry(history, userMessage);
+  if (!retryPlan.callModel) {
+    revalidateIdeaPaths(projectId);
+    return { success: "Reply ready." };
+  }
+
+  if (retryPlan.insertUserTurn) {
+    await insertChatTurn(supabase, projectId, user.id, "user", userMessage);
+  }
 
   try {
+    const modelHistory = retryPlan.insertUserTurn
+      ? history
+      : history.filter(
+          (turn, index) =>
+            !(
+              index === history.length - 1 &&
+              turn.role === "user" &&
+              turn.content === userMessage
+            ),
+        );
     const { result, provider, model, prompt_version, latency_ms, request_id } =
       await runChat({
         raw_idea: rawIdea,
         domain: project.domain,
         project_title: project.title,
-        messages: history,
+        messages: modelHistory,
         user_message: userMessage,
       });
 
@@ -398,8 +418,22 @@ export async function sendIdeaChatMessage(
     revalidateIdeaPaths(projectId);
     return { success: "Reply ready." };
   } catch (err) {
+    const requestId = err instanceof ResearchAiError ? err.requestId : "";
+    const category = err instanceof ResearchAiError ? err.category : "unknown";
+    console.info(
+      JSON.stringify({
+        event: "idea_chat_failed",
+        request_id: requestId,
+        failure_category: category,
+        project_id: projectId,
+      }),
+    );
+    revalidateIdeaPaths(projectId);
     return {
-      error: err instanceof Error ? err.message : "Idea Analyst chat failed.",
+      error:
+        err instanceof Error
+          ? err.message
+          : "Idea Analyst chat failed. The reply was not saved. You can retry.",
     };
   }
 }

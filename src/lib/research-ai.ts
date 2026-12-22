@@ -89,11 +89,22 @@ type RunResult<T> = {
 
 const WAKE_TIMEOUT_MS = 8_000;
 
-function fetchTimeoutMs(): number {
+/** Default Next.js → FastAPI wait. Production debate turns have completed near 186s. */
+export const DEFAULT_RESEARCH_AI_FETCH_TIMEOUT_MS = 240_000;
+
+/**
+ * Stay under the Vercel Hobby 300s function maximum, leaving room for
+ * auth, persistence, and response overhead around the FastAPI call.
+ */
+export const MAX_RESEARCH_AI_FETCH_TIMEOUT_MS = 290_000;
+
+export function researchAiFetchTimeoutMs(): number {
   const raw = process.env.RESEARCH_AI_FETCH_TIMEOUT_MS?.trim();
   const parsed = raw ? Number.parseInt(raw, 10) : NaN;
-  if (Number.isFinite(parsed) && parsed >= 5_000) return parsed;
-  return 120_000;
+  if (Number.isFinite(parsed) && parsed >= 5_000) {
+    return Math.min(parsed, MAX_RESEARCH_AI_FETCH_TIMEOUT_MS);
+  }
+  return DEFAULT_RESEARCH_AI_FETCH_TIMEOUT_MS;
 }
 
 /** Never surface provider API keys / query tokens in UI error toasts. */
@@ -165,7 +176,7 @@ function messageForCategory(
     case "rate_limit":
       return `Research AI rate limited the request${suffix}`;
     case "timeout":
-      return `Research AI request timed out${suffix}`;
+      return `Research AI request timed out. The reply was not saved. You can retry.${suffix}`;
     case "not_found":
       return `Research AI endpoint ${path} was not found${suffix}`;
     case "invalid_response":
@@ -227,8 +238,9 @@ async function callResearchAi<T>(
   const { base, token } = requireLiveConfig();
   const requestId = newRequestId();
   const started = Date.now();
+  const timeoutMs = researchAiFetchTimeoutMs();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), fetchTimeoutMs());
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${base}${path}`, {
       method: "POST",
@@ -370,9 +382,16 @@ async function callResearchAi<T>(
       latency_ms: Date.now() - started,
       success: false,
       failure_category: category,
+      timeout_ms: timeoutMs,
+      aborted,
     });
     throw new ResearchAiError(
-      messageForCategory(category, path, null, ""),
+      messageForCategory(
+        category,
+        path,
+        null,
+        requestId ? ` Request ${requestId}` : "",
+      ),
       category,
       aborted ? 504 : 502,
       requestId,

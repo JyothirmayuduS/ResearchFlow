@@ -12,6 +12,8 @@ import {
   listQuestionsForLatestSetVersion,
 } from "@/lib/data";
 
+export const maxDuration = 300;
+
 export default async function ProjectQuestionsPage({
   params,
 }: {

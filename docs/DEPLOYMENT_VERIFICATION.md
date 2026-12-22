@@ -61,7 +61,7 @@ Vercel production should have:
 - `NEXT_PUBLIC_SITE_URL`
 - `RESEARCH_AI_URL`
 - `RESEARCH_AI_SERVICE_TOKEN`
-- `RESEARCH_AI_FETCH_TIMEOUT_MS` (recommended `90000`)
+- `RESEARCH_AI_FETCH_TIMEOUT_MS` (optional; default `240000`, maximum `290000`)
 
 Render / FastAPI should have:
 

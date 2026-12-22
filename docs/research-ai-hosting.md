@@ -20,7 +20,7 @@ This document covers FastAPI deploy, Vercel wiring, and the Stage 3 fail-closed 
 | Render / FastAPI | `RESEARCH_AI_SERVICE_TOKEN` | Yes | Long random string. Must match Vercel. |
 | Vercel / Next.js | `RESEARCH_AI_URL` | Yes in production | Example: `https://researchflow-1-kgyn.onrender.com` |
 | Vercel / Next.js | `RESEARCH_AI_SERVICE_TOKEN` | Yes whenever URL is set | Same secret as FastAPI. Server-only. Never `NEXT_PUBLIC_*`. |
-| Vercel / Next.js | `RESEARCH_AI_FETCH_TIMEOUT_MS` | Recommended `90000` | Debate + literature can exceed 55s |
+| Vercel / Next.js | `RESEARCH_AI_FETCH_TIMEOUT_MS` | Default `240000` | First debate turns have completed near 186s. Cap is 290000 so the wait stays under the Vercel Hobby 300s function maximum. |
 | FastAPI | `AI_MODE=live` plus at least one free key | Yes for live coaching | Keys stay on the FastAPI host only |
 
 Do **not** put `GROQ_API_KEY`, `GEMINI_API_KEY`, `AI_MODE`, or other LLM keys on Vercel.
@@ -65,7 +65,7 @@ Project: [researchflow-nine.vercel.app](https://researchflow-nine.vercel.app)
 | --- | --- | --- |
 | `RESEARCH_AI_URL` | `https://researchflow-1-kgyn.onrender.com` | Production live path |
 | `RESEARCH_AI_SERVICE_TOKEN` | same secret as FastAPI host | Whenever URL is set |
-| `RESEARCH_AI_FETCH_TIMEOUT_MS` | `90000` | Debate |
+| `RESEARCH_AI_FETCH_TIMEOUT_MS` | `240000` | Debate. Leave unset to use the 240s default. |
 
 After this code is deployed, Vercel production without URL or token will show an explicit configuration error instead of fixture coaching.
 
@@ -73,7 +73,8 @@ Latency budgets:
 
 | Hop | Cap |
 | --- | --- |
-| Next → FastAPI (`RESEARCH_AI_FETCH_TIMEOUT_MS`) | default 120s; 90s is a common debate setting |
+| Next → FastAPI (`RESEARCH_AI_FETCH_TIMEOUT_MS`) | default 240s; configurable from 5s to 290s |
+| Vercel function `maxDuration` | 300s on Idea Analyst pages (Hobby default and maximum) |
 | FastAPI → each LLM provider (`httpx`) | ~90s per call |
 | Idea chat mount | best-effort `GET /health` warm-up |
 
@@ -106,7 +107,7 @@ Logs record request id, provider, model, request type, latency, success/failure,
 1. Connect GitHub repo; use `services/research-ai/render.yaml`.
 2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `ORCHESTRATION_MODE=debate`, preferably two or more free keys.
 3. `GET /health` → `orchestration=debate`; `cascade` lists configured providers.
-4. Set Vercel `RESEARCH_AI_URL` + matching token + `RESEARCH_AI_FETCH_TIMEOUT_MS=90000`.
+4. Set Vercel `RESEARCH_AI_URL` + matching token. Leave `RESEARCH_AI_FETCH_TIMEOUT_MS` unset, or set it to `240000`. Do not leave a 90000 value in place.
 
 ### Docker
 

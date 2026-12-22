@@ -495,17 +495,10 @@ def _extract_abstract_metrics_legacy(abstract: str) -> list[str]:
 
 
 def extract_abstract_methods(abstract: str) -> list[str]:
-    """Detect method/model names that literally appear in the abstract (no invention)."""
+    """Detect method names from source wording. Unknown names stay extractable."""
     if not abstract or not abstract.strip():
         return []
-    low = abstract.lower()
-    found: list[str] = []
-    for needle, label in _METHOD_CATALOG:
-        if needle in low and label not in found and label != "uncalibrated baseline":
-            found.append(label)
-        if len(found) >= 8:
-            break
-    return found
+    return extract_paper_evidence({"abstract": abstract, "doi": "", "title": ""}).methods[:8]
 
 
 def detect_domain(query: str) -> DomainId:

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
+  DEFAULT_RESEARCH_AI_FETCH_TIMEOUT_MS,
+  MAX_RESEARCH_AI_FETCH_TIMEOUT_MS,
   ResearchAiError,
+  researchAiFetchTimeoutMs,
   runChat,
   runClarify,
 } from "./research-ai.ts";
+import { mock } from "node:test";
 
 const originalEnv = { ...process.env };
 const originalFetch = globalThis.fetch;
@@ -32,6 +36,43 @@ function jsonResponse(status: number, body: unknown): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+function abortError(): Error {
+  const err = new Error("aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+const liveChatBody = {
+  status: "ok",
+  evidence_refs: [],
+  warnings: [],
+  confidence: 0.7,
+  output: { reply: "Live coaching reply about turbidity sensors." },
+  _meta: {
+    provider: "debate:gemini",
+    model: "gemini-3.5-flash",
+    prompt_version: "idea-analyst-v15.1-retrieval-coverage",
+    latency_ms: "185000",
+    request_id: "req-slow-live",
+  },
+};
+
+function delayedLiveFetch(delayMs: number, onLateResolve?: () => void) {
+  return (async (_url: string | URL | Request, init?: RequestInit) => {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        onLateResolve?.();
+        resolve();
+      }, delayMs);
+      init?.signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(abortError());
+      });
+    });
+    return jsonResponse(200, liveChatBody);
+  }) as typeof fetch;
 }
 
 describe("research-ai live path", () => {
@@ -208,6 +249,141 @@ describe("research-ai live path", () => {
       () => runChat(chatInput),
       (err: unknown) =>
         err instanceof ResearchAiError && err.category === "invalid_response",
+    );
+  });
+
+  it("defaults the FastAPI wait to 240s and keeps it configurable", () => {
+    delete process.env.RESEARCH_AI_FETCH_TIMEOUT_MS;
+    assert.equal(researchAiFetchTimeoutMs(), DEFAULT_RESEARCH_AI_FETCH_TIMEOUT_MS);
+    assert.equal(DEFAULT_RESEARCH_AI_FETCH_TIMEOUT_MS, 240_000);
+
+    process.env.RESEARCH_AI_FETCH_TIMEOUT_MS = "180000";
+    assert.equal(researchAiFetchTimeoutMs(), 180_000);
+
+    process.env.RESEARCH_AI_FETCH_TIMEOUT_MS = "400000";
+    assert.equal(researchAiFetchTimeoutMs(), MAX_RESEARCH_AI_FETCH_TIMEOUT_MS);
+  });
+
+  it("accepts a live reply that arrives after about 185 seconds", async () => {
+    process.env.RESEARCH_AI_URL = "http://research-ai.test";
+    process.env.RESEARCH_AI_SERVICE_TOKEN = "live-token";
+    process.env.NODE_ENV = "production";
+    delete process.env.RESEARCH_AI_FETCH_TIMEOUT_MS;
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      let fetchStarted!: () => void;
+      const fetchStartedPromise = new Promise<void>((resolve) => {
+        fetchStarted = resolve;
+      });
+      const delayed = delayedLiveFetch(185_000);
+      globalThis.fetch = (async (url, init) => {
+        fetchStarted();
+        return delayed(url, init);
+      }) as typeof fetch;
+      const pending = runChat(chatInput);
+      await fetchStartedPromise;
+      mock.timers.tick(185_000);
+      const out = await pending;
+      assert.equal(out.provider, "debate:gemini");
+      assert.equal(out.model, "gemini-3.5-flash");
+      assert.match(out.result.output.reply, /Live coaching/);
+      assert.notEqual(out.provider, "fixture");
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("times out when the live request exceeds the configured wait", async () => {
+    process.env.RESEARCH_AI_URL = "http://research-ai.test";
+    process.env.RESEARCH_AI_SERVICE_TOKEN = "live-token";
+    process.env.NODE_ENV = "production";
+    process.env.RESEARCH_AI_FETCH_TIMEOUT_MS = "240000";
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      let fetchStarted!: () => void;
+      const fetchStartedPromise = new Promise<void>((resolve) => {
+        fetchStarted = resolve;
+      });
+      const delayed = delayedLiveFetch(300_000);
+      globalThis.fetch = (async (url, init) => {
+        fetchStarted();
+        return delayed(url, init);
+      }) as typeof fetch;
+      const pending = runChat(chatInput);
+      await fetchStartedPromise;
+      mock.timers.tick(240_000);
+      await assert.rejects(
+        pending,
+        (err: unknown) =>
+          err instanceof ResearchAiError &&
+          err.category === "timeout" &&
+          /timed out/.test(err.message) &&
+          /not saved/.test(err.message) &&
+          !/Great seed idea|fixture/i.test(err.message),
+      );
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("does not return fixture coaching when FastAPI finishes after the Next.js client disconnects", async () => {
+    process.env.RESEARCH_AI_URL = "http://research-ai.test";
+    process.env.RESEARCH_AI_SERVICE_TOKEN = "live-token";
+    process.env.NODE_ENV = "production";
+    process.env.RESEARCH_AI_FETCH_TIMEOUT_MS = "120000";
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let fastapiFinished = false;
+    try {
+      let fetchStarted!: () => void;
+      const fetchStartedPromise = new Promise<void>((resolve) => {
+        fetchStarted = resolve;
+      });
+      globalThis.fetch = (async (_url, init) => {
+        fetchStarted();
+        const completed = new Promise<Response>((resolve) => {
+          setTimeout(() => {
+            fastapiFinished = true;
+            resolve(jsonResponse(200, liveChatBody));
+          }, 185_000);
+        });
+        return await new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(abortError());
+          });
+          void completed.then(resolve, reject);
+        });
+      }) as typeof fetch;
+      const pending = runChat(chatInput);
+      await fetchStartedPromise;
+      mock.timers.tick(120_000);
+      await assert.rejects(
+        pending,
+        (err: unknown) =>
+          err instanceof ResearchAiError &&
+          err.category === "timeout" &&
+          Boolean(err.requestId) &&
+          !/Great seed idea|fixture/i.test(err.message),
+      );
+      mock.timers.tick(65_000);
+      assert.equal(fastapiFinished, true);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("does not fall back to fixtures after a live timeout", async () => {
+    process.env.RESEARCH_AI_URL = "http://research-ai.test";
+    process.env.RESEARCH_AI_SERVICE_TOKEN = "live-token";
+    process.env.NODE_ENV = "production";
+    globalThis.fetch = (async () => {
+      throw abortError();
+    }) as typeof fetch;
+    await assert.rejects(
+      () => runChat(chatInput),
+      (err: unknown) =>
+        err instanceof ResearchAiError &&
+        err.category === "timeout" &&
+        !/Great seed idea/.test(err.message),
     );
   });
 });

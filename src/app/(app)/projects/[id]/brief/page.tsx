@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { BriefBodySchema } from "@/lib/idea-contracts";
 import { getLatestBrief, getProject } from "@/lib/data";
 
+export const maxDuration = 300;
+
 export default async function ProjectBriefPage({
   params,
 }: {

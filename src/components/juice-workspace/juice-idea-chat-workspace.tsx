@@ -375,6 +375,7 @@ export function JuiceIdeaChatWorkspace({
     approveQsPending;
 
   const showThinking = thinking || pending;
+  const chatError = beginState.error || chatState.error || "";
   const thread = pending || thinking ? heldChat : chatMessages;
   const hasIdea = Boolean(initialIdea.trim() || projectInputs.length || thread.length);
   const isEmpty = !hasIdea && thread.length === 0;
@@ -418,8 +419,10 @@ export function JuiceIdeaChatWorkspace({
 
   useEffect(() => {
     latestChatRef.current = chatMessages;
-    if (!pending && !thinking) setHeldChat(chatMessages);
-  }, [chatMessages, pending, thinking]);
+    if (!pending && !thinking) {
+      if (chatMessages.length > 0 || !chatError) setHeldChat(chatMessages);
+    }
+  }, [chatMessages, pending, thinking, chatError]);
 
   useEffect(() => {
     if (!pending) sendLockRef.current = false;
@@ -664,11 +667,23 @@ export function JuiceIdeaChatWorkspace({
                 ),
               )}
 
-              {!showThinking && thread.length > 0 && !thread.some((m) => m.role === "assistant") ? (
+              {!showThinking && thread.at(-1)?.role === "user" ? (
                 <AssistantTurn>
-                  <p className="gpt-prose gpt-prose--soft">
-                    Waiting for the first reply…
+                  <p className="gpt-prose gpt-prose--soft" role="status">
+                    {chatError
+                      ? chatError
+                      : "The reply has not arrived yet. You can retry."}
                   </p>
+                  <div className="gpt-inline-actions">
+                    <button
+                      type="button"
+                      className="gpt-chip"
+                      disabled={pending}
+                      onClick={retryLast}
+                    >
+                      Retry
+                    </button>
+                  </div>
                 </AssistantTurn>
               ) : null}
 

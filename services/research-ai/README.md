@@ -55,7 +55,7 @@ All providers answer → synthesizer merges (no critique pass). Prefer default c
 
 On critic/revise failure, returns the chosen draft. On full failure, falls back to **cascade** (not race) when `ORCHESTRATION_FALLBACK_CASCADE=true`.
 
-On **Render**: leave `ORCHESTRATION_MODE=debate` + preferably **two+** free keys. On **Vercel**: `RESEARCH_AI_FETCH_TIMEOUT_MS=90000`.
+On **Render**: leave `ORCHESTRATION_MODE=debate` + preferably **two+** free keys. On **Vercel**: leave `RESEARCH_AI_FETCH_TIMEOUT_MS` unset, or set `240000`.
 
 Idea Analyst ChatGPT-style UX is unchanged — still one student-facing reply.
 

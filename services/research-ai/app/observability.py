@@ -17,6 +17,36 @@ if not logger.handlers:
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
+_BLOCKED_EXTRA_KEYS = {
+    "authorization",
+    "api_key",
+    "apikey",
+    "token",
+    "service_token",
+    "prompt",
+    "messages",
+    "raw_idea",
+    "user_message",
+    "content",
+    "password",
+    "secret",
+}
+
+
+def _safe_extra(extra: dict[str, Any] | None) -> dict[str, Any]:
+    if not extra:
+        return {}
+    safe: dict[str, Any] = {}
+    for key, value in extra.items():
+        lowered = str(key).lower()
+        if lowered in _BLOCKED_EXTRA_KEYS or any(
+            part in lowered for part in ("secret", "token", "password", "authorization")
+        ):
+            continue
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            safe[key] = value
+    return safe
+
 class _RequestState:
     """Mutable so FastAPI threadpool mutations remain visible to async handlers."""
 
@@ -96,6 +126,5 @@ def log_ai_event(
         "failure_category": failure_category_value or failure_category(),
         "fallback_attempts": fallback_attempts(),
     }
-    if extra:
-        payload.update(extra)
+    payload.update(_safe_extra(extra))
     logger.info(json.dumps(payload, separators=(",", ":")))

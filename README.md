@@ -125,6 +125,10 @@ FastAPI service: [`services/research-ai`](services/research-ai) exposes `/v1/ide
 
 Faculty is a **profile role** only. Project access for faculty is via `project_members` membership — never “all faculty see all projects”. Profile role cannot be self-assigned. Ordinary project updates cannot change `user_id`.
 
+## CI and operational checks
+
+GitHub Actions runs frontend tests/build and the Python research-ai suite on pull requests to `main` and pushes to `main`. See [`docs/CI.md`](docs/CI.md). After a manual Vercel or Render deploy, follow [`docs/DEPLOYMENT_VERIFICATION.md`](docs/DEPLOYMENT_VERIFICATION.md). CI passing is not production readiness.
+
 ## Deploy (Vercel)
 
 1. Import `JyothirmayuduS/ResearchFlow` in Vercel (Framework: Next.js).

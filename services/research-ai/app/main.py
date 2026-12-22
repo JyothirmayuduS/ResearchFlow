@@ -8,6 +8,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .health import diagnostic_allowed, health_snapshot, run_provider_diagnostic
 from .observability import (
     begin_request,
     current_request_id,
@@ -137,21 +138,28 @@ async def http_exception_handler(request: Request, exc: HTTPException):
             failure_category_value=failure_category()
             or ("auth" if exc.status_code in (401, 403) else "unavailable"),
         )
+    headers = {"X-Request-ID": current_request_id()}
+    if exc.headers:
+        headers.update({str(k): str(v) for k, v in exc.headers.items()})
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
-        headers={"X-Request-ID": current_request_id()},
+        headers=headers,
     )
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
+def health() -> dict[str, object]:
     cascade = live_cascade_order()
     token_configured = bool(configured_service_token())
+    snapshot = health_snapshot()
+    # live_ready remains "keys configured", not proof a model can complete.
     return {
         "status": "ok",
         "module": "idea_analyst",
-        "ai_mode": ai_mode(),
+        "process": snapshot["process"],
+        "ai_mode": snapshot["ai_mode"],
+        "ai_mode_source": snapshot["ai_mode_source"],
         "provider": active_provider(),
         "model": active_model(),
         "cascade": ",".join(cascade) if cascade else "",
@@ -160,8 +168,24 @@ def health() -> dict[str, str]:
         else "fixture",
         "prompt_version": PROMPT_VERSION,
         "service_auth": "configured" if token_configured else "missing",
+        "provider_keys": snapshot["provider_keys"],
+        "provider_keys_configured": snapshot["provider_keys_configured"],
+        "provider_availability": snapshot["provider_availability"],
         "live_ready": "yes" if any_live_key_configured() else "no",
     }
+
+
+@app.get("/v1/diagnostics/providers")
+def provider_diagnostics(_: None = Depends(verify_token)):
+    allowed, retry_after = diagnostic_allowed()
+    if not allowed:
+        set_failure_category("rate_limit")
+        raise HTTPException(
+            status_code=429,
+            detail="Provider diagnostic is rate limited",
+            headers={"Retry-After": str(retry_after)},
+        )
+    return run_provider_diagnostic()
 
 
 def _run_protected(request_type: str, runner):

@@ -4,7 +4,8 @@ FastAPI service with **real HTTP endpoints** for one Idea Analyst module:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/health` | Liveness + `ai_mode` / orchestration / cascade |
+| `GET` | `/health` | Liveness + auth/mode/key configuration. Does not probe providers. |
+| `GET` | `/v1/diagnostics/providers` | Authenticated, rate-limited models-list probe. A reachable API is not proof a chat model will complete. |
 | `POST` | `/v1/idea/clarify` | Idea → clarification questions |
 | `POST` | `/v1/idea/chat` | Conversational reply about an idea |
 | `POST` | `/v1/idea/chat/compare` | Same chat prompt on every configured model |
@@ -109,7 +110,7 @@ Never invent citations. JSON must validate against existing Pydantic schemas.
 
 ## Auth
 
-`RESEARCH_AI_SERVICE_TOKEN` is required. If it is missing or empty, `/v1/idea/*` returns **503**. Missing or invalid `Authorization: Bearer <token>` returns **401**. `/health` stays unauthenticated and reports `service_auth=configured|missing` and `live_ready=yes|no` without exposing the secret.  
+`RESEARCH_AI_SERVICE_TOKEN` is required. If it is missing or empty, `/v1/idea/*` returns **503**. Missing or invalid `Authorization: Bearer <token>` returns **401**. `/health` stays unauthenticated and reports `service_auth=configured|missing`, key presence, and `provider_availability=unverified` without exposing the secret. A configured key is not treated as provider availability.  
 On Render (`RENDER=true`) or `RESEARCH_AI_ENV=production`, fixture mode is rejected with **503**.  
 Next.js uses `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` (server-only). When `RESEARCH_AI_URL` is set, Next **does not** fall back to in-process fixtures, including on HTTP 404. Production Next also rejects a live response whose `_meta` is still fixture.
 

@@ -51,7 +51,7 @@ _MEASUREMENT_HEADS = frozenset(
 
 # A bare head noun is too broad when the student named a longer analyte.
 _WEAK_HEADS = frozenset(
-    {"carbon", "nitrogen", "phosphorus", "oxygen", "matter", "gas", "gases"}
+    {"carbon", "nitrogen", "phosphorus", "oxygen", "matter", "gas", "gases", "substance", "substances"}
 )
 
 # Instruments, analysis methods, and framing words are not measurement targets.
@@ -71,6 +71,9 @@ _NON_TARGET_WORDS = frozenset(
     cheap practical system systems method methods data study paper papers
     sensor sensors probe probes device devices wearable
     artefact artefacts artifact artifacts noise
+    voltammetry voltammetric fluorescence fluorescent fluorimetry
+    spectroscopy spectrometry chromatography potentiometry colorimetry
+    stripping anodic
     """.split()
 )
 
@@ -188,16 +191,32 @@ def paper_target_text(paper: dict[str, Any]) -> str:
 
 
 _MEASURE_NEAR = re.compile(
-    r"concentrat|estimat|determin|quantif|detect|measur|monitor|predict|analys|record|calibrat"
+    r"concentrat|estimat|determin|quantif|detect|measur|monitor|predict|analys|"
+    r"record|calibrat|retriev|mapping|mapped|\bmap\b|invers"
 )
 _REAGENT_BEFORE = re.compile(
     r"\b(?:silver|copper|sodium|potassium|ammonium|lead|iron|zinc)\s+$"
 )
 
 
+def _target_acronym(target: str) -> str:
+    words = [
+        word
+        for word in re.findall(r"[a-z0-9]+", (target or "").lower().replace("-", " ").replace("_", " "))
+        if len(word) >= 3 and word not in _CONTENT_STOP
+    ]
+    if len(words) < 3:
+        return ""
+    acronym = "".join(word[0] for word in words)
+    return acronym if len(acronym) >= 3 else ""
+
+
 def _target_phrases(target: str) -> tuple[str, ...]:
     aliases = _TARGET_ALIASES.get(target, ())
-    return (target.replace("_", " ").replace("-", " "),) + aliases
+    base = target.replace("_", " ").replace("-", " ")
+    acronym = _target_acronym(base)
+    extra = (acronym,) if acronym else ()
+    return (base,) + aliases + extra
 
 
 def _phrase_span(text: str, phrase: str) -> int:
@@ -269,6 +288,14 @@ def paper_addresses_target(paper: dict[str, Any], targets: set[str]) -> bool:
                     r"\b(?:index|indices)\s+for\s+$", head
                 ):
                     continue
+                # Estimating the analyte through a named index is an index reading,
+                # not a direct measurement of the asked target.
+                index_window = sentence[start : start + len(matched) + 90]
+                if re.search(
+                    r"\b(?:through|using|via|from)\b.{0,70}\b(?:index|indices)\b",
+                    index_window,
+                ):
+                    continue
                 folded = matched
                 # The measurement cue must sit with the target, not merely in the
                 # same sentence as a passing mention.
@@ -285,8 +312,7 @@ def paper_mentions_target(paper: dict[str, Any], targets: set[str]) -> bool:
     blob = paper_target_text(paper).lower().replace("-", " ").replace("_", " ")
     tokens = _tokens(blob)
     for target in targets:
-        aliases = _TARGET_ALIASES.get(target, ())
-        phrases = (target.replace("_", " ").replace("-", " "),) + aliases
+        phrases = _target_phrases(target)
         for phrase in phrases:
             folded = phrase.replace("-", " ")
             if _text_mentions_phrase(blob, folded):
@@ -328,6 +354,11 @@ def _measurement_context_terms(intent: ResearchIntent) -> list[str]:
             "uav",
             "drone",
             "rgb",
+            "voltammetry",
+            "fluorescence",
+            "spectroscopy",
+            "spectrometry",
+            "chromatography",
         }:
             if key not in terms:
                 terms.append(key)
@@ -351,7 +382,64 @@ _SETUP_TERMS = frozenset(
         "drone",
         "rgb",
         "ppg",
+        "voltammetry",
+        "fluorescence",
+        "spectroscopy",
+        "spectrometry",
+        "chromatography",
     }
+)
+
+# A named camera, UAV, PPG, or imaging setup is stricter than an assay word.
+_IMAGING_SETUP = frozenset(
+    {
+        "smartphone",
+        "smartphone-based",
+        "camera",
+        "cameras",
+        "photographs",
+        "photography",
+        "reflectance",
+        "hyperspectral",
+        "imagery",
+        "imaging",
+        "uav",
+        "drone",
+        "rgb",
+        "ppg",
+    }
+)
+
+_WATER_SAMPLES = frozenset(
+    {
+        "water",
+        "waters",
+        "stormwater",
+        "stream",
+        "streams",
+        "river",
+        "rivers",
+        "lake",
+        "lakes",
+        "wetland",
+        "wastewater",
+        "seawater",
+    }
+)
+_CONFLICTING_SAMPLES = (
+    ("blood", re.compile(r"\b(?:blood|serum|plasma)\b")),
+    ("saliva", re.compile(r"\b(?:saliva|salivary)\b")),
+    ("soil", re.compile(r"\bsoils?\b")),
+    ("food", re.compile(r"\b(?:food|fruit|leaf tissue|strawberry|strawberries)\b")),
+)
+
+_METHOD_FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("voltammetry", ("voltammetry", "voltammetric", "stripping voltammetry")),
+    ("fluorescence", ("fluorescence", "fluorescent", "fluorimetry", "fluorometric")),
+    ("spectroscopy", ("spectroscopy", "spectrometry", "spectrophotometr")),
+    ("chromatography", ("chromatography", "chromatographic")),
+    ("potentiometry", ("potentiometry", "potentiometric")),
+    ("colorimetry", ("colorimetry", "colorimetric")),
 )
 
 _CONTEXT_ALIASES = {
@@ -364,19 +452,38 @@ _CONTEXT_ALIASES = {
         "images",
         "imaging",
         "rgb",
-        "hyperspectral",
     ),
-    "photography": ("photograph", "photography", "image", "images", "imaging", "hyperspectral"),
-    "camera": ("camera", "cameras", "imaging", "image", "images", "rgb", "hyperspectral"),
-    "imagery": ("imagery", "image", "images", "imaging", "hyperspectral", "remote sensing"),
-    "imaging": ("imaging", "image", "images", "imagery", "hyperspectral", "camera"),
-    "hyperspectral": ("hyperspectral", "imaging", "imagery", "reflectance"),
+    "photography": ("photograph", "photography", "image", "images", "imaging"),
+    "camera": ("camera", "cameras", "imaging", "image", "images", "rgb"),
+    "imagery": ("imagery", "imaging", "hyperspectral", "remote sensing"),
+    "imaging": ("imaging", "image", "images", "imagery", "camera"),
+    "hyperspectral": ("hyperspectral", "reflectance"),
     "uav": ("uav", "drone", "uncrewed", "unmanned"),
     "drone": ("drone", "uav", "uncrewed", "unmanned"),
     "canopy": ("canopy", "canopies", "leaf", "leaves", "foliar"),
     "leaf": ("leaf", "leaves", "foliar", "canopy"),
     "foliar": ("foliar", "leaf", "leaves", "canopy"),
-    "water": ("water", "waters", "aqueous"),
+    "water": (
+        "water",
+        "waters",
+        "aqueous",
+        "wastewater",
+        "stormwater",
+        "stream",
+        "streams",
+        "river",
+        "rivers",
+        "lake",
+        "lakes",
+        "wetland",
+        "wetlands",
+        "seawater",
+        "sea-water",
+        "estuary",
+    ),
+    "stormwater": ("stormwater", "water", "waters", "runoff"),
+    "stream": ("stream", "streams", "river", "rivers", "water", "waters"),
+    "streams": ("stream", "streams", "river", "rivers", "water", "waters"),
 }
 
 
@@ -385,15 +492,62 @@ def _term_in_blob(term: str, blob: str) -> bool:
     return any(re.search(rf"\b{re.escape(alias)}\b", blob) for alias in aliases)
 
 
+def _method_families_in(text: str) -> set[str]:
+    low = (text or "").lower()
+    found: set[str] = set()
+    for name, aliases in _METHOD_FAMILIES:
+        if any(re.search(rf"\b{re.escape(alias)}", low) for alias in aliases):
+            found.add(name)
+    return found
+
+
+def _asked_method_families(intent: ResearchIntent) -> set[str]:
+    return _method_families_in(
+        " ".join(
+            [
+                intent.problem_statement or "",
+                " ".join(intent.search_terms),
+                " ".join(intent.methods_named),
+                " ".join(intent.sensors_or_technologies),
+            ]
+        )
+    )
+
+
+def _paper_matches_asked_method(paper: dict[str, Any], intent: ResearchIntent) -> bool:
+    """A named analytical method is required. Matching the analyte is not enough."""
+    asked = _asked_method_families(intent)
+    if not asked:
+        return True
+    found = _method_families_in(paper_target_text(paper))
+    if asked & found:
+        return True
+    # A named imaging setup can carry a colorimetric assay even when the paper
+    # does not repeat the word colorimetric. A conflicting assay family still fails.
+    if found and asked.isdisjoint(found):
+        return False
+    blob = paper_target_text(paper).lower()
+    if "colorimetry" in asked and "colorimetry" not in found:
+        # A different optical assay is not the asked colorimetric method.
+        if re.search(r"\b(?:absorbance|spectrophotometr|voltammetr|fluorescen)", blob):
+            return False
+        if _paper_shares_measurement_context(paper, intent):
+            return True
+    return False
+
+
 def _paper_shares_measurement_context(paper: dict[str, Any], intent: ResearchIntent) -> bool:
     terms = _measurement_context_terms(intent)
     if not terms:
         return True
     blob = paper_target_text(paper).lower()
     setup = [term for term in terms if term in _SETUP_TERMS]
-    # A named imaging or PPG setup is required. A generic sensor word is not,
-    # because existing water-quality fixtures name a sensor without repeating it.
-    if setup and not any(_term_in_blob(term, blob) for term in setup):
+    imaging = [term for term in setup if term in _IMAGING_SETUP]
+    # A named imaging or PPG setup is required. An assay word such as
+    # colorimetric does not replace the camera, UAV, or sensor the student named.
+    if imaging and not any(_term_in_blob(term, blob) for term in imaging):
+        return False
+    if setup and not imaging and not any(_term_in_blob(term, blob) for term in setup):
         return False
     return any(_term_in_blob(term, blob) for term in terms)
 
@@ -405,7 +559,24 @@ def _paper_matches_asked_sample(paper: dict[str, Any], intent: ResearchIntent) -
     if not samples:
         return True
     blob = paper_target_text(paper).lower()
-    return any(_term_in_blob(sample, blob) for sample in samples)
+    title = str(paper.get("title") or "").lower()
+    asked_water = any(sample in _WATER_SAMPLES or sample == "water" for sample in samples)
+    # A title that names a different matrix is not direct evidence for the asked sample.
+    if asked_water:
+        for name, pattern in _CONFLICTING_SAMPLES:
+            if not pattern.search(title):
+                continue
+            # A saliva or blood title is a different matrix even when it also
+            # mentions the water assay it was adapted from.
+            if name in {"blood", "saliva"}:
+                return False
+            if not re.search(r"\b(?:water|waters|wastewater|stormwater)\b", title):
+                return False
+    if any(_term_in_blob(sample, blob) for sample in samples):
+        return True
+    if asked_water and _term_in_blob("water", blob):
+        return True
+    return False
 
 
 def _scientific_needles(intent: ResearchIntent) -> set[str]:
@@ -533,7 +704,8 @@ _TARGET_STOP = frozenset(
     device data signal recordings recording accuracy estimation measurement
     detection classification prediction monitoring analysis paper study
     ppg ecg imu camera reflectance concentration mapping
-    rate error errors
+    rate error errors voltammetry fluorescence spectroscopy spectrometry
+    chromatography potentiometry
     """.split()
 )
 
@@ -669,15 +841,12 @@ def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> Relevan
     # A reagent mention or generic overlap is not enough.
     if wanted:
         sample_ok = _paper_matches_asked_sample(paper, intent)
-        title_hit = paper_mentions_target(
-            {"title": paper.get("title") or "", "abstract": ""},
-            wanted,
-        )
         if (
             mentions_target
             and not _target_mismatch(paper, intent)
-            and (title_hit or sample_ok)
+            and sample_ok
             and _paper_shares_measurement_context(paper, intent)
+            and _paper_matches_asked_method(paper, intent)
         ):
             return "direct"
         if scientific_hits and (method_hits or problem_hits):

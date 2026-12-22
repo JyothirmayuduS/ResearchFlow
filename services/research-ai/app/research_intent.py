@@ -238,6 +238,42 @@ _METHODS = (
     "regression",
     "calibration",
     "machine learning",
+    "anodic stripping voltammetry",
+    "stripping voltammetry",
+    "voltammetry",
+    "fluorescence",
+    "fluorimetry",
+    "spectroscopy",
+    "spectrometry",
+    "chromatography",
+    "potentiometry",
+    "colorimetry",
+    "colorimetric",
+)
+
+# Sensing or measurement modality named by the student. These are not analytes.
+_MODALITY_TERMS = (
+    "smartphone",
+    "smartphone-based",
+    "camera",
+    "photographs",
+    "photography",
+    "colorimetric",
+    "reflectance",
+    "hyperspectral",
+    "imagery",
+    "imaging",
+    "uav",
+    "drone",
+    "rgb",
+    "ppg",
+    "spectroscopic",
+    "wearable",
+    "voltammetry",
+    "fluorescence",
+    "spectroscopy",
+    "spectrometry",
+    "chromatography",
 )
 
 
@@ -526,6 +562,25 @@ def parse_research_intent(
 
     methods = [name for name in _METHODS if name in low]
     for match in re.finditer(
+        r"\b(?:by|using|with)\s+([a-z][a-z0-9\-]*(?:\s+[a-z][a-z0-9\-]*){0,3})",
+        low,
+    ):
+        phrase = _clean_method_phrase(match.group(1))
+        if phrase and phrase not in methods and any(
+            token in phrase
+            for token in (
+                "voltammetry",
+                "fluorescence",
+                "spectroscopy",
+                "spectrometry",
+                "chromatography",
+                "potentiometry",
+                "colorimetry",
+                "colorimetric",
+            )
+        ):
+            methods.append(phrase)
+    for match in re.finditer(
         r"\b([a-z][a-z0-9-]+(?:\s+[a-z][a-z0-9-]+){0,2}\s+"
         r"(?:detection|filtering|regression|calibration|subtraction|estimation))\b",
         low,
@@ -623,7 +678,25 @@ def _sample_terms(text: str) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     low = (text or "").lower()
-    for sample in ("water", "soil", "air", "canopy", "leaf", "blood", "skin"):
+    for sample in (
+        "water",
+        "soil",
+        "air",
+        "canopy",
+        "leaf",
+        "blood",
+        "skin",
+        "stormwater",
+        "stream",
+        "streams",
+        "river",
+        "rivers",
+        "lake",
+        "lakes",
+        "wetland",
+        "wastewater",
+        "saliva",
+    ):
         if re.search(rf"\b{sample}\b", low) and sample not in seen:
             seen.add(sample)
             found.append(sample)
@@ -644,8 +717,171 @@ def _sample_terms(text: str) -> list[str]:
     return found
 
 
+def _modality_terms(intent: ResearchIntent) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    blob = (
+        f"{intent.problem_statement} {' '.join(intent.search_terms)} "
+        f"{' '.join(intent.sensors_or_technologies)} {' '.join(intent.methods_named)}"
+    ).lower()
+    for term in list(intent.sensors_or_technologies) + list(intent.search_terms) + list(_MODALITY_TERMS):
+        key = term.lower().strip()
+        if key in seen or key not in _MODALITY_TERMS:
+            continue
+        if re.search(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])", blob) or key in {
+            item.lower() for item in intent.sensors_or_technologies
+        }:
+            seen.add(key)
+            found.append(key)
+    compact: list[str] = []
+    present = set(found)
+    for term in found:
+        if term == "smartphone" and "smartphone-based" in present:
+            continue
+        if term in {"imaging", "imagery"} and present & {
+            "photographs",
+            "photography",
+            "camera",
+            "hyperspectral",
+        }:
+            continue
+        if term == "photographs" and "photography" in present:
+            continue
+        compact.append(term)
+    return compact
+
+
+def _query_modality_terms(intent: ResearchIntent) -> list[str]:
+    """Keep one instrument, one imaging word, and one assay so queries stay searchable."""
+    present = set(_modality_terms(intent))
+    chosen: list[str] = []
+    if "uav" in present or "drone" in present:
+        chosen.append("uav" if "uav" in present else "drone")
+    if "ppg" in present:
+        chosen.append("ppg")
+    if "smartphone" in present or "smartphone-based" in present:
+        chosen.append("smartphone")
+    elif "camera" in present:
+        chosen.append("camera")
+    if "hyperspectral" in present:
+        chosen.append("hyperspectral")
+    elif present & {"photography", "photographs", "imaging", "imagery"}:
+        # Providers index "imaging" more reliably than the student's photograph wording.
+        chosen.append("imaging")
+    elif "reflectance" in present:
+        chosen.append("reflectance")
+    if "wearable" in present and "wearable" not in chosen:
+        chosen.append("wearable")
+    for assay in (
+        "colorimetric",
+        "voltammetry",
+        "fluorescence",
+        "spectroscopy",
+        "spectrometry",
+        "chromatography",
+    ):
+        if assay in present and assay not in chosen:
+            chosen.append(assay)
+    return chosen
+
+
+def target_acronym(phrase: str) -> str:
+    """Initialism for a multi-word target. Short or two-word phrases stay unused."""
+    words = [
+        word
+        for word in re.findall(r"[a-z0-9]+", (phrase or "").lower().replace("-", " "))
+        if len(word) >= 3 and word not in _STOP and word not in _GENERIC_DESCRIPTORS
+    ]
+    if len(words) < 3:
+        return ""
+    acronym = "".join(word[0] for word in words)
+    return acronym if len(acronym) >= 3 else ""
+
+
+def _query_tokens_from_intent(
+    intent: ResearchIntent,
+    *,
+    include_sample: bool,
+    medium_only: bool = False,
+) -> str:
+    blob = f"{intent.problem_statement} {' '.join(intent.search_terms)}"
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def _add(token: str) -> None:
+        key = token.lower().strip()
+        if len(key) < 2 or key in seen:
+            return
+        # "camera" is also ordinary coaching vocabulary, but a named camera is a
+        # measurement setup and must stay in the search query.
+        if key in _STOP and key not in _MODALITY_TERMS and key not in {"imaging", "photographs", "photography"}:
+            return
+        seen.add(key)
+        tokens.append(key)
+
+    for target in sorted(_intent_targets(intent), key=lambda item: (-len(item), item)):
+        for token in re.findall(r"[a-z0-9\-]{2,}", target.replace("_", " ")):
+            _add(token)
+    if re.search(r"\bconcentrations?\b", blob):
+        _add("concentration")
+    if include_sample:
+        for sample in _sample_terms(blob):
+            if medium_only and sample not in _MEDIUM_SAMPLES:
+                continue
+            _add(sample)
+    for term in _query_modality_terms(intent):
+        _add(term)
+    for method in intent.methods_named:
+        if any(
+            marker in method
+            for marker in (
+                "voltammetry",
+                "fluorescence",
+                "spectroscopy",
+                "spectrometry",
+                "chromatography",
+                "colorimetr",
+            )
+        ):
+            for token in method.split():
+                _add(token)
+    return " ".join(tokens[:10]).strip()
+
+
+_MEDIUM_SAMPLES = frozenset(
+    {
+        "water",
+        "soil",
+        "air",
+        "blood",
+        "skin",
+        "canopy",
+        "leaf",
+        "stormwater",
+        "wastewater",
+        "biofilm",
+    }
+)
+
+
+def recall_search_query(intent: ResearchIntent) -> str:
+    """Target, sample medium, and named modality.
+
+    Site words such as a field name can hide papers. The medium stays, because
+    dropping it returns papers about the same instrument and a different matrix.
+    """
+    return _query_tokens_from_intent(intent, include_sample=True, medium_only=True)
+
+
+def focused_search_query(intent: ResearchIntent) -> str:
+    """Target, sample, and named modality. Extra analysis words must not crowd this query."""
+    focused = _query_tokens_from_intent(intent, include_sample=True)
+    return focused or recall_search_query(intent)
+
+
 def scientific_query_core(intent: ResearchIntent) -> str:
     """Lead query: target, sample, measurement principle, and analysis method."""
+    focused = focused_search_query(intent)
     blob = f"{intent.problem_statement} {' '.join(intent.search_terms)} {' '.join(intent.methods_named)}"
     tokens: list[str] = []
     seen: set[str] = set()
@@ -664,34 +900,15 @@ def scientific_query_core(intent: ResearchIntent) -> str:
         seen.add(key)
         tokens.append(key)
 
-    for target in sorted(_intent_targets(intent), key=lambda item: (-len(item), item)):
-        for token in re.findall(r"[a-z0-9\-]{3,}", target.replace("_", " ")):
-            _add(token)
+    for token in focused.split():
+        _add(token)
     for sample in _sample_terms(blob):
         _add(sample)
     # Named instruments and measurement principles must stay in the lead query.
     # "hyperspectral" and "uav" are not measurement verbs, but dropping them
     # sends retrieval to the sample alone.
-    for term in intent.search_terms + intent.sensors_or_technologies:
-        key = term.lower()
-        if key in {
-            "smartphone",
-            "smartphone-based",
-            "camera",
-            "photographs",
-            "photography",
-            "colorimetric",
-            "reflectance",
-            "hyperspectral",
-            "imagery",
-            "imaging",
-            "uav",
-            "drone",
-            "rgb",
-            "ppg",
-            "spectroscopic",
-        }:
-            _add(key)
+    for term in _query_modality_terms(intent):
+        _add(term)
     for phrase in _scientific_phrases(blob):
         for token in re.findall(r"[a-z0-9\-]{3,}", phrase.lower()):
             _add(token)
@@ -708,18 +925,29 @@ def scientific_query_core(intent: ResearchIntent) -> str:
             if len(tokens) >= 8:
                 break
     core = " ".join(tokens[:10]).strip()
-    return core or " ".join(intent.search_terms[:8]).strip()
+    return core or focused or " ".join(intent.search_terms[:8]).strip()
 
 
 def plan_search_queries(intent: ResearchIntent) -> list[str]:
     """Search variations from the scientific ask, not the student preamble."""
+    focused = focused_search_query(intent)
+    recall = recall_search_query(intent)
     core = scientific_query_core(intent)
     sensors = " ".join(intent.sensors_or_technologies[:6]).strip()
     methods = " ".join(intent.methods_named[:4]).strip()
     terms = " ".join(intent.search_terms[:10]).strip()
-    # Target and method queries first so the fetch budget is not spent on framing.
+    synonym = ""
+    acronyms = [target_acronym(target) for target in _intent_targets(intent)]
+    acronyms = [item for item in acronyms if item]
+    if acronyms and recall:
+        synonym = f"{' '.join(acronyms)} {' '.join(_query_modality_terms(intent))}".strip()
+    # Precision first, then a target-plus-modality recall query. The acronym
+    # query stays later so it cannot crowd the first provider calls.
     queries = [
+        focused or core,
+        recall,
         core,
+        synonym,
         f"{sensors} {core}".strip() if sensors else "",
         f"{core} {methods}".strip() if methods else f"{core} methods".strip(),
         f"{core} evaluation accuracy".strip(),

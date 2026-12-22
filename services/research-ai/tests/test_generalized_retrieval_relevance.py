@@ -7,6 +7,7 @@ topic name.
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -123,6 +124,12 @@ class RelevanceTests(unittest.TestCase):
         self.assertFalse(paper_passes_topic_gate(OFF_TOPIC, intent))
         self.assertEqual(classify_relevance(OFF_TOPIC, intent), "irrelevant")
         self.assertEqual(classify_relevance(NITRATE_PAPER, intent), "direct")
+        smartphone_only = {
+            "title": "Smartphone image processing estimates nitrate concentration in water",
+            "abstract": "A smartphone camera estimates nitrate concentration in water samples.",
+            "doi": "10.1000/nitrate.phone",
+        }
+        self.assertEqual(classify_relevance(smartphone_only, intent), "direct")
 
     def test_unfamiliar_topic_keeps_its_own_direct_paper(self) -> None:
         intent = parse_research_intent(ANTHOCYANIN_PROMPT)
@@ -293,6 +300,7 @@ class RelevanceTests(unittest.TestCase):
         self.assertIn("carbon", first)
         self.assertIn("hyperspectral", first)
         self.assertIn("uav", first)
+        self.assertNotIn("ridge", first)
         ppg = (
             "I want to develop a low-cost wearable wrist PPG heart-rate estimation "
             "system for walking and jogging. Improve accuracy under motion artefacts."
@@ -455,7 +463,10 @@ class ReportContractTests(unittest.TestCase):
                 {
                     "name": "Colorimetric nitrate measurements in agricultural water",
                     "url": "https://zenodo.org/records/nitrate-water",
-                    "description": "Nitrate concentration measured with colorimetric water assays.",
+                    "description": (
+                        "Smartphone photographs of colorimetric test strips labeled with "
+                        "nitrate concentration in agricultural water."
+                    ),
                 },
                 {
                     "name": "Expedition spectrophotometry tables",
@@ -469,7 +480,8 @@ class ReportContractTests(unittest.TestCase):
         set_dataset_record_fetcher(fetcher)
         records = lookup_dataset_records(intent)
         urls = [record["url"] for record in records]
-        self.assertEqual(urls, ["https://zenodo.org/records/nitrate-water"])
+        self.assertIn("https://zenodo.org/records/nitrate-water", urls)
+        self.assertNotIn("https://zenodo.org/records/ml-vision", urls)
         rendered = render_verified_datasets(intent)
         self.assertIn("records/nitrate-water", rendered)
         self.assertNotIn("records/ml-vision", rendered)
@@ -724,6 +736,383 @@ class DatasetSecurityTests(unittest.TestCase):
             dataset_module._live_dataset_lookup_enabled = original_live
         self.assertEqual(calls["n"], 2)
         self.assertEqual(recovered[0]["url"], "https://zenodo.org/records/12345")
+
+
+PPG_WRIST_PROMPT = (
+    "I want to develop a low-cost wearable wrist PPG heart-rate estimation "
+    "system for walking and jogging. Improve accuracy under motion artefacts."
+)
+DOC_PROMPT = (
+    "I'm a master's student in environmental chemistry. I want to estimate "
+    "dissolved organic carbon in peatland streams using UAV hyperspectral "
+    "imagery and ridge regression. Include literature, datasets, and novelty."
+)
+ZINC_PROMPT = (
+    "I want to measure dissolved zinc in stormwater by anodic stripping "
+    "voltammetry. Include literature and datasets."
+)
+CHLOROPHYLL_PROMPT = (
+    "Estimate leaf chlorophyll from canopy reflectance with a cheap camera."
+)
+
+
+class RetrievalBlockerTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_dataset_record_fetcher(None)
+
+    def test_focused_query_keeps_target_and_modality_without_crowding(self) -> None:
+        from app.research_intent import focused_search_query
+
+        intent = parse_research_intent(DOC_PROMPT)
+        focused = focused_search_query(intent).lower()
+        self.assertIn("dissolved", focused)
+        self.assertIn("carbon", focused)
+        self.assertIn("hyperspectral", focused)
+        self.assertIn("uav", focused)
+        self.assertNotIn("ridge", focused)
+        self.assertNotIn(" doc ", f" {focused} ")
+        first = _search_queries(DOC_PROMPT)[0].lower()
+        self.assertIn("carbon", first)
+        self.assertTrue("hyperspectral" in first or "uav" in first)
+        self.assertTrue(
+            any(
+                "dissolved organic carbon" in query.lower()
+                and "hyperspectral" in query.lower()
+                and "peatland" not in query.lower()
+                for query in _search_queries(DOC_PROMPT)
+            )
+        )
+
+    def test_doc_acronym_and_retrieval_wording_can_be_direct(self) -> None:
+        intent = parse_research_intent(DOC_PROMPT)
+        retrieval = {
+            "title": "Remote retrieval of dissolved organic carbon in rivers using a hyperspectral drone system",
+            "abstract": (
+                "A UAV hyperspectral drone retrieves dissolved organic carbon (DOC) "
+                "concentration in river water."
+            ),
+            "doi": "10.1000/doc.retrieval",
+        }
+        acronym = {
+            "title": "UAV hyperspectral mapping of DOC in inland waters",
+            "abstract": (
+                "Hyperspectral UAV imagery estimates DOC concentration in inland waters."
+            ),
+            "doi": "10.1000/doc.acronym",
+        }
+        peat_stock = {
+            "title": "Carbon stock of a degraded peatland",
+            "abstract": "Peatlands store carbon and act as carbon sinks.",
+            "doi": "10.1000/doc.stock2",
+        }
+        cdom_only = {
+            "title": "Estimating chromophoric dissolved organic matter with satellite hyperspectral sensing",
+            "abstract": "Satellite hyperspectral sensing estimates CDOM in coastal waters.",
+            "doi": "10.1000/doc.cdom",
+        }
+        self.assertEqual(classify_relevance(retrieval, intent), "direct")
+        self.assertEqual(classify_relevance(acronym, intent), "direct")
+        self.assertNotEqual(classify_relevance(peat_stock, intent), "direct")
+        self.assertNotEqual(classify_relevance(cdom_only, intent), "direct")
+        ranked = _rank_and_trim(
+            [retrieval, acronym, peat_stock, cdom_only, OFF_TOPIC],
+            limit=8,
+            query=DOC_PROMPT,
+        )
+        titles = [paper.get("title") for paper in ranked]
+        self.assertIn(retrieval["title"], titles)
+        self.assertNotIn(peat_stock["title"], titles)
+        self.assertNotIn(cdom_only["title"], titles)
+        self.assertNotIn(OFF_TOPIC["title"], titles)
+
+    def test_zinc_fluorescence_is_not_direct_for_a_voltammetry_question(self) -> None:
+        intent = parse_research_intent(ZINC_PROMPT)
+        self.assertNotIn("voltammetry", intent_targets(intent))
+        fluorescence = {
+            "title": "Portable fluorescence probe for dissolved zinc in stormwater",
+            "abstract": (
+                "A portable fluorescence probe measures dissolved zinc concentration "
+                "in stormwater samples."
+            ),
+            "doi": "10.1000/zn.fluor2",
+        }
+        voltammetry = {
+            "title": "Anodic stripping voltammetry of dissolved zinc in stormwater",
+            "abstract": (
+                "Anodic stripping voltammetry measures dissolved zinc concentration "
+                "in stormwater samples."
+            ),
+            "doi": "10.1000/zn.asv2",
+        }
+        blood = {
+            "title": "Determination of zinc in blood by anodic stripping voltammetry",
+            "abstract": (
+                "Anodic stripping voltammetry measures zinc concentration in blood samples."
+            ),
+            "doi": "10.1000/zn.blood",
+        }
+        self.assertNotEqual(classify_relevance(fluorescence, intent), "direct")
+        self.assertNotEqual(classify_relevance(blood, intent), "direct")
+        self.assertEqual(classify_relevance(voltammetry, intent), "direct")
+        ranked = _rank_and_trim([fluorescence, blood, voltammetry], limit=8, query=ZINC_PROMPT)
+        titles = [paper.get("title") for paper in ranked]
+        self.assertEqual(titles, [voltammetry["title"]])
+
+    def test_ppgdalia_matches_from_metadata_not_from_the_nickname(self) -> None:
+        intent = parse_research_intent(PPG_WRIST_PROMPT)
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            self.assertTrue("heart" in query or "ppg" in query)
+            return [
+                {
+                    "name": "PPGDalia Dataset",
+                    "url": "https://zenodo.org/records/3902728",
+                    "description": (
+                        "This dataset is created from the publicly available PPG-DaLiA "
+                        "dataset for PPG-based heart rate estimation. This multimodal "
+                        "dataset features physiological and motion data, recorded from "
+                        "both a wrist- and a chest-worn device, of 15 subjects."
+                    ),
+                    "labels": "time series, regression",
+                    "resource_type": "dataset",
+                },
+                {
+                    "name": "PPGDalia",
+                    "url": "https://zenodo.org/records/18485135",
+                    "description": "",
+                    "labels": "time series, regression",
+                    "resource_type": "dataset",
+                },
+                {
+                    "name": "HeartRate PPG Archive",
+                    "url": "https://zenodo.org/records/111",
+                    "description": "Collider event counts from a particle physics run.",
+                    "labels": "physics",
+                    "resource_type": "dataset",
+                },
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        records = lookup_dataset_records(intent)
+        urls = [record["url"] for record in records]
+        self.assertEqual(urls, ["https://zenodo.org/records/3902728"])
+        rendered = render_verified_datasets(intent)
+        self.assertIn("records/3902728", rendered)
+        self.assertIn("[status=verified_record", rendered)
+        self.assertNotIn("records/18485135", rendered)
+        self.assertNotIn("records/111", rendered)
+        self.assertNotIn("independently verified", rendered.lower())
+
+    def test_dataset_title_without_the_target_keyword_can_still_match(self) -> None:
+        intent = parse_research_intent(CHLOROPHYLL_PROMPT)
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            return [
+                {
+                    "name": "CanopyCam-A field records",
+                    "url": "https://zenodo.org/records/222",
+                    "description": (
+                        "Canopy photographs and reflectance spectra labeled with leaf "
+                        "chlorophyll concentration."
+                    ),
+                    "labels": "chlorophyll, canopy, camera",
+                    "resource_type": "dataset",
+                },
+                {
+                    "name": "Chlorophyll lookalike tables",
+                    "url": "https://zenodo.org/records/333",
+                    "description": "Unrelated soil moisture logger exports.",
+                    "labels": "soil",
+                    "resource_type": "dataset",
+                },
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        records = lookup_dataset_records(intent)
+        self.assertEqual([record["url"] for record in records], ["https://zenodo.org/records/222"])
+
+    def test_empty_and_failed_retrieval_do_not_fabricate_evidence(self) -> None:
+        ranked = _rank_and_trim([], limit=8, query=DOC_PROMPT)
+        self.assertEqual(ranked, [])
+        intent = parse_research_intent(DOC_PROMPT)
+        rendered = apply_deterministic_facts(
+            "## Existing literature\n\n"
+            "| Paper | DOI |\n| --- | --- |\n| Invented DOC network | 10.9999/fake.doc |\n",
+            intent,
+            ranked,
+        )
+        self.assertIn("Directly relevant literature was not retrieved", rendered)
+        self.assertNotIn("Invented DOC network", rendered)
+        self.assertNotIn("10.9999/fake.doc", rendered)
+        datasets = render_verified_datasets(intent)
+        self.assertIn("No suitable verified dataset record was found.", datasets)
+        self.assertNotIn("[status=verified_record]", datasets)
+
+    def test_synonym_query_stays_on_an_unfamiliar_multiword_target(self) -> None:
+        prompt = (
+            "Estimate extracellular polymeric substances from biofilm photographs "
+            "using a cheap camera."
+        )
+        intent = parse_research_intent(prompt)
+        queries = " ".join(_search_queries(prompt)).lower()
+        self.assertIn("polymeric", queries)
+        self.assertNotIn("nitrate", queries)
+        self.assertNotIn("heart rate", queries)
+        paper = {
+            "title": "Camera estimation of extracellular polymeric substances in biofilms",
+            "abstract": (
+                "Biofilm photographs estimate extracellular polymeric substances (EPS) "
+                "from a cheap camera."
+            ),
+            "doi": "10.1000/eps.1",
+        }
+        acronym = {
+            "title": "Camera mapping of EPS in biofilm photographs",
+            "abstract": "A cheap camera estimates EPS concentration from biofilm photographs.",
+            "doi": "10.1000/eps.2",
+        }
+        other = {
+            "title": "Nitrate concentration from smartphone photographs",
+            "abstract": "Smartphone photographs estimate nitrate concentration in water.",
+            "doi": "10.1000/eps.3",
+        }
+        self.assertEqual(classify_relevance(paper, intent), "direct")
+        self.assertEqual(classify_relevance(acronym, intent), "direct")
+        self.assertNotEqual(classify_relevance(other, intent), "direct")
+
+    def test_named_imaging_setup_is_not_satisfied_by_a_generic_image_mention(self) -> None:
+        intent = parse_research_intent(DOC_PROMPT)
+        generic_image = {
+            "title": "Dissolved organic carbon in peatland streams",
+            "abstract": (
+                "Dissolved organic carbon was measured in peatland streams. "
+                "Site images were archived with the chemistry table."
+            ),
+            "doi": "10.1000/doc.images",
+        }
+        hyperspectral = {
+            "title": "UAV hyperspectral retrieval of dissolved organic carbon in streams",
+            "abstract": (
+                "UAV hyperspectral imagery retrieves dissolved organic carbon in streams."
+            ),
+            "doi": "10.1000/doc.uav",
+        }
+        self.assertNotEqual(classify_relevance(generic_image, intent), "direct")
+        self.assertEqual(classify_relevance(hyperspectral, intent), "direct")
+
+    def test_lab_or_other_matrix_nitrate_papers_are_not_direct_smartphone_evidence(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+        lab = {
+            "title": "Colorimetric determination of nitrate in water",
+            "abstract": "A laboratory colorimetric method measures nitrate concentration in water.",
+            "doi": "10.1000/nitrate.lab",
+        }
+        soil = {
+            "title": "Smartphone imaging measurement of nitrate in soil samples",
+            "abstract": "A smartphone imaging device estimates nitrate concentration in soil samples.",
+            "doi": "10.1000/nitrate.soil",
+        }
+        saliva = {
+            "title": "Repurposing water analysis nitrate test strips for salivary diagnostics",
+            "abstract": (
+                "Smartphone photographs of colorimetric nitrate strips were used for saliva."
+            ),
+            "doi": "10.1000/nitrate.saliva",
+        }
+        phone = {
+            "title": "Smartphone imaging estimates nitrate concentration in water",
+            "abstract": (
+                "Smartphone photographs of colorimetric strips estimate nitrate in water."
+            ),
+            "doi": "10.1000/nitrate.phone2",
+        }
+        self.assertNotEqual(classify_relevance(lab, intent), "direct")
+        self.assertNotEqual(classify_relevance(soil, intent), "direct")
+        self.assertNotEqual(classify_relevance(saliva, intent), "direct")
+        self.assertEqual(classify_relevance(phone, intent), "direct")
+        uv = {
+            "title": "Water quality assessment using a portable UV optical absorbance nitrate sensor with a smartphone camera",
+            "abstract": (
+                "A smartphone camera reads a UV optical absorbance nitrate sensor in water."
+            ),
+            "doi": "10.1000/nitrate.uv",
+        }
+        self.assertNotEqual(classify_relevance(uv, intent), "direct")
+        first = _search_queries(NITRATE_PROMPT)[0].lower()
+        self.assertIn("nitrate", first)
+        self.assertIn("smartphone", first)
+        self.assertIn("imaging", first)
+        anth_first = _search_queries(ANTHOCYANIN_PROMPT)[0].lower()
+        self.assertIn("camera", anth_first)
+        self.assertIn("anthocyanin", anth_first)
+        self.assertNotIn("smartphone-based", first)
+        index_proxy = {
+            "title": "Anthocyanin accumulation under light stress",
+            "abstract": (
+                "Canopy photographs were collected with a cheap camera. We used "
+                "multispectral imaging to estimate anthocyanin through the normalized "
+                "difference anthocyanin index."
+            ),
+            "doi": "10.1000/anth.indexproxy",
+        }
+        anth = parse_research_intent(ANTHOCYANIN_PROMPT)
+        self.assertNotEqual(classify_relevance(index_proxy, anth), "direct")
+        self.assertNotIn("substance", intent_targets(parse_research_intent(
+            "Estimate extracellular polymeric substances from biofilm photographs using a cheap camera."
+        )))
+
+    def test_html_dataset_description_still_matches_the_asked_target(self) -> None:
+        intent = parse_research_intent(CHLOROPHYLL_PROMPT)
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            return [
+                {
+                    "name": "CanopyCam-B field records",
+                    "url": "https://zenodo.org/records/444",
+                    "description": (
+                        "<p>Canopy photographs and reflectance spectra labeled with "
+                        "leaf chlorophyll concentration.</p>"
+                    ),
+                    "labels": "chlorophyll, canopy, camera",
+                    "resource_type": "dataset",
+                }
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        records = lookup_dataset_records(intent)
+        self.assertEqual([record["url"] for record in records], ["https://zenodo.org/records/444"])
+        rendered = render_verified_datasets(intent)
+        self.assertNotIn("<p>", rendered)
+        self.assertNotIn("\\<p\\>", rendered)
+
+    def test_ph_still_does_not_match_phosphate(self) -> None:
+        prompt = "Monitor hostel drinking-water tank turbidity and pH with a cheap sensor."
+        intent = parse_research_intent(prompt)
+        phosphate = {
+            "title": "Phosphate sensors for hostel drinking water",
+            "abstract": "We measure phosphate in hostel drinking-water tanks with a cheap sensor.",
+            "doi": "10.1000/ph.phosphate2",
+        }
+        self.assertNotEqual(classify_relevance(phosphate, intent), "direct")
+
+
+class LivePipelineTests(unittest.TestCase):
+    def test_live_doc_and_dataset_lookup_when_enabled(self) -> None:
+        if os.getenv("RUN_LIVE_RETRIEVAL", "").strip() not in {"1", "true", "yes"}:
+            self.skipTest("live retrieval is opt-in")
+        from app.academic_hooks import search_literature
+        from app.datasets import lookup_dataset_records
+
+        papers = search_literature(DOC_PROMPT, limit=8)
+        intent = parse_research_intent(DOC_PROMPT)
+        for paper in papers:
+            self.assertEqual(classify_relevance(paper, intent), "direct")
+            blob = f"{paper.get('title') or ''} {paper.get('abstract') or ''}".lower()
+            self.assertTrue("dissolved organic carbon" in blob or " doc" in f" {blob}")
+        records = lookup_dataset_records(parse_research_intent(PPG_WRIST_PROMPT))
+        for record in records:
+            self.assertEqual(record.get("verification_status"), "verified_record")
+            self.assertTrue(str(record.get("url") or "").startswith("https://zenodo.org/records/"))
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel
 
-from .research_intent import ResearchIntent, scientific_query_core
+from .research_intent import ResearchIntent, focused_search_query, scientific_query_core
 
 
 class DatasetEntry(BaseModel):
@@ -182,30 +182,87 @@ def _http_json(url: str, timeout: float = 4.0) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _record_matches(intent: ResearchIntent, title: str, description: str) -> bool:
-    """A verified record must mention the asked measurement target when one exists."""
+def _plain_metadata(value: object) -> str:
+    text = html.unescape(str(value or ""))
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _record_matches(
+    intent: ResearchIntent,
+    title: str,
+    description: str,
+    labels: str = "",
+) -> bool:
+    """Match a record from its metadata. The title does not have to repeat the target."""
     from .doi_verify import intent_targets, paper_mentions_target
 
-    blob = f"{title} {description}".lower()
+    title_text = _plain_metadata(title)
+    description_text = _plain_metadata(description)
+    label_text = _plain_metadata(labels)
+    blob = f"{title_text} {description_text} {label_text}".lower()
     targets = intent_targets(intent)
     if targets:
-        # A passing mention in a long description is not a verified record of that target.
-        if not paper_mentions_target({"title": title, "abstract": ""}, targets):
+        # Discovery can use the name. Verification needs the target in metadata
+        # or documentation, not a guess from a dataset nickname.
+        if not (description_text or label_text):
             return False
-        from .doi_verify import _measurement_context_terms
+        if not paper_mentions_target(
+            {"title": title_text, "abstract": f"{description_text} {label_text}"},
+            targets,
+        ):
+            return False
+        from .doi_verify import (
+            _asked_method_families,
+            _measurement_context_terms,
+            _method_families_in,
+            _paper_matches_asked_method,
+        )
 
+        if not _paper_matches_asked_method(
+            {"title": title_text, "abstract": f"{description_text} {label_text}"},
+            intent,
+        ):
+            asked = _asked_method_families(intent)
+            found = _method_families_in(blob)
+            if asked and (not found or asked.isdisjoint(found)):
+                return False
         context = _measurement_context_terms(intent)
         if not context:
             return True
-        blob = f"{title} {description}".lower()
         from .doi_verify import _SETUP_TERMS, _term_in_blob
 
         setup = [term for term in context if term in _SETUP_TERMS]
-        # A named measurement setup is required. The sample alone is not enough:
-        # a peatland water-chemistry table is not a hyperspectral imaging record.
+        imaging = [
+            term
+            for term in setup
+            if term
+            in {
+                "smartphone",
+                "smartphone-based",
+                "camera",
+                "cameras",
+                "photographs",
+                "photography",
+                "reflectance",
+                "hyperspectral",
+                "imagery",
+                "imaging",
+                "uav",
+                "drone",
+                "rgb",
+                "ppg",
+            }
+        ]
+        # A named imaging or sensing setup is required. A lab colorimetric assay
+        # is not a smartphone imaging record, and the sample alone is not enough.
+        if imaging:
+            # Generic "image" wording is not enough for a named UAV or
+            # hyperspectral record. Camera and photograph asks may still match images.
+            return any(_term_in_blob(term, blob) for term in imaging)
         if setup:
             return any(_term_in_blob(term, blob) for term in setup)
-        return any(term in blob for term in context)
+        return any(_term_in_blob(term, blob) or term in blob for term in context)
     core = scientific_query_core(intent).lower().split()
     needles = [
         term
@@ -244,7 +301,7 @@ def _zenodo_records(query: str) -> list[dict[str, Any]] | None:
         # Zenodo also hosts papers and software. Those are not dataset records.
         if kind != "dataset":
             continue
-        description = html.unescape(str(meta.get("description") or ""))
+        description = _plain_metadata(meta.get("description") or "")
         keywords = meta.get("keywords") or []
         if not isinstance(keywords, list):
             keywords = [keywords]
@@ -271,7 +328,8 @@ def _zenodo_records(query: str) -> list[dict[str, Any]] | None:
                 "doi": doi,
                 "license": license_id,
                 "authors": ", ".join(authors),
-                "description": description[:400],
+                "description": description,
+                "description_full": description,
                 "labels": ", ".join(str(item) for item in keywords[:6]),
                 "resource_type": kind,
                 "verification_status": "retrieved",
@@ -299,10 +357,15 @@ def _checked_record(intent: ResearchIntent, record: dict[str, Any]) -> dict[str,
     kind = str(record.get("resource_type") or "").strip().lower()
     if kind and kind != "dataset":
         return None
-    if not _record_matches(intent, name, str(record.get("description") or "")):
+    description = _plain_metadata(record.get("description_full") or record.get("description") or "")
+    labels = _plain_metadata(record.get("labels") or record.get("keywords") or "")
+    if not _record_matches(intent, name, description, labels):
         return None
     checked = dict(record)
     checked["url"] = url
+    checked["name"] = _plain_metadata(name)
+    checked["description"] = description
+    checked["labels"] = labels
     checked["url_validated"] = True
     checked["metadata_checked"] = True
     # Verification here means the allowlisted record URL and the metadata checks
@@ -313,42 +376,75 @@ def _checked_record(intent: ResearchIntent, record: dict[str, Any]) -> dict[str,
 
 def lookup_dataset_records(intent: ResearchIntent) -> list[dict[str, Any]]:
     """Return record-level matches. Portal roots are never treated as records."""
-    query = scientific_query_core(intent) or " ".join(intent.search_terms[:6])
-    if not query:
+    queries: list[str] = []
+    for candidate in (
+        focused_search_query(intent),
+        scientific_query_core(intent),
+        " ".join(intent.search_terms[:6]),
+    ):
+        key = re.sub(r"\s+", " ", candidate or "").strip()
+        if key and key not in queries:
+            queries.append(key)
+    if not queries:
         return []
-    if query in _RECORD_CACHE:
-        return list(_RECORD_CACHE[query])
+    cache_key = " || ".join(queries)
+    if cache_key in _RECORD_CACHE:
+        return list(_RECORD_CACHE[cache_key])
     failed = False
+    found: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    def _absorb(rows: list[dict[str, Any]]) -> None:
+        for record in rows:
+            if not isinstance(record, dict):
+                continue
+            url = str(record.get("url") or "")
+            if url and url in seen_urls:
+                continue
+            if url:
+                seen_urls.add(url)
+            found.append(record)
+
     if _RECORD_FETCHER is not None:
         try:
-            found = list(_RECORD_FETCHER(query) or [])
+            _absorb(list(_RECORD_FETCHER(queries[0]) or []))
         except Exception:
             failed = True
-            found = []
     elif _live_dataset_lookup_enabled():
-        fetched = _zenodo_records(query)
-        if fetched is None:
-            failed = True
-            found = []
-        else:
-            found = fetched
-    else:
-        found = []
+        any_success = False
+        for index, query in enumerate(queries[:2]):
+            fetched = _zenodo_records(query)
+            if fetched is None:
+                # A failed first lookup is not "no dataset". Do not hide it
+                # behind a later query in the same call.
+                if index == 0:
+                    failed = True
+                    break
+                continue
+            any_success = True
+            _absorb(fetched)
+            if any(_checked_record(intent, record) for record in found):
+                break
+        if not failed:
+            failed = not any_success
     verified = []
     for record in found:
-        if not isinstance(record, dict):
-            continue
         checked = _checked_record(intent, record)
         if checked is not None:
             verified.append(checked)
     # A timeout or HTTP error is not "no dataset". Do not cache that failure.
     if not failed:
-        _RECORD_CACHE[query] = verified
+        _RECORD_CACHE[cache_key] = verified
     return list(verified)
 
 
 def render_verified_datasets(intent: ResearchIntent) -> str:
-    terms = scientific_query_core(intent) or " ".join(intent.search_terms[:6]) or intent.problem_statement[:80]
+    terms = (
+        focused_search_query(intent)
+        or scientific_query_core(intent)
+        or " ".join(intent.search_terms[:6])
+        or intent.problem_statement[:80]
+    )
     records = lookup_dataset_records(intent)
     lines = [
         "## Dataset sources",

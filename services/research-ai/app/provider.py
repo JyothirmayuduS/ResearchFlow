@@ -557,22 +557,54 @@ def _models_to_try(provider: ProviderId) -> list[str]:
     return models
 
 
-def ensure_request_active() -> None:
-    """Stop new provider work after cancellation or deadline exhaustion."""
+def deadline_exhausted() -> bool:
+    remaining = remaining_budget_sec()
+    return remaining is not None and provider_attempt_timeout() is None
+
+
+def ensure_caller_present() -> None:
+    """A disconnected caller must not receive a saved success."""
     if request_cancelled():
         set_failure_category("client_cancelled")
         raise LiveProviderError("[client_cancelled] client disconnected")
-    remaining = remaining_budget_sec()
-    if remaining is not None and provider_attempt_timeout() is None:
+
+
+def ensure_request_active() -> None:
+    """Stop new provider work after cancellation or deadline exhaustion."""
+    ensure_caller_present()
+    if deadline_exhausted():
         set_failure_category("timeout")
         raise LiveProviderError("[timeout] request deadline exhausted")
 
 
-def request_stopped(exc: BaseException | None = None) -> bool:
+def client_cancelled_stop(exc: BaseException | None = None) -> bool:
     if request_cancelled():
         return True
-    text = str(exc or "").lower()
-    return "[client_cancelled]" in text or "deadline exhausted" in text
+    return "[client_cancelled]" in str(exc or "").lower()
+
+
+def request_stopped(exc: BaseException | None = None) -> bool:
+    if client_cancelled_stop(exc) or deadline_exhausted():
+        return True
+    return "deadline exhausted" in str(exc or "").lower()
+
+
+def _deadline_draft_fallback(
+    draft: dict[str, Any],
+    *,
+    provider: ProviderId,
+    model: str,
+    strategy: str,
+) -> dict[str, Any]:
+    """Return an already usable draft when later debate stages cannot start."""
+    set_failure_category("timeout")
+    _set_live_meta(
+        provider=f"debate:{PROVIDER_SPECS[provider].label}",
+        model=model,
+        orchestration="debate",
+        roles_contributed=f"strategy={strategy};fallback=draft;reason=deadline",
+    )
+    return _normalize_chat_payload(draft)
 
 
 def _invoke_provider_model(
@@ -875,6 +907,11 @@ def _wait_for_drafts(futures: dict[Any, Any]) -> tuple[set[Any], set[Any]]:
     done: set[Any] = set()
     deadline = time.perf_counter() + _debate_collect_timeout()
     while pending:
+        finished = {fut for fut in pending if fut.done()}
+        if finished:
+            done.update(finished)
+            pending -= finished
+            continue
         if request_cancelled():
             break
         remaining = deadline - time.perf_counter()
@@ -884,6 +921,9 @@ def _wait_for_drafts(futures: dict[Any, Any]) -> tuple[set[Any], set[Any]]:
         slice_timeout = min(0.25, remaining)
         finished, pending = wait(pending, timeout=slice_timeout)
         done.update(finished)
+    finished = {fut for fut in pending if fut.done()}
+    done.update(finished)
+    pending -= finished
     return done, pending
 
 
@@ -1406,7 +1446,8 @@ def _collect_parallel_drafts(
                 errors.append(f"{PROVIDER_SPECS[provider].label}: {exc}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    ensure_request_active()
+    # Keep drafts that already finished. A deadline must not discard them.
+    ensure_caller_present()
     return contributions, errors
 
 
@@ -1452,7 +1493,7 @@ def _judge_best_draft(
             if d["id"] == winner_id or d["label"] == winner_id:
                 return d
     except Exception as exc:  # noqa: BLE001
-        if request_stopped(exc):
+        if client_cancelled_stop(exc):
             raise
     return max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
 
@@ -1503,7 +1544,7 @@ def _merge_best_points(
         if _contribution_usable(merged):
             return merged, merge_model, merge_provider
     except Exception as exc:  # noqa: BLE001
-        if request_stopped(exc):
+        if client_cancelled_stop(exc):
             raise
 
     best = max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
@@ -1534,7 +1575,7 @@ def _collect_quality_drafts(
                 [],
             )
         except Exception as exc:  # noqa: BLE001
-            if request_stopped(exc):
+            if client_cancelled_stop(exc):
                 raise
             return [], [str(exc)]
     return _collect_parallel_drafts(system, user, schema_hint, order)
@@ -1564,12 +1605,21 @@ def _llm_json_debate_critique(
     drafts, errors = _collect_quality_drafts(system, user, schema_hint, order)
 
     if not drafts:
+        ensure_request_active()
         raise LiveProviderError(
             "Quality path: no usable drafts. "
             + (" | ".join(errors) if errors else "No providers attempted.")
         )
 
-    ensure_request_active()
+    ensure_caller_present()
+    if deadline_exhausted():
+        chosen = max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
+        return _deadline_draft_fallback(
+            chosen["raw"],
+            provider=chosen["provider"],
+            model=chosen["model"],
+            strategy="critique",
+        )
     judge_provider = _pick_debate_provider(
         preferred=[d["provider"] for d in drafts],
         pin_env="DEBATE_JUDGE_PROVIDER",
@@ -1597,12 +1647,26 @@ def _llm_json_debate_critique(
     if revise_provider is None:
         revise_provider = draft_provider
 
-    ensure_request_active()
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="critique",
+        )
     lit_block, lit_n = _literature_block_for_user(user)
     lit_meta = f";lit={lit_n}" if lit_n else ";lit=0"
 
     # --- Critique ---
-    ensure_request_active()
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="critique",
+        )
     critic_system = (
         "You are a senior research critic for ResearchFlow Idea Analyst. "
         "Apply a Claude-level bar. Output critique JSON only — not the student reply.\n"
@@ -1630,7 +1694,7 @@ def _llm_json_debate_critique(
             critic_provider, critic_system, critic_user, CRITIQUE_SCHEMA
         )
     except Exception as exc:  # noqa: BLE001
-        if request_stopped(exc):
+        if client_cancelled_stop(exc):
             raise
         critique_error = redact_secrets(str(exc))[:160]
         _set_live_meta(
@@ -1646,7 +1710,14 @@ def _llm_json_debate_critique(
         return draft_raw
 
     # --- Revise ---
-    ensure_request_active()
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="critique",
+        )
     revise_system = (
         f"{quality_system}\n\n"
         "You are the FINAL strong reviser after critique + literature retrieval. "
@@ -1700,7 +1771,7 @@ def _llm_json_debate_critique(
         )
         return revised
     except Exception as exc:  # noqa: BLE001
-        if request_stopped(exc):
+        if client_cancelled_stop(exc):
             raise
         _set_live_meta(
             provider=f"debate:{PROVIDER_SPECS[draft_provider].label}",
@@ -1734,9 +1805,20 @@ def _llm_json_debate_ensemble(
     quality_system = _quality_system(system)
     drafts, errors = _collect_quality_drafts(system, user, schema_hint, order)
     if not drafts:
+        ensure_request_active()
         raise LiveProviderError(
             "Ensemble path: no usable drafts. "
             + (" | ".join(errors) if errors else "No providers attempted.")
+        )
+
+    ensure_caller_present()
+    if deadline_exhausted():
+        chosen = max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
+        return _deadline_draft_fallback(
+            chosen["raw"],
+            provider=chosen["provider"],
+            model=chosen["model"],
+            strategy="ensemble",
         )
 
     draft_ids = ",".join(d["label"] for d in drafts)
@@ -1767,8 +1849,25 @@ def _llm_json_debate_ensemble(
     if revise_provider is None:
         revise_provider = draft_provider
 
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="ensemble",
+        )
     lit_block, lit_n = _literature_block_for_user(user)
     lit_meta = f";lit={lit_n}" if lit_n else ";lit=0"
+
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="ensemble",
+        )
 
     critic_system = (
         "You are a senior research critic for ResearchFlow Idea Analyst. "
@@ -1798,7 +1897,7 @@ def _llm_json_debate_ensemble(
             critic_provider, critic_system, critic_user, CRITIQUE_SCHEMA
         )
     except Exception as exc:  # noqa: BLE001
-        if request_stopped(exc):
+        if client_cancelled_stop(exc):
             raise
         critique_error = redact_secrets(str(exc))[:160]
         _set_live_meta(
@@ -1828,6 +1927,14 @@ def _llm_json_debate_ensemble(
         "Incorporate keep_points and revision_priorities; remove drop_points. "
         "Clarity for students > brevity."
     )
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="ensemble",
+        )
     revise_user = (
         f"Original student request / context:\n{user}\n\n"
         f"{lit_block}\n\n"
@@ -1866,7 +1973,7 @@ def _llm_json_debate_ensemble(
         )
         return revised
     except Exception as exc:  # noqa: BLE001
-        if request_stopped(exc):
+        if client_cancelled_stop(exc):
             raise
         _set_live_meta(
             provider=f"debate:{PROVIDER_SPECS[draft_provider].label}",
@@ -1937,7 +2044,8 @@ def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str
                 errors.append(f"{PROVIDER_SPECS[provider].label}: {exc}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    ensure_request_active()
+    # Keep drafts that already finished. A deadline must not discard them.
+    ensure_caller_present()
 
     usable: list[dict[str, Any]] = []
     dropped: list[str] = []
@@ -1950,9 +2058,19 @@ def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str
     if not usable and contributions:
         usable = contributions
     if not usable:
+        ensure_request_active()
         raise LiveProviderError(
             "Debate collect failed — no valid provider answers. "
             + (" | ".join(errors) if errors else "No providers attempted.")
+        )
+
+    if deadline_exhausted():
+        best = max(usable, key=lambda d: _draft_heuristic_score(d["raw"]))
+        return _deadline_draft_fallback(
+            best["raw"],
+            provider=best["provider"],
+            model=best["model"],
+            strategy="merge",
         )
 
     if len(usable) == 1:
@@ -2035,6 +2153,9 @@ def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str
         )
         return synthesized
     except Exception as exc:  # noqa: BLE001
+        if client_cancelled_stop(exc):
+            raise
+
         def _size(item: dict[str, Any]) -> int:
             try:
                 return len(json.dumps(item["raw"], ensure_ascii=False))

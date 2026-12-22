@@ -23,6 +23,7 @@ from app.llm import LlmHttpError  # noqa: E402
 from app.main import app  # noqa: E402
 from app.observability import (  # noqa: E402
     begin_request,
+    current_state,
     failure_category,
     fallback_attempts,
     log_ai_event,
@@ -223,6 +224,65 @@ class CancellationTests(unittest.TestCase):
                         _llm_json_debate_critique("sys", "student ask", "schema")
         self.assertIn("client_cancelled", str(ctx.exception))
         self.assertEqual(len(stages), 1)
+
+    def test_deadline_after_usable_draft_returns_the_draft(self) -> None:
+        stages: list[str] = []
+
+        def invoke(provider, model, system, user, schema_hint, key, timeout=90.0):
+            stages.append(model)
+            current_state().deadline_at = time.perf_counter() - 1
+            return {
+                "status": "ok",
+                "output": {
+                    "reply": "Draft reply long enough to be treated as a usable debate answer."
+                },
+            }
+
+        begin_request("rf-deadline-draft")
+        env = {
+            "GROQ_API_KEY": "gsk_test",
+            "GEMINI_API_KEY": "",
+            "OPENROUTER_API_KEY": "",
+            "HF_TOKEN": "",
+            "HUGGINGFACE_API_KEY": "",
+            "AI_MODE": "live",
+            "ORCHESTRATION_MODE": "debate",
+            "DEBATE_STRATEGY": "critique",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch("app.provider._invoke_provider_model", side_effect=invoke):
+                with patch("app.provider.live_cascade_order", return_value=["groq"]):
+                    raw = _llm_json_debate_critique("sys", "student ask", "schema")
+        self.assertEqual(len(stages), 1)
+        self.assertIn("usable debate answer", raw["output"]["reply"])
+        self.assertEqual(failure_category(), "timeout")
+
+    def test_deadline_without_drafts_still_fails(self) -> None:
+        calls: list[str] = []
+
+        def invoke(provider, model, system, user, schema_hint, key, timeout=90.0):
+            calls.append(model)
+            return _ok_reply()
+
+        begin_request("rf-deadline-empty")
+        current_state().deadline_at = time.perf_counter() - 1
+        env = {
+            "GROQ_API_KEY": "gsk_test",
+            "GEMINI_API_KEY": "",
+            "OPENROUTER_API_KEY": "",
+            "HF_TOKEN": "",
+            "HUGGINGFACE_API_KEY": "",
+            "AI_MODE": "live",
+            "ORCHESTRATION_MODE": "debate",
+            "DEBATE_STRATEGY": "critique",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch("app.provider._invoke_provider_model", side_effect=invoke):
+                with patch("app.provider.live_cascade_order", return_value=["groq"]):
+                    with self.assertRaises(LiveProviderError) as ctx:
+                        _llm_json_debate_critique("sys", "student ask", "schema")
+        self.assertIn("deadline exhausted", str(ctx.exception))
+        self.assertEqual(calls, [])
 
 
 class TelemetryAndWorkerTests(unittest.TestCase):

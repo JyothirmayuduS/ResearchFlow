@@ -96,6 +96,8 @@ Latency budgets:
 
 Logs record request id, provider, model, request type, latency, success/failure, failure category, recovered failure categories, fallback attempts, backend completion, and delivery. A successful backend reply logs `success=true` and an empty `failure_category`. Delivery stays `unknown` on FastAPI because the service cannot see whether Next.js saved the reply. They must not include API keys or student research text.
 
+If the FastAPI deadline expires after a usable debate draft already exists, the service returns that draft and does not start judge, critique, or revise. Client cancellation still fails the request and must not be delivered as a saved success. If the deadline expires before any usable draft exists, the request fails with timeout.
+
 ## Manual deploy (not automatic)
 
 1. Set `RESEARCH_AI_SERVICE_TOKEN` on Render if it is missing. Redeploy FastAPI with this Stage 3 code.

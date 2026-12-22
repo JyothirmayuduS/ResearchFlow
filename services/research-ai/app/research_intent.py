@@ -35,7 +35,7 @@ _PANIC = re.compile(
 _NEGATE_TOPIC = re.compile(
     r"\b(?:don'?t|do not|never)\s+(?:turn\s+this\s+into|make\s+this(?:\s+into)?|"
     r"convert\s+this(?:\s+into)?)\s+[^.?!]*[.?!]?"
-    r"|\b(?:i\s+)?(?:don'?t|do not)\s+want\s+to\s+[^.?!]*[.?!]?"
+    r"|\b(?:i\s+)?(?:don'?t|do not)\s+want(?:\s+to)?\s+[^.?!]*[.?!]?"
     r"|\bnot\s+another\s+[^.?!]*[.?!]?",
     re.I,
 )
@@ -487,6 +487,7 @@ def parse_research_intent(
     full = "\n".join(part for part in chunks if part and part.strip())
     low = _norm(full)
     problem = _problem_statement(full)
+    asked = _norm(_strip_openers(full))
     terms = _terms(problem + " " + _strip_openers(full))
 
     sections: list[str] = []
@@ -560,10 +561,10 @@ def parse_research_intent(
         if _tech_mentioned(low, tech) and tech not in sensors:
             sensors.append(tech)
 
-    methods = [name for name in _METHODS if name in low]
+    methods = [name for name in _METHODS if name in asked]
     for match in re.finditer(
         r"\b(?:by|using|with)\s+([a-z][a-z0-9\-]*(?:\s+[a-z][a-z0-9\-]*){0,3})",
-        low,
+        asked,
     ):
         phrase = _clean_method_phrase(match.group(1))
         if phrase and phrase not in methods and any(
@@ -583,7 +584,7 @@ def parse_research_intent(
     for match in re.finditer(
         r"\b([a-z][a-z0-9-]+(?:\s+[a-z][a-z0-9-]+){0,2}\s+"
         r"(?:detection|filtering|regression|calibration|subtraction|estimation))\b",
-        low,
+        asked,
     ):
         phrase = _clean_method_phrase(match.group(1))
         if (
@@ -593,7 +594,7 @@ def parse_research_intent(
             and not phrase.startswith(("heart-rate ", "heart rate "))
         ):
             methods.append(phrase)
-    if "peak detection" in low and "peak detection" not in methods:
+    if "peak detection" in asked and "peak detection" not in methods:
         methods.append("peak detection")
     if not questions and re.search(
         r"\b(?:research problem|research objective|research question|research idea)\b",
@@ -694,7 +695,9 @@ def _sample_terms(text: str) -> list[str]:
         "lake",
         "lakes",
         "wetland",
+        "wetlands",
         "wastewater",
+        "seawater",
         "saliva",
     ):
         if re.search(rf"\b{sample}\b", low) and sample not in seen:
@@ -860,6 +863,29 @@ _MEDIUM_SAMPLES = frozenset(
         "stormwater",
         "wastewater",
         "biofilm",
+        "stream",
+        "streams",
+        "river",
+        "rivers",
+        "lake",
+        "lakes",
+        "wetland",
+        "wetlands",
+        "seawater",
+    }
+)
+
+
+_WATER_BODY_SAMPLES = frozenset(
+    {
+        "stream",
+        "streams",
+        "river",
+        "rivers",
+        "lake",
+        "lakes",
+        "wetland",
+        "wetlands",
     }
 )
 
@@ -869,8 +895,23 @@ def recall_search_query(intent: ResearchIntent) -> str:
 
     Site words such as a field name can hide papers. The medium stays, because
     dropping it returns papers about the same instrument and a different matrix.
+    A named water body stays in the focused query. Recall uses the water medium,
+    because provider search treats the narrower body word as required and then
+    misses papers that describe the same matrix as river water or inland water.
     """
-    return _query_tokens_from_intent(intent, include_sample=True, medium_only=True)
+    query = _query_tokens_from_intent(intent, include_sample=True, medium_only=True)
+    tokens = query.split()
+    if not any(token in _WATER_BODY_SAMPLES for token in tokens):
+        return query
+    rewritten: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        replacement = "water" if token in _WATER_BODY_SAMPLES else token
+        if replacement in seen:
+            continue
+        seen.add(replacement)
+        rewritten.append(replacement)
+    return " ".join(rewritten)
 
 
 def focused_search_query(intent: ResearchIntent) -> str:

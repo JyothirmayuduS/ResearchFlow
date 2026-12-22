@@ -422,6 +422,7 @@ _WATER_SAMPLES = frozenset(
         "lake",
         "lakes",
         "wetland",
+        "wetlands",
         "wastewater",
         "seawater",
     }
@@ -506,7 +507,6 @@ def _asked_method_families(intent: ResearchIntent) -> set[str]:
         " ".join(
             [
                 intent.problem_statement or "",
-                " ".join(intent.search_terms),
                 " ".join(intent.methods_named),
                 " ".join(intent.sensors_or_technologies),
             ]

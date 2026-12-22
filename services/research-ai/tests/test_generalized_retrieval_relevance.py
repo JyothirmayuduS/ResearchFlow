@@ -1085,6 +1085,49 @@ class RetrievalBlockerTests(unittest.TestCase):
         self.assertNotIn("<p>", rendered)
         self.assertNotIn("\\<p\\>", rendered)
 
+    def test_negated_method_is_not_treated_as_the_asked_assay(self) -> None:
+        prompt = (
+            "I want to measure dissolved zinc in stormwater by anodic stripping "
+            "voltammetry. I don't want fluorescence. Include literature."
+        )
+        intent = parse_research_intent(prompt)
+        self.assertNotIn("fluorescence", intent.methods_named)
+        fluorescence = {
+            "title": "Portable fluorescence probe for dissolved zinc in stormwater",
+            "abstract": (
+                "A portable fluorescence probe measures dissolved zinc concentration "
+                "in stormwater samples."
+            ),
+            "doi": "10.1000/zn.fluor3",
+        }
+        voltammetry = {
+            "title": "Anodic stripping voltammetry of dissolved zinc in stormwater",
+            "abstract": (
+                "Anodic stripping voltammetry measures dissolved zinc concentration "
+                "in stormwater samples."
+            ),
+            "doi": "10.1000/zn.asv3",
+        }
+        self.assertNotEqual(classify_relevance(fluorescence, intent), "direct")
+        self.assertEqual(classify_relevance(voltammetry, intent), "direct")
+
+    def test_recall_query_keeps_a_named_water_body(self) -> None:
+        from app.research_intent import recall_search_query
+
+        intent = parse_research_intent(
+            "Estimate dissolved organic carbon in streams using UAV hyperspectral imagery."
+        )
+        from app.research_intent import focused_search_query
+
+        recall = recall_search_query(intent).lower()
+        focused = focused_search_query(intent).lower()
+        self.assertIn("streams", focused)
+        self.assertIn("water", recall)
+        self.assertNotIn("streams", recall)
+        self.assertIn("carbon", recall)
+        self.assertIn("hyperspectral", recall)
+        self.assertTrue("stream" in recall or "water" in recall)
+
     def test_ph_still_does_not_match_phosphate(self) -> None:
         prompt = "Monitor hostel drinking-water tank turbidity and pH with a cheap sensor."
         intent = parse_research_intent(prompt)

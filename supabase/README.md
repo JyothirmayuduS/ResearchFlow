@@ -10,6 +10,7 @@
    - `migrations/20260308000001_stage1_foundation.sql`
    - `migrations/20260308000002_stage2_idea_analyst.sql`
    - `migrations/20261222000003_stage4_rls_isolation.sql`
+   - `migrations/20261222000004_stage4_function_grants.sql`
 3. Confirm tables exist under Table Editor: Stage 1 tables plus `project_inputs`, `idea_runs`, `clarification_items`, `research_briefs`, `research_brief_versions`, `research_question_sets`, `research_question_set_versions`, `research_questions`, `ai_runs`, `approvals`.
 
 Or with the Supabase CLI (after `supabase link --project-ref guczobgfibksxgwjtwjn`):

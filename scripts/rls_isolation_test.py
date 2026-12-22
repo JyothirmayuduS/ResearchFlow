@@ -20,6 +20,7 @@ MIGRATIONS = [
     ROOT / "supabase/migrations/20260308000001_stage1_foundation.sql",
     ROOT / "supabase/migrations/20260308000002_stage2_idea_analyst.sql",
     ROOT / "supabase/migrations/20261222000003_stage4_rls_isolation.sql",
+    ROOT / "supabase/migrations/20261222000004_stage4_function_grants.sql",
 ]
 DB_NAME = os.environ.get("RF_RLS_TEST_DB", "researchflow_rls_test")
 PROTECTED_TABLES = [

@@ -51,20 +51,36 @@ Verified against current code: server actions call `requireUser()`, then rely on
 
 ## Migration
 
-Apply `supabase/migrations/20261222000003_stage4_rls_isolation.sql` after the Stage 1 and Stage 2 migrations. It is additive: no table drops, no RLS disable, existing rows preserved.
+Apply these files after the Stage 1 and Stage 2 migrations. Both are additive: no table drops, no RLS disable, existing rows preserved.
 
-### Manual apply
+- `supabase/migrations/20261222000003_stage4_rls_isolation.sql`
+- `supabase/migrations/20261222000004_stage4_function_grants.sql`
 
-1. Open the Supabase SQL editor for project `guczobgfibksxgwjtwjn`.
-2. Run the Stage 4 migration.
-3. Confirm `user_id` updates on `research_projects` fail.
-4. Confirm a second account cannot select the first account's project.
+### Production apply
 
-Do not apply this from CI or from this PR automatically.
+On 22 December 2026 (IST), both migrations were applied to hosted project `guczobgfibksxgwjtwjn` through the Supabase management API after an explicit request to implement Stage 4 in production.
+
+Recorded hosted migration history after apply:
+
+| Version | Name |
+| --- | --- |
+| `20261222142405` | `stage4_rls_isolation` |
+| `20261222142742` | `stage4_function_grants` |
+
+Post-apply schema checks:
+
+- RLS remained enabled on all 14 protected tables.
+- `is_project_owner` exists as `SECURITY DEFINER` with `search_path=public`.
+- Owner-freeze, profile-lock, actor, and `project_id` reassignment triggers are present.
+- Replaced policies match the Stage 4 migration, including owner-only membership writes and membership-checked audit inserts.
+- Existing research data was preserved: 55 projects, 55 memberships, 193 audit rows, 110 idea runs. Original profiles remain. Dedicated isolation/signup-check accounts were added later for REST tests and are not real research users.
+- After the grant migration, `anon` can no longer execute `is_project_owner`, `is_project_member`, `handle_new_project`, `handle_new_user`, or `rls_auto_enable`. Signup still creates a profile through `supabase_auth_admin`. `set_updated_at` now has `search_path=public`.
+
+The grant migration exists because hosted default privileges still allowed `anon` to `EXECUTE` helper functions after `REVOKE FROM PUBLIC`.
 
 ### Rollback considerations
 
-Rollback is manual. Recreate the previous `projects_update_member`, `members_insert_owner`, `members_delete_owner`, `audit_insert_own`, `idea_runs_insert_member`, and `project_inputs_update_member` policies from the Stage 1/2 migration files. Drop the Stage 4 triggers and functions (`is_project_owner`, owner/profile/actor/`project_id` guards). Leave table data in place. Do not disable RLS during rollback.
+Rollback is manual. Recreate the previous `projects_update_member`, `members_insert_owner`, `members_delete_owner`, `audit_insert_own`, `idea_runs_insert_member`, and `project_inputs_update_member` policies from the Stage 1/2 migration files. Drop the Stage 4 triggers and functions (`is_project_owner`, owner/profile/actor/`project_id` guards). Restore previous function grants if the grant migration is rolled back. Leave table data in place. Do not disable RLS during rollback.
 
 ## Tests
 
@@ -93,7 +109,38 @@ Recorded local results on 22 December 2026 (IST), throwaway Postgres 16:
 | RLS enabled on all protected tables | Confirmed |
 | Unrestricted `USING (true)` policies | None found |
 
-These tests exercise direct SQL as the `authenticated` role with `auth.uid()` set. They do not replace a two-account check against the live Supabase project after the migration is applied.
+These local tests exercise direct SQL as the `authenticated` role with `auth.uid()` set.
+
+### Production two-account REST results
+
+On 22 December 2026 (IST), two dedicated Auth accounts signed up with the public anon key. Isolation checks used those user sessions over PostgREST. The service-role key was not used. Test projects were non-sensitive and deleted afterwards. Passwords are not recorded here.
+
+| Scenario | Result |
+| --- | --- |
+| User A reads and updates own profile `full_name` | Allowed |
+| User B reads or updates User A's profile | Denied |
+| User A self-assigns `faculty` | Denied (`42501`) |
+| User A creates, reads, and updates own project | Allowed |
+| User A creates a project owned by User B | Denied |
+| User B reads, updates, deletes, or takes User A's project | Denied |
+| Owner changes `user_id` through an ordinary update | Denied (`42501`) |
+| User B adds themselves to User A's project | Denied |
+| Owner inserts a second owner membership | Denied |
+| Owner adds a faculty member | Allowed |
+| Authorized faculty member reads the project and Idea Analyst rows | Allowed |
+| Authorized member takes project ownership | Denied (`42501`) |
+| Owner membership row deleted through the API | Denied |
+| Owner removes faculty membership | Allowed |
+| User B loses project access after faculty removal | Confirmed |
+| User B reads or writes User A's Idea Analyst rows | Denied |
+| Idea run `created_by` spoof or `project_id` reassignment | Denied |
+| User A inserts an audit row on own project | Allowed |
+| User B attaches an audit log to User A's project | Denied |
+| Authenticated user updates audit logs | Denied (0 rows) |
+| Anonymous caller reads User A's project | Denied |
+| User A deletes own test project | Allowed |
+
+Production REST suite: 38 checks, 0 failures, both before and after the grant migration. A follow-up grant retest also confirmed signup, project insert/update/delete, and anonymous RPC denial.
 
 Regression on the same change set:
 
@@ -103,12 +150,13 @@ Regression on the same change set:
 
 ## Remaining limitations
 
-- Live production RLS was not re-queried in this change. Supabase MCP was unauthenticated, so hosted policies must be re-checked after the migration is applied with two real accounts.
+- PR #56 is not merged yet, so the live Vercel app still runs the pre-Stage 4 profile form. Saving a profile without changing `role` still works because the trigger only rejects a changed role. A user who tries to self-assign faculty on the old form now gets a database error until the Stage 4 app code is deployed.
 - The app still has no invite UI. Membership rows other than the owner exist only if inserted by an owner or by SQL.
 - Any project member can still write Idea Analyst rows and approve briefs. Faculty-only approval is not implemented.
-- `is_project_member` remains a boolean membership oracle for a guessed UUID.
+- Authenticated callers can still use `is_project_member` / `is_project_owner` as boolean oracles for a guessed UUID. Anonymous execute is revoked by the grant migration.
 - `projects_update_member` still lets any project member update project metadata. Ownership transfer is blocked by trigger, not by making members read-only.
 - Audit inserts with a null `project_id` are still allowed for the signed-in user.
 - Compare endpoint quota abuse, open-redirect `next` handling, and FastAPI hosting are outside this Stage 4 change except where already shipped in PR #55.
 - No storage/PDF isolation exists because uploads are not implemented.
+- Leaked-password protection remains a dashboard Auth setting and was not changed here.
 - Passing automated tests does not mean ResearchFlow is fully secure.

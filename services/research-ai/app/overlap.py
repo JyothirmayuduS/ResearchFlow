@@ -60,7 +60,7 @@ def classify_literature_overlap(claim: str, papers: list[dict[str, Any]] | None)
 
     negated_claim = bool(re.search(r"\b(?:fails?|does not|cannot|inaccurate)\b", blob_low))
     positive_claim = bool(re.search(r"\b(?:accurate|remains accurate|works)\b", claim_low))
-    method_words = {"filter", "filtering", "adaptive", "network", "model", "algorithm", "method"}
+    method_words = {"filter", "filtering", "adaptive"}
     method_overlap = best_overlap & method_words
 
     if positive_claim and negated_claim and best_score >= 0.25:

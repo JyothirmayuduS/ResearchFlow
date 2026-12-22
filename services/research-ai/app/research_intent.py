@@ -56,7 +56,7 @@ _STOP = frozenset(
     improve compared conventional include system estimation actual problem
     find closely related compare existing reported possible gaps feasible
     experimental limitations risks undergraduate final-year evidence-based
-    relevant academic sources
+    relevant academic sources without claiming unverified novelty
     """.split()
 )
 
@@ -318,7 +318,7 @@ def _question_from_intent(problem: str, methods: list[str], low: str) -> str:
     )
     statement = re.sub(r"\bthe research objective is to\s+", "", statement, flags=re.I)
     statement = re.sub(r"\b(?:improve|develop|build|create|design)\b", " ", statement, flags=re.I)
-    statement = re.sub(r"\s*\.\s*", "; ", statement)
+    statement = re.sub(r"\s*[.;]\s*", " ", statement)
     statement = re.sub(r"\s+", " ", statement).strip(" ;.")
     comparator = next((name for name in methods if name and name in low), "")
     if statement and comparator and comparator not in statement.lower():
@@ -403,9 +403,16 @@ def parse_research_intent(
                 "student-collected measurements where public data is not enough"
             )
 
-    sensors = [term for term in terms if any(tech in term or term in tech for tech in _TECH)]
+    def _tech_mentioned(text: str, tech: str) -> bool:
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(tech)}(?![a-z0-9])", text))
+
+    sensors = [
+        term
+        for term in terms
+        if any(_tech_mentioned(term, tech) or term == tech for tech in _TECH)
+    ]
     for tech in _TECH:
-        if tech in low and tech not in sensors:
+        if _tech_mentioned(low, tech) and tech not in sensors:
             sensors.append(tech)
 
     methods = [name for name in _METHODS if name in low]

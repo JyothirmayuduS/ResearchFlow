@@ -70,7 +70,6 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
         year = _cell(str(paper.get("year") or ""))
         if evidence.results:
             for item in evidence.results[:4]:
-                unit = f" {item.unit}" if item.unit else ""
                 rows.append(
                     "| "
                     + " | ".join(
@@ -80,7 +79,7 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
                             year,
                             _cell(item.method or "unknown"),
                             _cell(item.metric),
-                            _cell(f"{item.value}{unit}"),
+                            _cell(_published_value(item)),
                             _cell(item.quote)[:90],
                         )
                     )
@@ -369,13 +368,77 @@ def _filled(value: str, fallback: str = "not stated") -> str:
     return cleaned or fallback
 
 
+def _published_value(item: Any) -> str:
+    value = item.value + (f" {item.unit}" if item.unit else "")
+    extras = []
+    if item.condition:
+        extras.append(item.condition)
+    if item.protocol and item.protocol not in value and item.protocol not in " ".join(extras):
+        extras.append(item.protocol)
+    if item.dataset and item.dataset.lower() not in value.lower():
+        extras.append(item.dataset)
+    if extras:
+        value = f"{value} ({'; '.join(extras)})"
+    return value
+
+
+def _literature_rows(paper: dict[str, Any]) -> list[str]:
+    evidence = extract_paper_evidence(paper)
+    usable = [item for item in evidence.results if item.value]
+    title = _filled(str(paper.get("title") or "Untitled"))
+    source = _filled(_source_label(paper))
+    year = _filled(_citation_year(paper))
+    if not usable:
+        method = _filled(", ".join(evidence.methods[:2]))
+        return [f"| {title} | {source} | {year} | {method} | not stated | not stated |"]
+    rows = []
+    for item in usable[:4]:
+        method = item.method if item.method and item.method.lower() != "unknown" else "not stated"
+        rows.append(
+            "| "
+            + " | ".join(
+                (
+                    title,
+                    source,
+                    year,
+                    _filled(method),
+                    _filled(item.metric),
+                    _filled(_published_value(item)),
+                )
+            )
+            + " |"
+        )
+    return rows
+
+
+def _source_passage_supports(papers: list[dict[str, Any]], phrase: str) -> bool:
+    needle = phrase.lower()
+    for paper in papers:
+        blob = f"{paper.get('title') or ''} {paper.get('abstract') or ''}".lower()
+        if needle in blob:
+            return True
+    return False
+
+
+def _human_measurement_topic(intent: ResearchIntent) -> bool:
+    blob = f"{intent.problem_statement} {' '.join(intent.search_terms)} {' '.join(intent.sensors_or_technologies)}".lower()
+    return any(
+        token in blob
+        for token in ("ppg", "heart", "wearable", "patient", "participant", "subject", "clinical", "walking")
+    )
+
+
 def _continuation_row(row: str) -> bool:
     cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
     first = (cells[0] if cells else "").lower()
     return first.startswith("method=") or first in {"unknown", "not stated"}
 
 
-def _repair_report_tables(text: str, papers: list[dict[str, Any]]) -> str:
+def _repair_report_tables(
+    text: str,
+    papers: list[dict[str, Any]],
+    intent: ResearchIntent | None = None,
+) -> str:
     """Rebuild broken student tables into contiguous rows with a stable source id."""
     lines = (text or "").splitlines()
     out: list[str] = []
@@ -466,32 +529,19 @@ def _repair_report_tables(text: str, papers: list[dict[str, Any]]) -> str:
                 if marker in seen:
                     continue
                 seen.add(marker)
-                evidence = extract_paper_evidence(paper)
-                usable = [item for item in evidence.results if item.value]
-                title = _filled(str(paper.get("title") or "Untitled"))
-                source = _filled(_source_label(paper))
-                year = _filled(_citation_year(paper))
-                if not usable:
-                    method = _filled(", ".join(evidence.methods[:2]))
-                    out.append(f"| {title} | {source} | {year} | {method} | not stated | not stated |")
+                out.extend(_literature_rows(paper))
+            # Production rendering receives the ranked pool. Keep those papers
+            # in the student table even when the model cited only a subset.
+            from .doi_verify import classify_relevance
+
+            for paper in papers:
+                marker = str(paper.get("doi") or paper.get("id") or paper.get("title") or "")
+                if not marker or marker in seen:
                     continue
-                for item in usable[:4]:
-                    value = item.value + (f" {item.unit}" if item.unit else "")
-                    method = item.method if item.method and item.method.lower() != "unknown" else "not stated"
-                    out.append(
-                        "| "
-                        + " | ".join(
-                            (
-                                title,
-                                source,
-                                year,
-                                _filled(method),
-                                _filled(item.metric),
-                                _filled(value),
-                            )
-                        )
-                        + " |"
-                    )
+                if intent is not None and classify_relevance(paper, intent) != "direct":
+                    continue
+                seen.add(marker)
+                out.extend(_literature_rows(paper))
             continue
         header = block[0].rstrip()
         while header.endswith("||"):
@@ -517,7 +567,14 @@ def _enforce_report_contract(
     """Correct reply defects the saved PPG failure showed, without inventing evidence."""
     out = _reconcile_source_years(text, papers)
     out = _drop_second_literature_dump(out)
-    out = _repair_report_tables(out, papers)
+    out = _repair_report_tables(out, papers, intent)
+    if papers and not _source_passage_supports(papers, "completely fails"):
+        out = re.sub(
+            r"Completely fails",
+            "Preliminary literature suggests it degrades",
+            out,
+            flags=re.I,
+        )
     if _forbids_unverified_novelty(intent):
         out = re.sub(
             r"(?im)^(?:###\s*Contribution Statement\s*\n+)?We propose .+$",
@@ -528,8 +585,13 @@ def _enforce_report_contract(
             out = out.rstrip() + "\n\nNovelty remains unverified until overlap with retrieved papers is checked."
     if not _asks_for_human_collection(intent):
         out = re.sub(
-            r"(?im)^.*\bRecord at least \d+ subjects\b.*$",
-            "Start with public recordings. Do not require new human collection unless the student asked for it and ethics review allows it.",
+            r"(?im)^(\s*\d+\.\s+).*\bRecord at least \d+ subjects\b.*$",
+            r"\1**Protocol Execution:** Start with public recordings. Do not require new human collection unless the student asked for it and ethics review and participant consent allow it.",
+            out,
+        )
+        out = re.sub(
+            r"(?im)^(?!\s*\d+\.).*\bRecord at least \d+ subjects\b.*$",
+            "Start with public recordings. Do not require new human collection unless the student asked for it and ethics review and participant consent allow it.",
             out,
         )
         out = re.sub(
@@ -541,6 +603,10 @@ def _enforce_report_contract(
             r"(?i)\bLog synchronized[^.]*\bcontrolled trials\b\.?",
             "Evaluate first on public recordings.",
             out,
+        )
+    if _human_measurement_topic(intent) and "consent" not in out.lower():
+        out = out.rstrip() + (
+            "\n\nIf any new human measurement is later required, ethics review and informed consent are required first."
         )
     if _forbids_unverified_novelty(intent):
         out = re.sub(r"(?im)^\*What is not novel:\*", "*Already common practice:*", out)

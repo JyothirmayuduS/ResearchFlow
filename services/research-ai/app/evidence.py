@@ -27,6 +27,8 @@ class ExtractedResult(BaseModel):
     sample: str = ""
     role: str = "unknown"
     confidence: str = "low"
+    condition: str = ""
+    result_type: str = "absolute"
     extraction_method: str = "open_vocabulary_abstract"
     verification_status: str = "abstract_only"
 
@@ -55,7 +57,9 @@ _NON_METHOD = frozenset(
 _GENERIC_HEADS = frozenset(
     "classifier sensor calibrated proposed student teacher supervised baseline several wearable the a an this our".split()
 )
-_METRIC_ACRONYMS = frozenset("mae rmse mape maep mse nrmse r2 f1 pi thd+n".split())
+_METRIC_ACRONYMS = frozenset(
+    "mae rmse mape maep mse nrmse r2 f1 pi thd+n ae ccc sdnn rmssd ibi apen dfa lf hf".split()
+)
 _UNIT_STOP = frozenset(
     """
     and or of for with to from in on at by the a an as is was were than less within
@@ -112,10 +116,11 @@ def _normalize_text(text: str) -> str:
         .replace("\u00a0", " ")
         .replace("\u2011", "-")
         .replace("\u2212", "-")
-        .replace("–", "-")
-        .replace("—", "-")
         .replace("’", "'")
     )
+    # A dash between a word and a following number is punctuation, not a sign.
+    cleaned = re.sub(r"(?<=[A-Za-z0-9])[–—-](?=\d)", " ", cleaned)
+    cleaned = cleaned.replace("–", "-").replace("—", "-")
     cleaned = re.sub(r"\$\\pm\\ \\boldsymbol\{\s*([0-9.]+)\}\$", r" ± \1", cleaned)
     cleaned = cleaned.replace("\\pm", "±").replace("\\boldsymbol", "")
     cleaned = cleaned.replace("$", " ")
@@ -158,6 +163,10 @@ def _valid_method(name: str) -> bool:
     if words[0] in _GENERIC_HEADS:
         return False
     if any(word in {"the", "and", "from", "using", "with", "to", "a", "an", "of", "for"} for word in words):
+        return False
+    if any(word in {"outperforming", "existing", "state-of-the-art", "non-invasive", "relevant"} for word in words):
+        return False
+    if low.endswith("relevant") or low.endswith("-relevant"):
         return False
     if re.search(r"\d{4}", token) and "cup" in low:
         return False
@@ -288,6 +297,8 @@ def _dataset_mentions(text: str) -> list[str]:
         if not cleaned or cleaned.lower() in {"no dataset", "dataset", "datasets"}:
             return
         if cleaned.lower().startswith("no "):
+            return
+        if re.search(r"\b(?:of|from|collected from|available)$", cleaned, re.I):
             return
         head = cleaned.split()[0]
         if not (_looks_like_dataset(cleaned) or _looks_like_dataset(head)):
@@ -475,6 +486,10 @@ def _metric_spans(sentence: str) -> list[tuple[int, int, str]]:
     def remember(start: int, end: int, label: str) -> None:
         if any(not (end <= a or start >= b) for a, b in occupied):
             return
+        # A phrase inside a defining parenthesis is not the measured metric.
+        # Acronym glosses and parenthetical result lists stay extractable.
+        if _inside_definition(sentence, start):
+            return
         hits.append((start, end, label))
         occupied.append((start, end))
 
@@ -590,18 +605,62 @@ def _parse_number_unit(window: str) -> tuple[str, str | None, str] | None:
     return match.group(1), _canon_unit(unit), uncertainty
 
 
+def _inside_definition(sentence: str, position: int) -> bool:
+    depth = 0
+    open_at = -1
+    for index, char in enumerate(sentence[:position]):
+        if char == "(":
+            if depth == 0:
+                open_at = index
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+    if depth <= 0 or open_at < 0:
+        return False
+    close = sentence.find(")", position)
+    inner = sentence[open_at + 1 : close if close >= 0 else position]
+    if "=" in inner or re.fullmatch(r"\s*[A-Za-z0-9+./-]{1,16}\s*", inner):
+        return False
+    return True
+
+
+def _skip_glosses(text: str) -> str:
+    cleaned = (text or "").lstrip(" ,")
+    while cleaned.startswith("("):
+        depth = 0
+        closed = False
+        for index, char in enumerate(cleaned):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    cleaned = cleaned[index + 1 :].lstrip(" ,")
+                    closed = True
+                    break
+        if not closed:
+            break
+    return cleaned
+
+
 def _value_near(sentence: str, start: int, end: int) -> tuple[str, str | None, str] | None:
-    after = re.split(r",\s+and\s+|;\s+", sentence[end : end + 96], maxsplit=1)[0]
+    after = re.split(r",\s+and\s+|;\s+", sentence[end : end + 220], maxsplit=1)[0]
+    after = _skip_glosses(after)
+    after = re.sub(r"^[\s)]*", "", after)
     before = sentence[max(0, start - 56) : start]
-    # A number immediately before the metric belongs to that metric. Do not
-    # steal a later value from the next clause.
-    parsed_before = _parse_number_unit(before)
-    if parsed_before and re.search(rf"{re.escape(parsed_before[0])}\s*(?:[±].{{0,12}})?\s*(?:{_KNOWN_UNIT})?\s*$", before, re.I):
-        return parsed_before
+    # Prefer the number this metric states. A previous metric's value is used
+    # only when this metric has no number of its own and that value sits
+    # immediately before the metric name.
     parsed = _parse_number_unit(after)
     if parsed:
         return parsed
-    if parsed_before:
+    parsed_before = _parse_number_unit(before)
+    adjacent = before.rstrip(" ,;")
+    if parsed_before and re.search(
+        rf"{re.escape(parsed_before[0])}(?:\s*[±]\s*{_NUMBER})?\s*(?:{_KNOWN_UNIT})?\s*$",
+        adjacent,
+        re.I,
+    ):
         return parsed_before
     return None
 
@@ -647,6 +706,77 @@ def _relative_change(sentence: str, value: str) -> bool:
     # A trailing word boundary also matches inside a longer decimal, so
     # "by 2" must not treat "by 2.43" as the same number.
     return bool(re.search(rf"\bby\s+{re.escape(number)}(?!\.?\d)", sentence, re.I))
+
+
+_COUNT_UNITS = frozenset(
+    "ppg recording recordings subject subjects participant participants sample samples interview interviews window windows".split()
+)
+_RELATIVE_CUES = re.compile(
+    r"\b(?:improv(?:e|ed|es|ement|ements)|reduction|reduced|ranging|relative to|compared with)\b",
+    re.I,
+)
+
+
+def _condition_for(sentence: str) -> str:
+    """Keep a stated subset, threshold, split, or setting that changes the result."""
+    text = sentence or ""
+    patterns = (
+        r"\breporting only the ([^.]{3,60}?)(?=\s+reduces\b)",
+        r"\bon\s+the\s+([^.]{3,60}?)\s+only\b",
+        r"(?<![\w-])only the ([^.]{3,60})",
+        r"\bfor\s+(high|low)\s+([A-Za-z][A-Za-z\-]+)",
+        r"\bon\s+(motion windows|the overall [A-Za-z\- ]{3,40}|the untouched test partition|the held-out [A-Za-z\- ]{2,40})",
+        r"\b(?:under|during)\s+((?:walking|jogging|running|night[- ]shift|exercise|sleep)[^.]{0,40})",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, re.I)
+        if match:
+            captured = " ".join(part for part in match.groups() if part).strip(" ,;")
+            if captured:
+                return captured[:120]
+    return ""
+
+
+def _result_supported(sentence: str, metric: str, value: str, unit: str | None) -> bool:
+    """Reject a number whose source sentence does not support that metric reading."""
+    metric_low = (metric or "").lower().strip()
+    unit_low = (unit or "").lower().strip()
+    if not metric_low or metric_low.startswith(("and ", "or ")):
+        return False
+    if any(word in metric_low for word in ("database", "dataset", "corpus", "recordings", "ranging")):
+        return False
+    if unit_low in _COUNT_UNITS:
+        return False
+    number = (value or "").split()[0]
+    if number and re.search(
+        rf"\b{re.escape(number)}\s+(?:PPG\s+)?(?:recordings|subjects|participants|samples|interviews|windows)\b",
+        sentence,
+        re.I,
+    ):
+        return False
+    if number and re.search(rf"\b{re.escape(number)}\s+times\s+(?:lower|higher)\b", sentence, re.I):
+        return False
+    if unit_low == "%" and _RELATIVE_CUES.search(sentence) and re.search(
+        rf"{re.escape(number)}\s*%",
+        sentence,
+    ):
+        # A percentage attached to an improvement is not the absolute metric.
+        window_at = sentence.lower().find(number)
+        window = sentence[max(0, window_at - 48) : window_at + 24]
+        if _RELATIVE_CUES.search(window) or re.search(r"\bin\s+(?:MAE|RMSE|error)\b", sentence, re.I):
+            return False
+    if metric_low in {"mae", "rmse", "mse", "mape", "maep"} and unit_low == "%" and "percent" not in metric_low:
+        if re.search(r"\b(?:improvement|ranging|relative)\b", sentence, re.I):
+            return False
+    if metric_low == "maep" and unit_low and unit_low != "%":
+        return False
+    if metric_low in {"mae", "rmse", "mse"} and unit_low == "bpm" and re.search(
+        rf"within\s+[±+\-]?\s*{re.escape(number)}\s*bpm",
+        sentence,
+        re.I,
+    ):
+        return False
+    return True
 
 
 def _method_hits(span: str, methods: list[str], aliases: dict[str, str] | None = None) -> list[tuple[int, str]]:
@@ -728,6 +858,14 @@ def associate_method(
         hits = _method_hits(sentence[comparison.start() :], methods, aliases)
         if hits:
             return hits[-1][1], "baseline", "high"
+    baseline_near = re.search(
+        r"((?:[A-Za-z][A-Za-z0-9+./-]*\s+){0,4}baseline)(?:'s)?(?:\s+[A-Za-z]+)?\s*(?:of\s*)?$",
+        clause[:clause_anchor],
+        re.I,
+    )
+    if baseline_near:
+        label = re.sub(r"^(?:against|versus|compared with)\s+(?:a|an|the)\s+", "", baseline_near.group(1), flags=re.I)
+        return re.sub(r"\s+", " ", label).strip(), "baseline", "high"
     if before:
         method = before[-1][1]
         if re.search(rf"{re.escape(method)}\s+baseline", sentence, re.I):
@@ -744,6 +882,17 @@ def associate_method(
         re.I,
     ) and proposed:
         return proposed[0], "proposed", "medium"
+    if prior_sentence and re.search(r"\bproposed (?:approach|method|model|system)\b", sentence, re.I):
+        prior_hits = _method_hits(prior_sentence, methods, aliases)
+        named = [
+            name
+            for _, name in prior_hits
+            if name in proposed or re.fullmatch(r"[A-Z][A-Z0-9+./-]{1,15}", name)
+        ]
+        if named:
+            return named[-1], "proposed", "medium"
+        if prior_hits:
+            return prior_hits[-1][1], "proposed", "medium"
     if prior_sentence and proposed:
         prior_hits = _method_hits(prior_sentence, proposed, aliases)
         if prior_hits and re.search(r"\b(?:error|performance|tested|found to be)\b", sentence, re.I):
@@ -767,8 +916,9 @@ def associate_method(
         phrase = re.sub(r"^(?:a|an|the)\s+", "", subject.group(1).strip(), flags=re.I)
         if (
             phrase
+            and _valid_method(phrase)
             and phrase.lower() not in _NON_METHOD
-            and not re.search(r"\b(?:reporting|windows|dataset|cohort)\b", phrase, re.I)
+            and not re.search(r"\b(?:reporting|windows|dataset|cohort|results|show)\b", phrase, re.I)
         ):
             role = "baseline" if re.search(r"\bbaseline\b", phrase, re.I) else "unknown"
             return phrase, role, "medium"
@@ -784,6 +934,43 @@ def _dataset_for(sentence: str, paper_datasets: list[str]) -> str:
     return ""
 
 
+def _context_dataset(sentence: str, prior: str, abstract: str, title: str) -> str:
+    """Use a neighbouring evaluation sentence, not an unrelated paper-level mention."""
+    local = _dataset_for(sentence, [])
+    if local:
+        return local
+    if re.search(r"\bno dataset\b", sentence, re.I):
+        return ""
+    if prior and not re.search(r"\b(?:mae|rmse|accuracy|error)\b.{0,24}\d", prior, re.I):
+        prior_datasets = _dataset_mentions(prior)
+        if prior_datasets and re.search(r"\b(?:evaluation|evaluated|dataset|partition|held-out)\b", prior, re.I):
+            return prior_datasets[0]
+    refers = re.search(
+        r"\b(?:test partition|held-out|same (?:dataset|configuration)|that dataset|this dataset)\b",
+        sentence,
+        re.I,
+    )
+    if not refers:
+        return ""
+    mentioned = _dataset_mentions(abstract)
+    title_low = (title or "").lower()
+    titled = [name for name in mentioned if name.lower().split()[0] in title_low]
+    if len(mentioned) == 1:
+        return mentioned[0]
+    if len(titled) == 1:
+        return titled[0]
+    return ""
+
+
+def _context_protocol(sentence: str, prior: str, at: int) -> str:
+    current = _protocol_near(sentence, at, sentence)
+    if current:
+        return current
+    if prior and not re.search(r"\b(?:mae|rmse|accuracy)\b", prior, re.I):
+        return _protocol_in(prior)
+    return ""
+
+
 def _quote_for(sentence: str, value: str, unit: str | None) -> str:
     """Keep the source sentence. If normalization dropped units from a range, keep that value too."""
     if not value or value in sentence:
@@ -792,7 +979,7 @@ def _quote_for(sentence: str, value: str, unit: str | None) -> str:
     return f"{sentence} [{normalized}]"
 
 
-def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResult]:
+def extract_results(abstract: str, *, source_id: str = "", title: str = "") -> list[ExtractedResult]:
     text = _normalize_text(abstract)
     if not text:
         return []
@@ -826,12 +1013,14 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
             if not parsed:
                 continue
             value, unit, uncertainty = parsed
-            metric = _metric_label(raw_metric, unit, sentence)
+            metric = _metric_label(re.sub(r"^(?:and|or)\s+", "", raw_metric, flags=re.I), unit, sentence)
             if re.fullmatch(r"(?:19|20)\d{2}", value) and not unit:
                 continue
             if _relative_change(sentence, value):
                 continue
             if re.search(rf"\b(?:less|more)\s+than\s+{re.escape(value)}\b", sentence, re.I):
+                continue
+            if not _result_supported(sentence, metric, value, unit):
                 continue
             value_at = sentence.find(value.split()[0], start)
             method, role, confidence = associate_method(
@@ -839,7 +1028,7 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                 start,
                 methods,
                 proposed=proposed,
-                prior_sentence=sentences[index - 1] if index else "",
+                prior_sentence=" ".join(sentences[max(0, index - 3) : index]),
                 aliases=aliases,
                 value_at=value_at if value_at >= 0 else start,
             )
@@ -853,7 +1042,9 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                 sentence,
                 re.I,
             )
-            local_dataset = _dataset_for(sentence, datasets)
+            prior = sentences[index - 1] if index else ""
+            local_dataset = _context_dataset(sentence, prior, text, title)
+            condition = _condition_for(sentence)
             if compared and compared.group(1) not in {item.value for item in found}:
                 baseline_unit = compared.group(2) or unit
                 if baseline_unit == "%":
@@ -867,6 +1058,8 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                         source_id=source_id,
                         quote=_quote_for(sentence, compared.group(1), baseline_unit),
                         dataset=local_dataset,
+                        protocol=_context_protocol(sentence, prior, value_at if value_at >= 0 else start),
+                        condition=condition,
                         role="baseline",
                         confidence="high",
                     )
@@ -885,7 +1078,8 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                     quote=_quote_for(sentence, value, unit),
                     verified=False,
                     dataset=local_dataset,
-                    protocol=_protocol_near(sentence, value_at if value_at >= 0 else start, sentence),
+                    protocol=_context_protocol(sentence, prior, value_at if value_at >= 0 else start),
+                    condition=condition,
                     uncertainty=_uncertainty_near(sentence, value, uncertainty),
                     sample=sample,
                     role=role,
@@ -912,6 +1106,8 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                     continue
                 if re.search(rf"\b(?:less|more)\s+than\s+{re.escape(value)}\b", clause, re.I):
                     continue
+                if not _result_supported(sentence, metric_in_sentence, value, carried_clause.group(2)):
+                    continue
                 method, role, confidence = associate_method(
                     clause,
                     carried_clause.start(),
@@ -930,7 +1126,9 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                         unit=unit,
                         source_id=source_id,
                         quote=sentence,
-                        dataset=_dataset_for(sentence, datasets),
+                        dataset=_context_dataset(sentence, sentences[index - 1] if index else "", text, title),
+                        protocol=_context_protocol(sentence, sentences[index - 1] if index else "", carried_clause.start()),
+                        condition=_condition_for(sentence),
                         role=role,
                         confidence=confidence,
                     )
@@ -947,7 +1145,17 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
         prior = sentences[index - 1] if index else ""
         usable = [name for name in methods if name.lower() not in {item.lower() for item in datasets}]
         prior_hits = _method_hits(prior + " " + sentence, usable, aliases)
-        method = proposed[0] if proposed else (prior_hits[-1][1] if prior_hits else "unknown")
+        named_proposed = [
+            name
+            for name in proposed
+            if name.lower() in (prior + " " + sentence).lower()
+        ]
+        if named_proposed:
+            method = max(named_proposed, key=len)
+        elif proposed:
+            method = max(proposed, key=len)
+        else:
+            method = prior_hits[-1][1] if prior_hits else "unknown"
         unit = _canon_unit(carried.group(2))
         metric = "MAE" if (unit or "").lower() == "bpm" and any(item.metric == "MAE" for item in found) else (unit or "result")
         found.append(
@@ -958,8 +1166,9 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                 unit=unit,
                 source_id=source_id,
                 quote=sentence,
-                dataset=_dataset_for(sentence, datasets),
-                protocol=_protocol_near(sentence, carried.start(), sentence),
+                dataset=_context_dataset(sentence, prior, text, title),
+                protocol=_context_protocol(sentence, prior, carried.start()),
+                condition=_condition_for(sentence),
                 role="proposed" if method in proposed else "unknown",
                 confidence="medium",
             )
@@ -1003,7 +1212,7 @@ def extract_paper_evidence(paper: dict[str, Any]) -> PaperEvidence:
         title=str(paper.get("title") or ""),
         methods=methods,
         datasets=datasets,
-        results=extract_results(abstract, source_id=source),
+        results=extract_results(abstract, source_id=source, title=str(paper.get("title") or "")),
         limitations=_limitations(abstract),
         findings=_findings(abstract),
     )

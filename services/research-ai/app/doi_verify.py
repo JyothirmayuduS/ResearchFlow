@@ -116,20 +116,89 @@ _TARGET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def _targets(text: str) -> set[str]:
+_TARGET_STOP = frozenset(
+    """
+    the a an of and or for from with using during in on to by a low cost cheap
+    wearable wrist finger chest system method approach model sensor sensors probe
+    device data signal recordings recording accuracy estimation measurement
+    detection classification prediction monitoring analysis paper study
+    ppg ecg imu camera reflectance concentration mapping
+    rate error errors
+    """.split()
+)
+
+
+def _remember_target(found: set[str], phrase: str) -> None:
+    cleaned = re.sub(r"\s+", " ", (phrase or "").strip().lower())
+    cleaned = re.split(r"\b(?:from|with|using|during|for|in|on|rather|against|via|and)\b", cleaned)[0]
+    cleaned = re.sub(r"^(?:the|a|an|low-cost|cheap|wearable|wrist)\s+", "", cleaned).strip()
+    if not cleaned:
+        return
+    for name, pattern in _TARGET_PATTERNS:
+        if pattern.search(cleaned):
+            found.add(name)
+            return
+    words = [word for word in re.findall(r"[a-z0-9\-]{3,}", cleaned) if word not in _TARGET_STOP]
+    if not words:
+        return
+    found.add(words[-1])
+    if len(words) >= 2:
+        found.add(" ".join(words[-2:]))
+
+
+def research_targets(text: str) -> set[str]:
+    """Measurement targets named in the student's wording or a paper title.
+
+    Known phrases are normalized. Unfamiliar targets stay as the words the
+    source used. A contrasted alternative is not treated as the asked target.
+    """
     low = (text or "").lower()
-    return {name for name, pattern in _TARGET_PATTERNS if pattern.search(low)}
+    found: set[str] = set()
+    contrast = [
+        match.span()
+        for match in re.finditer(r"\b(?:rather than|instead of|as opposed to)\b[^,.?;]*", low)
+    ]
+
+    def contrasted(position: int) -> bool:
+        return any(start <= position < end for start, end in contrast)
+
+    for name, pattern in _TARGET_PATTERNS:
+        for match in pattern.finditer(low):
+            if not contrasted(match.start()):
+                found.add(name)
+    verb = (
+        r"(?:estimate|estimation of|predict|prediction of|measure|measurement of|"
+        r"detect|detection of|classify|classification of|monitor|quantify)"
+    )
+    for match in re.finditer(
+        rf"\b{verb}\s+(?:the\s+|a\s+|an\s+)?([a-z][a-z0-9\-]*(?:\s+[a-z][a-z0-9\-]*){{0,3}})",
+        low,
+    ):
+        if not contrasted(match.start(1)):
+            _remember_target(found, match.group(1))
+    for match in re.finditer(
+        r"\b([a-z][a-z0-9\-]*(?:\s+[a-z][a-z0-9\-]*){0,2})\s+"
+        r"(?:estimation|prediction|measurement|detection|classification|concentration)\b",
+        low,
+    ):
+        if not contrasted(match.start(1)):
+            _remember_target(found, match.group(1))
+    return found
+
+
+def _targets(text: str) -> set[str]:
+    return research_targets(text)
 
 
 def _target_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
     """A paper whose title names a different measurement target is not direct."""
     intent_text = f"{intent.problem_statement} {intent.domain} {' '.join(intent.search_terms)}".lower()
-    wanted = _targets(intent_text)
+    wanted = research_targets(intent_text)
     # A bare sensor name is not a measurement target. Do not assume heart rate.
     if not wanted:
         return False
     # Use the title. An abstract aside about another target is not the paper's target.
-    found = _targets(str(paper.get("title") or ""))
+    found = research_targets(str(paper.get("title") or ""))
     if not found:
         return False
     return wanted.isdisjoint(found)
@@ -150,6 +219,11 @@ def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> Relevan
         return "irrelevant"
     if _placement_mismatch(paper, intent) or _target_mismatch(paper, intent):
         return "methodological" if method_hits or problem_hits else "background"
+    intent_text = f"{intent.problem_statement} {' '.join(intent.search_terms)}"
+    wanted = research_targets(intent_text)
+    found = research_targets(str(paper.get("title") or ""))
+    if wanted and found and not wanted.isdisjoint(found) and problem_hits >= 1:
+        return "direct"
     if problem_hits >= 2 and method_hits >= 1:
         return "direct"
     if method_hits >= 1 or problem_hits >= 2:

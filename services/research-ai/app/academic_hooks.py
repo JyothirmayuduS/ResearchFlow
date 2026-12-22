@@ -23,6 +23,7 @@ from typing import Any, Callable, Literal
 
 from .doi_verify import (
     classify_relevance,
+    research_targets,
     filter_verified_papers,
     has_stable_source_id,
     has_usable_publication_metadata,
@@ -1132,9 +1133,11 @@ def _modality_queries(query: str) -> list[str]:
                 "low-cost temperature sensor calibration RMSE",
             ]
         )
-    # A named second target must not drop the heart-rate pack. A single
-    # non-heart target still keeps its own pack and does not default to heart rate.
-    if heart or (ppg and not blood and not respiratory and not temperature):
+    # A named second target must not drop the heart-rate pack. A PPG question
+    # defaults to heart rate only when it names no other measurement target.
+    named = research_targets(query)
+    other_target = bool(named - {"heart_rate"})
+    if heart or (ppg and not other_target and not blood and not respiratory and not temperature):
         focused.extend(
             [
                 "PPG heart rate estimation motion artifact MAE bpm wearable",

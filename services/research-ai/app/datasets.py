@@ -126,6 +126,40 @@ def render_verified_datasets(intent: ResearchIntent) -> str:
     return "\n".join(lines)
 
 
+_PORTAL_ROOTS = frozenset(
+    {
+        "https://www.kaggle.com/datasets",
+        "https://archive.ics.uci.edu",
+        "https://figshare.com",
+        "https://zenodo.org",
+        "https://ieee-dataport.org",
+        "https://paperswithcode.com/datasets",
+        "https://www.openml.org",
+        "https://openml.org",
+        "https://physionet.org",
+    }
+)
+
+
+def _label_unverified_records(text: str) -> str:
+    """A record URL stays visible, but it is not a verified record until opened."""
+
+    def replace(match: re.Match[str]) -> str:
+        url = match.group(0).rstrip(".,;")
+        trailing = match.group(0)[len(url) :]
+        host = re.match(r"https?://([^/]+)", url.lower())
+        if not host or host.group(1) not in _ALLOWLIST_HOSTS:
+            return match.group(0)
+        root = url.rstrip("/").lower()
+        if root in _PORTAL_ROOTS:
+            return match.group(0)
+        if "unverified record mention" in text[match.end() : match.end() + 40].lower():
+            return match.group(0)
+        return f"{url} (unverified record mention){trailing}"
+
+    return re.sub(r"https?://[^\s)|]+", replace, text)
+
+
 def scrub_dataset_urls(reply: str, intent: ResearchIntent | None = None) -> str:
     """Remove broken or invented dataset URLs from coaching prose."""
     text = reply or ""
@@ -138,6 +172,7 @@ def scrub_dataset_urls(reply: str, intent: ResearchIntent | None = None) -> str:
         text,
         flags=re.I,
     )
+    text = _label_unverified_records(text)
     if intent is not None and "datasets" in intent.requested_sections:
         # Ensure verified portals remain available after scrubbing.
         if "https://archive.ics.uci.edu" not in text:

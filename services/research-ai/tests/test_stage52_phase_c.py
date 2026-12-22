@@ -153,6 +153,25 @@ class MetricIntegrityTests(unittest.TestCase):
         self.assertEqual(stability.value, "0.88")
         self.assertNotEqual(stability.value, "1.4")
 
+    def test_metric_name_continuation_keeps_its_own_value(self) -> None:
+        cases = (
+            ("The classifier reached an F1 score of 0.81.", "F1", "0.81"),
+            ("Accuracy score of 0.91 was reported.", "accuracy", "0.91"),
+            ("The model reached a precision score of 0.84.", "precision", "0.84"),
+            ("MAE error of 4.81 BPM.", "MAE", "4.81"),
+            ("The segmenter reached a Dice score of 0.86.", "dice", "0.86"),
+            ("The detector reached a mAP score of 0.63.", "map", "0.63"),
+        )
+        for sentence, metric, value in cases:
+            rows = extract_results(sentence)
+            hit = next(row for row in rows if metric.lower() in row.metric.lower())
+            self.assertEqual(hit.value, value, sentence)
+        paired = extract_results("The classifier reached an F1 score of 0.81, with accuracy of 0.90.")
+        f1 = next(row for row in paired if row.metric == "F1")
+        accuracy = next(row for row in paired if row.metric == "accuracy")
+        self.assertEqual(f1.value, "0.81")
+        self.assertEqual(accuracy.value, "0.90")
+
     def test_value_before_a_metric_is_not_replaced_by_a_later_comparison(self) -> None:
         rows = extract_results("The model reached 0.93 MAE compared with a baseline of 1.2.")
         mae = next(row for row in rows if row.metric == "MAE")

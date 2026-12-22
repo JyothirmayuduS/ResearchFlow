@@ -663,21 +663,37 @@ def _skip_glosses(text: str) -> str:
     return cleaned
 
 
+_METRIC_CONTINUATION = re.compile(
+    r"^\s*(?:errors?|accuracy|correlation|score|index|loss|bias)\b",
+    re.I,
+)
+
+
 def _next_metric_at(text: str) -> int | None:
     """Index of the next metric name, so a later metric cannot donate its number."""
+    search = text or ""
+    offset = 0
+    # A head that immediately continues the current metric, as in "F1 score",
+    # is part of that name rather than the start of a later metric.
+    continuation = _METRIC_CONTINUATION.match(search)
+    if continuation:
+        offset = continuation.end()
+        search = search[offset:]
     earliest: int | None = None
     for _, pattern in _METRIC_SYNONYMS:
-        match = re.search(pattern, text, re.I)
+        match = re.search(pattern, search, re.I)
         if match and (earliest is None or match.start() < earliest):
             earliest = match.start()
     head = re.search(
         r"\b(?:errors?|accuracy|correlation|score|index|loss|bias)\b",
-        text,
+        search,
         re.I,
     )
     if head and (earliest is None or head.start() < earliest):
         earliest = head.start()
-    return earliest
+    if earliest is None:
+        return None
+    return earliest + offset
 
 
 def _adjacent_before(sentence: str, start: int) -> tuple[str, str | None, str] | None:

@@ -1216,6 +1216,10 @@ def _normalize_student_markdown(text: str) -> str:
         return line
 
     out = re.sub(r"^[^\n]*\|[^\n]*---[^\n]*\|[^\n]*$", _break_oneline_table, out, flags=re.M)
+    # Restore separators before blank-line repair. A placeholder is not a pipe
+    # row, so leaving it in place inserts a blank line before the first body row.
+    for index, line in enumerate(protected):
+        out = out.replace(f"@@RFSEP{index}@@", line)
     # Remove accidental blank lines inside a pipe-table block (GFM smash)
     out = re.sub(r"(\|[^\n]*\|)\n[ \t]*\n+(?=\|)", r"\1\n", out)
     # Ensure a blank line before a table that starts right after prose
@@ -1224,8 +1228,6 @@ def _normalize_student_markdown(text: str) -> str:
     out = re.sub(r"\n{3,}", "\n\n", out)
     # Prefer unicode inequality if model wrote words in tables
     out = out.replace("Less than or equal to", "≤").replace("less than or equal to", "≤")
-    for index, line in enumerate(protected):
-        out = out.replace(f"@@RFSEP{index}@@", line)
     return out.strip() + ("\n" if text.endswith("\n") else "")
 
 

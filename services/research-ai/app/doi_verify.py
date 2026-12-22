@@ -101,15 +101,33 @@ def _placement_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
     return wanted.isdisjoint(found)
 
 
+_TARGET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("heart_rate", re.compile(r"heart[- ]rate|\bhr\b")),
+    ("blood_pressure", re.compile(r"blood pressure")),
+    ("respiration", re.compile(r"respiratory|respiration|breathing")),
+    ("spo2", re.compile(r"\bspo2\b|oxygen saturation")),
+)
+
+
+def _targets(text: str) -> set[str]:
+    low = (text or "").lower()
+    return {name for name, pattern in _TARGET_PATTERNS if pattern.search(low)}
+
+
 def _target_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
+    """A paper whose title names a different measurement target is not direct."""
     intent_text = f"{intent.problem_statement} {intent.domain}".lower()
-    title = str(paper.get("title") or "").lower()
-    wants_heart_rate = bool(re.search(r"heart[- ]rate|\bppg\b", intent_text))
-    if not wants_heart_rate:
+    wanted = _targets(intent_text)
+    # PPG names the sensor, not the target. Default to heart rate only when the
+    # student did not ask for blood pressure, respiration, or oxygen saturation.
+    if not wanted and re.search(r"\bppg\b", intent_text):
+        wanted = {"heart_rate"}
+    if not wanted:
         return False
-    title_has_heart_rate = bool(re.search(r"heart[- ]rate|\bhr\b", title))
-    other_target = bool(re.search(r"blood pressure|respiratory|respiration|breathing", title))
-    return other_target and not title_has_heart_rate
+    found = _targets(str(paper.get("title") or ""))
+    if not found:
+        return False
+    return wanted.isdisjoint(found)
 
 
 def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> RelevanceClass:

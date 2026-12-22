@@ -1,13 +1,10 @@
-"""Stage 5.2 Phase A: fixtures, compatibility locks, and failing contract tests.
+"""Stage 5.2 fixtures, compatibility locks, and evidence contract tests.
 
-Contract tests encode the required evidence behaviour. They are expected to
-fail on idea-analyst-v15.1. Phase A does not change production extraction,
-ranking, or rendering.
+The frozen PPG production reply is regression evidence. It must keep the
+original defects. Live contract tests check the corrected renderer output
+separately from that frozen input.
 
-CI runs `python -m unittest discover -s tests -v`, so the research-ai job is
-expected to fail on this Phase A change until later phases close the contracts.
-Fixture and compatibility tests must still pass. Existing v15.1 suites must
-still pass.
+CI runs `python -m unittest discover -s tests -v`.
 """
 
 from __future__ import annotations
@@ -53,6 +50,11 @@ def _pool() -> list[dict]:
     return [dict(paper) for paper in PPG_PAPERS.values()]
 
 
+def _live_ppg_reply() -> str:
+    intent = parse_research_intent(PPG_PROMPT)
+    return apply_deterministic_facts(PPG_REPLY, intent, _pool())
+
+
 class PhaseAFixtureTests(unittest.TestCase):
     def test_ppg_fixture_records_the_production_failure(self) -> None:
         self.assertEqual(PPG_META["project_id"], "8883cbb0-5eff-4c7f-b95b-6a5b8fe08789")
@@ -66,6 +68,19 @@ class PhaseAFixtureTests(unittest.TestCase):
         self.assertIn("MAE = 22.6 %", PPG_REPLY)
         self.assertIn("accelerometer-guided spectral subtraction", PPG_REPLY)
         self.assertIn("Record at least 5 subjects", PPG_REPLY)
+        self.assertIn(
+            "hEARt: Motion-resilient Heart Rate Monitoring with In-ear Microphones (2021)",
+            PPG_REPLY,
+        )
+        self.assertIn(
+            "| hEARt: Motion-resilient Heart Rate Monitoring with In-ear Microphones | 10.1109/percom56429.2023.10099317 | 2021 |",
+            PPG_REPLY,
+        )
+        self.assertIn("We propose an adaptive signal-processing pipeline", PPG_REPLY)
+        self.assertNotIn("unverified", PPG_REPLY.lower())
+        self.assertEqual(PPG_REPLY.count("## Verified literature"), 1)
+        self.assertEqual(PPG_REPLY.count("## Evaluation from retrieved abstracts"), 1)
+        self.assertNotIn("research question", PPG_REPLY.lower())
         self.assertIn("specific dataset records are not claimed", PPG_REPLY)
         self.assertIn("https://www.kaggle.com/datasets", PPG_REPLY)
         self.assertIn("|--- |", PPG_REPLY)
@@ -147,7 +162,7 @@ class PhaseACompatibilityTests(unittest.TestCase):
 
 
 class PhaseAContractTests(unittest.TestCase):
-    """Required behaviour. These tests fail on the current v15.1 implementation."""
+    """Required live behaviour. Frozen fixture defects are asserted separately."""
 
     def test_ppg_prompt_yields_a_defensible_research_question(self) -> None:
         intent = parse_research_intent(PPG_PROMPT)
@@ -181,6 +196,36 @@ class PhaseAContractTests(unittest.TestCase):
         self.assertNotEqual(neonatal, "direct")
         self.assertNotEqual(respiratory, "direct")
         self.assertNotEqual(in_ear, "direct")
+
+    def test_ppg_target_follows_the_student_question(self) -> None:
+        blood_pressure = parse_research_intent(
+            "Estimate blood pressure from wrist PPG. Compare methods, datasets, and reported metrics."
+        )
+        respiration = parse_research_intent(
+            "Estimate respiratory rate from wrist PPG during sleep."
+        )
+        oxygen = parse_research_intent("Estimate SpO2 from wrist PPG during walking.")
+        bp_paper = {
+            "title": "Cuffless blood pressure estimation from wrist PPG",
+            "abstract": "We estimate systolic blood pressure from wrist photoplethysmography.",
+            "doi": "10.1000/bp.1",
+        }
+        resp_paper = {
+            "title": "Respiratory rate from wrist PPG",
+            "abstract": "Breathing rate is estimated from wrist photoplethysmography.",
+            "doi": "10.1000/resp.1",
+        }
+        spo2_paper = {
+            "title": "Wrist PPG oxygen saturation and SpO2 estimation",
+            "abstract": "SpO2 is estimated from wrist photoplethysmography.",
+            "doi": "10.1000/spo2.1",
+        }
+        self.assertEqual(classify_relevance(bp_paper, blood_pressure), "direct")
+        self.assertEqual(classify_relevance(resp_paper, respiration), "direct")
+        self.assertEqual(classify_relevance(spo2_paper, oxygen), "direct")
+        heart_rate = parse_research_intent(PPG_PROMPT)
+        self.assertNotEqual(classify_relevance(bp_paper, heart_rate), "direct")
+        self.assertNotEqual(classify_relevance(resp_paper, heart_rate), "direct")
 
     def test_presented_literature_uses_relevance_labels(self) -> None:
         ranked = _rank_and_trim(_pool(), limit=8, query=PPG_PROMPT)
@@ -257,7 +302,31 @@ class PhaseAContractTests(unittest.TestCase):
     def test_heart_year_matches_the_source_record(self) -> None:
         paper = _paper("10.1109/percom56429.2023.10099317")
         self.assertEqual(int(paper["year"]), 2023)
-        self.assertNotIn("hEARt: Motion-resilient Heart Rate Monitoring with In-ear Microphones (2021)", PPG_REPLY)
+        wrong = "hEARt: Motion-resilient Heart Rate Monitoring with In-ear Microphones (2021)"
+        self.assertIn(wrong, PPG_REPLY)
+        self.assertIn(
+            "| hEARt: Motion-resilient Heart Rate Monitoring with In-ear Microphones | 10.1109/percom56429.2023.10099317 | 2021 |",
+            PPG_REPLY,
+        )
+        live = _live_ppg_reply()
+        self.assertNotIn(wrong, live)
+        self.assertNotIn(
+            "| hEARt: Motion-resilient Heart Rate Monitoring with In-ear Microphones | 10.1109/percom56429.2023.10099317 | 2021 |",
+            live,
+        )
+        cited = apply_deterministic_facts(
+            "## Research Problem\n\n"
+            f"{wrong}. https://doi.org/{paper['doi']}\n\n"
+            "| Paper | DOI | Year |\n"
+            "| --- | --- | --- |\n"
+            f"| hEARt | {paper['doi']} | 2021 |\n",
+            parse_research_intent(PPG_PROMPT),
+            [paper],
+        )
+        self.assertNotIn("(2021)", cited)
+        self.assertNotIn("| 2021 |", cited)
+        self.assertIn("(2023)", cited)
+        self.assertIn("| 2023 |", cited)
 
     def test_markdown_separator_row_is_preserved(self) -> None:
         sample = (
@@ -268,6 +337,14 @@ class PhaseAContractTests(unittest.TestCase):
         normalised = _normalize_student_markdown(sample)
         self.assertIn("| --- | --- | --- | --- | --- | --- | --- |", normalised)
         self.assertNotIn("|\n|--- |", normalised)
+        self.assertIn(
+            "| --- | --- | --- | --- | --- | --- | --- |\n| Example |",
+            normalised,
+        )
+        self.assertNotIn(
+            "| --- | --- | --- | --- | --- | --- | --- |\n\n| Example |",
+            normalised,
+        )
 
     def test_dataset_rendering_does_not_contradict_named_records(self) -> None:
         intent = parse_research_intent(PPG_PROMPT)
@@ -286,16 +363,26 @@ class PhaseAContractTests(unittest.TestCase):
         intent = parse_research_intent(PPG_PROMPT)
         joined = " ".join(intent.dataset_requirements).lower()
         self.assertNotIn("student-collected", joined)
-        self.assertNotIn("Record at least 5 subjects", PPG_REPLY)
+        self.assertIn("Record at least 5 subjects", PPG_REPLY)
+        live = _live_ppg_reply()
+        self.assertNotIn("Record at least 5 subjects", live)
 
     def test_saved_reply_does_not_claim_unverified_novelty(self) -> None:
-        self.assertNotIn("We propose an adaptive signal-processing pipeline", PPG_REPLY)
-        self.assertIn("unverified", PPG_REPLY.lower())
+        claim = "We propose an adaptive signal-processing pipeline"
+        self.assertIn(claim, PPG_REPLY)
+        self.assertNotIn("unverified", PPG_REPLY.lower())
+        live = _live_ppg_reply()
+        self.assertNotIn(claim, live)
+        self.assertIn("unverified", live.lower())
 
     def test_saved_reply_is_one_report_without_a_second_evidence_dump(self) -> None:
-        self.assertEqual(PPG_REPLY.count("## Verified literature"), 0)
-        self.assertEqual(PPG_REPLY.count("## Evaluation from retrieved abstracts"), 0)
-        self.assertIn("research question", PPG_REPLY.lower())
+        self.assertEqual(PPG_REPLY.count("## Verified literature"), 1)
+        self.assertEqual(PPG_REPLY.count("## Evaluation from retrieved abstracts"), 1)
+        self.assertNotIn("research question", PPG_REPLY.lower())
+        live = _live_ppg_reply()
+        self.assertEqual(live.count("## Verified literature"), 0)
+        self.assertEqual(live.count("## Evaluation from retrieved abstracts"), 0)
+        self.assertIn("research question", live.lower())
 
     def test_generalisation_passages_extract_unseen_methods_and_metrics(self) -> None:
         for row in GENERALISATION:

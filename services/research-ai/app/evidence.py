@@ -554,6 +554,26 @@ def _open_unit(after_number: str) -> str | None:
     return _canon_unit(token)
 
 
+def _immediate_number_unit(window: str) -> tuple[str, str | None, str] | None:
+    """A value this metric states at the start of its own window, before any later number."""
+    immediate = re.search(
+        rf"^[\s:=,]*(?:of|was|were|is|at|to|from|by)?\s*"
+        rf"({_NUMBER})(?:\s*[±]\s*({_NUMBER}))?(?:\s*({_KNOWN_UNIT}))?"
+        rf"(?:\s*(?:to|[-–])\s*({_NUMBER})\s*({_KNOWN_UNIT})?)?",
+        window,
+        re.I,
+    )
+    if not immediate:
+        return None
+    unit = immediate.group(5) or immediate.group(3)
+    if not unit:
+        unit = _open_unit(window[immediate.end(1) :])
+    uncertainty = f"± {immediate.group(2)}" if immediate.group(2) else ""
+    if immediate.group(4):
+        return f"{immediate.group(1)} to {immediate.group(4)}", _canon_unit(unit), uncertainty
+    return immediate.group(1), _canon_unit(unit), uncertainty
+
+
 def _parse_number_unit(window: str) -> tuple[str, str | None, str] | None:
     immediate = re.search(
         rf"^[\s:=,]*(?:of|was|were|is|at|to|from|by)?\s*"
@@ -643,17 +663,25 @@ def _skip_glosses(text: str) -> str:
     return cleaned
 
 
-def _value_near(sentence: str, start: int, end: int) -> tuple[str, str | None, str] | None:
-    after = re.split(r",\s+and\s+|;\s+", sentence[end : end + 220], maxsplit=1)[0]
-    after = _skip_glosses(after)
-    after = re.sub(r"^[\s)]*", "", after)
+def _next_metric_at(text: str) -> int | None:
+    """Index of the next metric name, so a later metric cannot donate its number."""
+    earliest: int | None = None
+    for _, pattern in _METRIC_SYNONYMS:
+        match = re.search(pattern, text, re.I)
+        if match and (earliest is None or match.start() < earliest):
+            earliest = match.start()
+    head = re.search(
+        r"\b(?:errors?|accuracy|correlation|score|index|loss|bias)\b",
+        text,
+        re.I,
+    )
+    if head and (earliest is None or head.start() < earliest):
+        earliest = head.start()
+    return earliest
+
+
+def _adjacent_before(sentence: str, start: int) -> tuple[str, str | None, str] | None:
     before = sentence[max(0, start - 56) : start]
-    # Prefer the number this metric states. A previous metric's value is used
-    # only when this metric has no number of its own and that value sits
-    # immediately before the metric name.
-    parsed = _parse_number_unit(after)
-    if parsed:
-        return parsed
     parsed_before = _parse_number_unit(before)
     adjacent = before.rstrip(" ,;")
     if parsed_before and re.search(
@@ -663,6 +691,25 @@ def _value_near(sentence: str, start: int, end: int) -> tuple[str, str | None, s
     ):
         return parsed_before
     return None
+
+
+def _value_near(sentence: str, start: int, end: int) -> tuple[str, str | None, str] | None:
+    after = re.split(r",\s+and\s+|;\s+", sentence[end : end + 220], maxsplit=1)[0]
+    after = _skip_glosses(after)
+    after = re.sub(r"^[\s)]*", "", after)
+    # A number immediately before the metric belongs to that metric when the
+    # following text names another metric before any number of its own.
+    adjacent = _adjacent_before(sentence, start)
+    cut = _next_metric_at(after)
+    window = after if cut is None else after[:cut]
+    # Keep a value written immediately after or immediately before this metric.
+    # A later number in the same clause belongs to another comparison or metric.
+    immediate = _immediate_number_unit(window)
+    if immediate:
+        return immediate
+    if adjacent:
+        return adjacent
+    return _parse_number_unit(window)
 
 
 def _uncertainty_near(sentence: str, value: str, parsed: str) -> str:

@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 
 from app.academic_hooks import _modality_queries, _rank_and_trim, _search_queries  # noqa: E402
 from app.doi_verify import classify_relevance  # noqa: E402
-from app.evidence import extract_paper_evidence  # noqa: E402
+from app.evidence import extract_paper_evidence, extract_results  # noqa: E402
 from app.overlap import classify_literature_overlap  # noqa: E402
 from app.provider import _normalize_student_markdown  # noqa: E402
 from app.render import apply_deterministic_facts  # noqa: E402
@@ -134,6 +134,35 @@ class MetricIntegrityTests(unittest.TestCase):
         hit = next(row for row in evidence.results if row.value == "0.88")
         self.assertIn("stability", hit.metric.lower())
         self.assertNotIn("reference score", hit.metric.lower())
+
+    def test_metric_does_not_steal_the_next_metric_value(self) -> None:
+        cases = (
+            "The model reached 0.93 MAE, RMSE 1.2.",
+            "The model reached 0.93 MAE and later RMSE 1.2.",
+            "Error was 0.93 MAE, while RMSE was 1.2.",
+            "CanopyNet reached 0.88 stability index, coverage 1.4.",
+        )
+        for sentence in cases[:3]:
+            rows = extract_results(sentence)
+            mae = next(row for row in rows if row.metric == "MAE")
+            rmse = next(row for row in rows if row.metric == "RMSE")
+            self.assertEqual(mae.value, "0.93", sentence)
+            self.assertEqual(rmse.value, "1.2", sentence)
+        unfamiliar = extract_results(cases[3])
+        stability = next(row for row in unfamiliar if "stability" in row.metric.lower())
+        self.assertEqual(stability.value, "0.88")
+        self.assertNotEqual(stability.value, "1.4")
+
+    def test_value_before_a_metric_is_not_replaced_by_a_later_comparison(self) -> None:
+        rows = extract_results("The model reached 0.93 MAE compared with a baseline of 1.2.")
+        mae = next(row for row in rows if row.metric == "MAE")
+        self.assertEqual(mae.value, "0.93")
+        unfamiliar = extract_results(
+            "The logger reached 1.4 nitrate error compared with a baseline of 3.8."
+        )
+        hit = next(row for row in unfamiliar if "nitrate" in row.metric.lower() or row.metric.lower() == "error")
+        self.assertEqual(hit.value, "1.4")
+        self.assertNotEqual(hit.value, "3.8")
 
     def test_cited_table_does_not_publish_false_metric_rows(self) -> None:
         reply = (
@@ -414,6 +443,10 @@ class ReportClaimTests(unittest.TestCase):
             if "archive.ics.uci.edu/dataset/495/ppg+dalia" in line
         )
         self.assertIn("unverified", line.lower())
+        self.assertIn("](https://archive.ics.uci.edu/dataset/495/ppg+dalia)", line)
+        self.assertNotIn("ppg+dalia (unverified", line)
+        self.assertIn("](https://physionet.org/content/wrist/)", rendered)
+        self.assertNotIn("wrist/ (unverified", rendered)
         self.assertIn("https://www.kaggle.com/datasets", rendered)
 
 

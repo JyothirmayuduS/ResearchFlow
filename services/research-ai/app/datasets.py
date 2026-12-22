@@ -141,23 +141,40 @@ _PORTAL_ROOTS = frozenset(
 )
 
 
+def _is_unverified_record(url: str) -> bool:
+    host = re.match(r"https?://([^/]+)", (url or "").lower())
+    if not host or host.group(1) not in _ALLOWLIST_HOSTS:
+        return False
+    return url.rstrip("/").lower() not in _PORTAL_ROOTS
+
+
 def _label_unverified_records(text: str) -> str:
     """A record URL stays visible, but it is not a verified record until opened."""
+
+    def label_markdown(match: re.Match[str]) -> str:
+        url = match.group(1)
+        if not _is_unverified_record(url):
+            return match.group(0)
+        tail = text[match.end() : match.end() + 32].lower()
+        if "unverified record mention" in tail:
+            return match.group(0)
+        # Keep the destination intact. The status sits after the link.
+        return f"]({url}) (unverified record mention)"
+
+    labelled = re.sub(r"\]\((https?://[^)\s]+)\)", label_markdown, text)
 
     def replace(match: re.Match[str]) -> str:
         url = match.group(0).rstrip(".,;")
         trailing = match.group(0)[len(url) :]
-        host = re.match(r"https?://([^/]+)", url.lower())
-        if not host or host.group(1) not in _ALLOWLIST_HOSTS:
+        if match.start() >= 2 and labelled[match.start() - 2 : match.start()] == "](":
             return match.group(0)
-        root = url.rstrip("/").lower()
-        if root in _PORTAL_ROOTS:
+        if not _is_unverified_record(url):
             return match.group(0)
-        if "unverified record mention" in text[match.end() : match.end() + 40].lower():
+        if "unverified record mention" in labelled[match.end() : match.end() + 40].lower():
             return match.group(0)
         return f"{url} (unverified record mention){trailing}"
 
-    return re.sub(r"https?://[^\s)|]+", replace, text)
+    return re.sub(r"https?://[^\s)|]+", replace, labelled)
 
 
 def scrub_dataset_urls(reply: str, intent: ResearchIntent | None = None) -> str:

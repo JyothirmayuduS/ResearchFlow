@@ -36,14 +36,15 @@ export function ProfileForm({ profile }: { profile: Profile }) {
             id="role"
             name="role"
             defaultValue={profile.role}
+            disabled
             className="flex h-11 w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm"
           >
             <option value="student">Student</option>
             <option value="faculty">Faculty</option>
           </select>
           <p className="text-xs text-neutral-500">
-            Faculty access to projects is membership-based only. No faculty
-            dashboard in Stage 1.
+            Role cannot be self-assigned. Faculty access to projects is
+            membership-based only.
           </p>
         </div>
 

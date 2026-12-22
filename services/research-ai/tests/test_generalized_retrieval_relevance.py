@@ -1111,6 +1111,16 @@ class RetrievalBlockerTests(unittest.TestCase):
         self.assertNotEqual(classify_relevance(fluorescence, intent), "direct")
         self.assertEqual(classify_relevance(voltammetry, intent), "direct")
 
+        contrast = (
+            "I don't want fluorescence, I want anodic stripping voltammetry "
+            "to measure dissolved zinc in stormwater."
+        )
+        contrast_intent = parse_research_intent(contrast)
+        self.assertNotIn("fluorescence", contrast_intent.methods_named)
+        self.assertIn("voltammetry", contrast_intent.methods_named)
+        self.assertNotEqual(classify_relevance(fluorescence, contrast_intent), "direct")
+        self.assertEqual(classify_relevance(voltammetry, contrast_intent), "direct")
+
     def test_recall_query_keeps_a_named_water_body(self) -> None:
         from app.research_intent import recall_search_query
 
@@ -1127,6 +1137,34 @@ class RetrievalBlockerTests(unittest.TestCase):
         self.assertIn("carbon", recall)
         self.assertIn("hyperspectral", recall)
         self.assertTrue("stream" in recall or "water" in recall)
+
+    def test_methodology_note_escapes_retrieved_paper_markdown(self) -> None:
+        prompt = (
+            "I want to measure dissolved zinc in stormwater by anodic stripping "
+            "voltammetry. Include literature and methods."
+        )
+        intent = parse_research_intent(prompt)
+        paper = {
+            "title": "Stormwater zinc [click](https://evil.example/phish) <img src=x>",
+            "abstract": (
+                "Anodic stripping voltammetry measures dissolved zinc concentration "
+                "in stormwater samples."
+            ),
+            "doi": "10.1000/zn.asv.markup",
+            "year": 2024,
+            "topic_relevant": True,
+        }
+        rendered = apply_deterministic_facts(
+            "## Research Problem\n\nMeasure dissolved zinc.\n\n## Methods\n\nUse the assay.\n",
+            intent,
+            [paper],
+        )
+        self.assertIn("Methodology support", rendered)
+        self.assertNotIn("[click](https://evil.example/phish)", rendered)
+        self.assertNotIn("<img src=x>", rendered)
+        from app.datasets import escape_retrieved_markdown
+
+        self.assertIn(escape_retrieved_markdown(paper["title"]), rendered)
 
     def test_ph_still_does_not_match_phosphate(self) -> None:
         prompt = "Monitor hostel drinking-water tank turbidity and pH with a cheap sensor."

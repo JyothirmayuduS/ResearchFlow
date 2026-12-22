@@ -8,6 +8,7 @@ from typing import Any
 
 from .datasets import (
     VERIFIED_PORTALS,
+    escape_retrieved_markdown,
     render_verified_datasets,
     scrub_dataset_urls,
 )
@@ -102,8 +103,8 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
         if paper.get("topic_relevant") is False:
             continue
         evidence: PaperEvidence = paper.get("_evidence") or extract_paper_evidence(paper)
-        title = _cell(str(paper.get("title") or "Untitled"))[:80]
-        doi = _cell(str(paper.get("doi") or "n/a"))
+        title = _cell(escape_retrieved_markdown(paper.get("title") or "Untitled"))[:80]
+        doi = _cell(escape_retrieved_markdown(paper.get("doi") or "n/a"))
         year = _cell(str(paper.get("year") or ""))
         if evidence.results:
             for item in evidence.results[:4]:
@@ -139,10 +140,10 @@ def render_citations(papers: list[dict[str, Any]]) -> str:
     for paper in papers[:8]:
         if paper.get("topic_relevant") is False:
             continue
-        title = _cell(str(paper.get("title") or "Untitled"))
+        title = _cell(escape_retrieved_markdown(paper.get("title") or "Untitled"))
         doi = str(paper.get("doi") or "").strip()
-        year = str(paper.get("year") or "")
-        if doi:
+        year = escape_retrieved_markdown(paper.get("year") or "")
+        if doi and re.fullmatch(r"10\.\d{4,9}/\S+", doi):
             lines.append(f"- {title} ({year}). https://doi.org/{doi}")
         else:
             lines.append(f"- {title} ({year})")
@@ -431,11 +432,11 @@ def _published_value(item: Any) -> str:
 def _literature_rows(paper: dict[str, Any]) -> list[str]:
     evidence = extract_paper_evidence(paper)
     usable = [item for item in evidence.results if item.value]
-    title = _filled(str(paper.get("title") or "Untitled"))
-    source = _filled(_source_label(paper))
-    year = _filled(_citation_year(paper))
+    title = _filled(escape_retrieved_markdown(paper.get("title") or "Untitled"))
+    source = _filled(escape_retrieved_markdown(_source_label(paper)))
+    year = _filled(escape_retrieved_markdown(_citation_year(paper)))
     if not usable:
-        method = _filled(", ".join(evidence.methods[:2]))
+        method = _filled(escape_retrieved_markdown(", ".join(evidence.methods[:2])))
         return [f"| {title} | {source} | {year} | {method} | not stated | not stated |"]
     rows = []
     for item in usable[:4]:
@@ -447,9 +448,9 @@ def _literature_rows(paper: dict[str, Any]) -> list[str]:
                     title,
                     source,
                     year,
-                    _filled(method),
-                    _filled(item.metric),
-                    _filled(_published_value(item)),
+                    _filled(escape_retrieved_markdown(method)),
+                    _filled(escape_retrieved_markdown(item.metric)),
+                    _filled(escape_retrieved_markdown(_published_value(item))),
                 )
             )
             + " |"
@@ -752,7 +753,8 @@ def _label_methodology_support(
         if classify_relevance(paper, intent) == "direct":
             direct_papers.append(paper)
     sources = "; ".join(
-        f"{paper.get('title') or 'Untitled'} ({paper.get('doi') or paper.get('id') or 'no DOI'})"
+        f"{escape_retrieved_markdown(paper.get('title') or 'Untitled')} "
+        f"({escape_retrieved_markdown(paper.get('doi') or paper.get('id') or 'no DOI')})"
         for paper in direct_papers[:4]
     )
     note = (

@@ -127,6 +127,14 @@ def escape_untrusted_markdown(value: object) -> str:
     return _MARKDOWN_SPECIAL.sub(r"\\\1", text)
 
 
+def escape_retrieved_markdown(value: object) -> str:
+    """Keep scholarly titles readable while neutralizing links, images, and HTML."""
+    text = html.unescape(str(value or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([\\`\[\]()!])", r"\\\1", text)
+
+
 def validated_dataset_record_url(url: str) -> str | None:
     """Accept a record URL only when the existing dataset-host allowlist accepts it.
 

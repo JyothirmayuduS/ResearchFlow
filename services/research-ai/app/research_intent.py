@@ -35,7 +35,7 @@ _PANIC = re.compile(
 _NEGATE_TOPIC = re.compile(
     r"\b(?:don'?t|do not|never)\s+(?:turn\s+this\s+into|make\s+this(?:\s+into)?|"
     r"convert\s+this(?:\s+into)?)\s+[^.?!]*[.?!]?"
-    r"|\b(?:i\s+)?(?:don'?t|do not)\s+want(?:\s+to)?\s+[^.?!]*[.?!]?"
+    r"|\b(?:i\s+)?(?:don'?t|do not)\s+want(?:\s+to)?\s+[^,.?!;]*[,.?!;]?"
     r"|\bnot\s+another\s+[^.?!]*[.?!]?",
     re.I,
 )

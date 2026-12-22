@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .datasets import escape_retrieved_markdown
+
 _LABELS = (
     "direct_overlap",
     "partial_overlap",
@@ -127,7 +129,7 @@ def render_overlap_section(claim: str, papers: list[dict[str, Any]] | None) -> s
         "Novelty remains unverified. A candidate gap is not evidence that the idea is new.",
     ]
     for item in result["evidence"]:
-        title = item.get("title") or "Untitled"
-        doi = item.get("doi") or "no DOI"
+        title = escape_retrieved_markdown(item.get("title") or "Untitled")
+        doi = escape_retrieved_markdown(item.get("doi") or "no DOI")
         lines.append(f"- Checked against: {title} ({doi})")
     return "\n".join(lines)

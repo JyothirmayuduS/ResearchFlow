@@ -40,6 +40,8 @@ Recommended branch protection for `main`:
 
 The workflow has `contents: read` only. It does not deploy, and it does not print environment secrets.
 
+GitHub Actions must also be allowed to start jobs on the repository owner account. If a job is marked failed with no runner assigned, no steps run, and an annotation such as “The job was not started because your account is locked due to a billing issue,” the workflow never executed. Unlock GitHub billing, then re-run the workflow. That failure is an account configuration problem, not a test or build failure.
+
 ## Local equivalent
 
 ```bash

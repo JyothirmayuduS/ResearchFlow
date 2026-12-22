@@ -538,8 +538,8 @@ def _enforce_report_contract(
             out,
         )
         out = re.sub(
-            r"(?i)\s*Log synchronized[^.]*\bcontrolled trials\b\.?",
-            " Evaluate first on public recordings.",
+            r"(?i)\bLog synchronized[^.]*\bcontrolled trials\b\.?",
+            "Evaluate first on public recordings.",
             out,
         )
     if _forbids_unverified_novelty(intent):

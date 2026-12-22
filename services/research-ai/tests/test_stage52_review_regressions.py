@@ -191,6 +191,7 @@ class RenderedReplyTests(unittest.TestCase):
         self.assertNotIn("2610.30688", rendered)
         self.assertNotIn("Agent Architecture", rendered)
         self.assertNotIn("controlled trials", rendered.lower())
+        self.assertIn("Evaluate first on public recordings.", rendered)
         self.assertIn("4.81", rendered)
         self.assertIn("5.33", rendered)
 
@@ -214,6 +215,22 @@ class RenderedReplyTests(unittest.TestCase):
         width = table_rows[0].count("|")
         for row in table_rows:
             self.assertEqual(row.count("|"), width, msg=row)
+
+    def test_collection_rewrite_does_not_match_inside_another_word(self) -> None:
+        intent = parse_research_intent(PPG_PROMPT)
+        reply = (
+            "## Research Problem\n\n"
+            "Use an analog synchronized front end during controlled trials.\n\n"
+            "## Closely Related Academic Research\n\n"
+            "Check the catalog synchronized list before controlled trials.\n\n"
+            "## Methods Comparison\n\n"
+            "Keep the sentence intact.\n"
+        )
+        rendered = apply_deterministic_facts(reply, intent, _pool())
+        self.assertIn("analog synchronized front end", rendered)
+        self.assertIn("catalog synchronized list", rendered)
+        self.assertNotIn("ana Evaluate first", rendered)
+        self.assertNotIn("cata Evaluate first", rendered)
 
     def test_split_citation_year_follows_the_retrieved_record(self) -> None:
         paper = dict(PPG_PAPERS["10.1109/percom56429.2023.10099317"])

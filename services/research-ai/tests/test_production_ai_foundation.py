@@ -142,7 +142,7 @@ class ProviderReliabilityTests(unittest.TestCase):
         self.assertEqual(classify_http_status(402), "quota")
         self.assertEqual(classify_http_status(429), "rate_limit")
         self.assertEqual(classify_http_status(503), "unavailable")
-        self.assertEqual(classify_http_status(None), "timeout")
+        self.assertEqual(classify_http_status(None), "unavailable")
         self.assertTrue(is_permanent_provider_failure("auth"))
         self.assertTrue(is_permanent_provider_failure("quota"))
         self.assertFalse(is_permanent_provider_failure("rate_limit"))
@@ -151,7 +151,7 @@ class ProviderReliabilityTests(unittest.TestCase):
     def test_auth_failure_does_not_try_fallback_models(self) -> None:
         calls: list[str] = []
 
-        def boom(provider, model, system, user, schema_hint, key):
+        def boom(provider, model, system, user, schema_hint, key, timeout=90.0):
             calls.append(model)
             raise LlmHttpError(provider, 401, "invalid api key")
 
@@ -167,7 +167,7 @@ class ProviderReliabilityTests(unittest.TestCase):
         models = _models_to_try("groq")
         self.assertGreaterEqual(len(models), 2)
 
-        def flaky(provider, model, system, user, schema_hint, key):
+        def flaky(provider, model, system, user, schema_hint, key, timeout=90.0):
             calls.append(model)
             if model == models[0]:
                 raise LlmHttpError(provider, 429, "rate limited")

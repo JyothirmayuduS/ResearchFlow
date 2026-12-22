@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
-from typing import Annotated
+from typing import Annotated, Any, Callable
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,12 +12,20 @@ from fastapi.responses import JSONResponse
 from .health import diagnostic_allowed, health_snapshot, run_provider_diagnostic
 from .observability import (
     begin_request,
+    clear_failure_category,
+    close_request_clients,
     current_request_id,
+    current_state,
     fallback_attempts,
     failure_category,
     latency_ms,
     log_ai_event,
+    mark_backend_completed,
+    mark_cancelled,
     new_request_id,
+    recovered_failure_categories,
+    request_cancelled,
+    set_delivery,
     set_failure_category,
 )
 from .provider import (
@@ -97,11 +106,14 @@ def verify_token(authorization: Annotated[str | None, Header()] = None) -> None:
         )
 
 
-def _meta() -> dict[str, str]:
-    meta = response_meta()
+def _meta() -> dict[str, Any]:
+    meta: dict[str, Any] = dict(response_meta())
     meta["request_id"] = current_request_id()
     meta["latency_ms"] = str(latency_ms())
     meta["fallback_attempts"] = str(fallback_attempts())
+    meta["recovered_failure_categories"] = recovered_failure_categories()
+    meta["backend_completed"] = True
+    meta["delivery"] = "unknown"
     category = failure_category()
     if category:
         meta["failure_category"] = category
@@ -141,9 +153,15 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     headers = {"X-Request-ID": current_request_id()}
     if exc.headers:
         headers.update({str(k): str(v) for k, v in exc.headers.items()})
+    content: dict[str, Any] = {"detail": exc.detail}
+    category = failure_category()
+    if category:
+        content["failure_category"] = category
+    content["recovered_failure_categories"] = recovered_failure_categories()
+    content["request_id"] = current_request_id()
     return JSONResponse(
         status_code=exc.status_code,
-        content={"detail": exc.detail},
+        content=content,
         headers=headers,
     )
 
@@ -188,62 +206,104 @@ def provider_diagnostics(_: None = Depends(verify_token)):
     return run_provider_diagnostic()
 
 
-def _run_protected(request_type: str, runner):
+async def _watch_disconnect(request: Request) -> None:
+    """Supported ASGI disconnect check. Closes only this request's provider clients."""
+    state = current_state()
     try:
-        result = runner()
-        payload = result.model_dump() if hasattr(result, "model_dump") else dict(result)
-        meta = _meta()
-        payload["_meta"] = meta
+        while not state.cancelled.is_set():
+            if await request.is_disconnected():
+                mark_cancelled()
+                return
+            await asyncio.sleep(0.2)
+    except asyncio.CancelledError:
+        return
+
+
+def _finish_payload(request_type: str, result: Any) -> dict[str, Any]:
+    payload = result.model_dump() if hasattr(result, "model_dump") else dict(result)
+    mark_backend_completed()
+    if request_cancelled():
+        set_failure_category("client_cancelled")
+        set_delivery("unknown")
         log_ai_event(
             request_type=request_type,
-            success=True,
-            provider=str(meta.get("provider") or ""),
-            model=str(meta.get("model") or ""),
+            success=False,
+            provider=str(response_meta().get("provider") or ""),
+            model=str(response_meta().get("model") or ""),
+            failure_category_value="client_cancelled",
         )
-        return payload
+        raise HTTPException(status_code=499, detail="client disconnected")
+    clear_failure_category()
+    set_delivery("unknown")
+    meta = _meta()
+    payload["_meta"] = meta
+    log_ai_event(
+        request_type=request_type,
+        success=True,
+        provider=str(meta.get("provider") or ""),
+        model=str(meta.get("model") or ""),
+    )
+    return payload
+
+
+async def _run_protected(request: Request, request_type: str, runner: Callable[[], Any]):
+    watcher = asyncio.create_task(_watch_disconnect(request))
+    try:
+        result = await asyncio.to_thread(runner)
+        return _finish_payload(request_type, result)
     except HTTPException:
         raise
     except Exception:
-        set_failure_category("unknown")
+        set_failure_category("internal_error")
         raise
+    finally:
+        watcher.cancel()
+        close_request_clients()
 
 
 @app.post("/v1/idea/clarify")
-def idea_clarify(
+async def idea_clarify(
     req: ClarifyRequest,
+    request: Request,
     _: None = Depends(verify_token),
 ):
-    return _run_protected("/v1/idea/clarify", lambda: run_clarify(req))
+    return await _run_protected(request, "/v1/idea/clarify", lambda: run_clarify(req))
 
 
 @app.post("/v1/idea/chat")
-def idea_chat(
+async def idea_chat(
     req: ChatRequest,
+    request: Request,
     _: None = Depends(verify_token),
 ):
-    return _run_protected("/v1/idea/chat", lambda: run_chat(req))
+    return await _run_protected(request, "/v1/idea/chat", lambda: run_chat(req))
 
 
 @app.post("/v1/idea/chat/compare")
-def idea_chat_compare(
+async def idea_chat_compare(
     req: ChatRequest,
+    request: Request,
     _: None = Depends(verify_token),
 ):
     """Same prompt on every configured model — for side-by-side quality checks."""
-    return _run_protected("/v1/idea/chat/compare", lambda: run_chat_compare(req))
+    return await _run_protected(
+        request, "/v1/idea/chat/compare", lambda: run_chat_compare(req)
+    )
 
 
 @app.post("/v1/idea/brief")
-def idea_brief(
+async def idea_brief(
     req: BriefRequest,
+    request: Request,
     _: None = Depends(verify_token),
 ):
-    return _run_protected("/v1/idea/brief", lambda: run_brief(req))
+    return await _run_protected(request, "/v1/idea/brief", lambda: run_brief(req))
 
 
 @app.post("/v1/idea/questions")
-def idea_questions(
+async def idea_questions(
     req: QuestionsRequest,
+    request: Request,
     _: None = Depends(verify_token),
 ):
-    return _run_protected("/v1/idea/questions", lambda: run_questions(req))
+    return await _run_protected(request, "/v1/idea/questions", lambda: run_questions(req))

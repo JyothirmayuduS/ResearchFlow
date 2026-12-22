@@ -194,7 +194,26 @@ describe("research-ai live path", () => {
     await assert.rejects(
       () => runChat(chatInput),
       (err: unknown) =>
-        err instanceof ResearchAiError && err.category === "unavailable",
+        err instanceof ResearchAiError &&
+        err.category === "unavailable" &&
+        /upstream failure \(502\)/.test(err.message),
+    );
+  });
+
+  it("keeps model_unavailable distinct from a generic 502", async () => {
+    process.env.RESEARCH_AI_URL = "http://research-ai.test";
+    process.env.RESEARCH_AI_SERVICE_TOKEN = "live-token";
+    globalThis.fetch = (async () =>
+      jsonResponse(503, {
+        detail: "model missing",
+        failure_category: "model_unavailable",
+      })) as typeof fetch;
+    await assert.rejects(
+      () => runChat(chatInput),
+      (err: unknown) =>
+        err instanceof ResearchAiError &&
+        err.category === "model_unavailable" &&
+        /model unavailable/.test(err.message),
     );
   });
 
@@ -366,6 +385,41 @@ describe("research-ai live path", () => {
       );
       mock.timers.tick(65_000);
       assert.equal(fastapiFinished, true);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("aborts a 120s caller while a 186s backend reply would still be in flight", async () => {
+    process.env.RESEARCH_AI_URL = "http://research-ai.test";
+    process.env.RESEARCH_AI_SERVICE_TOKEN = "live-token";
+    process.env.NODE_ENV = "production";
+    process.env.RESEARCH_AI_FETCH_TIMEOUT_MS = "120000";
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      let fetchStarted!: () => void;
+      const fetchStartedPromise = new Promise<void>((resolve) => {
+        fetchStarted = resolve;
+      });
+      globalThis.fetch = (async (_url, init) => {
+        fetchStarted();
+        return await new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(abortError());
+          });
+          setTimeout(() => resolve(jsonResponse(200, liveChatBody)), 186_000);
+        });
+      }) as typeof fetch;
+      const pending = runChat(chatInput);
+      await fetchStartedPromise;
+      mock.timers.tick(120_000);
+      await assert.rejects(
+        pending,
+        (err: unknown) =>
+          err instanceof ResearchAiError &&
+          err.category === "timeout" &&
+          /not saved/.test(err.message),
+      );
     } finally {
       mock.timers.reset();
     }

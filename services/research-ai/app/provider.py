@@ -17,10 +17,20 @@ from .academic_hooks import (
 )
 from .errors import (
     allows_model_fallback,
+    allows_same_model_retry,
     classify_http_status,
     is_permanent_provider_failure,
 )
-from .observability import note_fallback, set_failure_category
+from .observability import (
+    failure_category,
+    note_fallback,
+    note_recovered_failure,
+    provider_attempt_timeout,
+    remaining_budget_sec,
+    request_cancelled,
+    set_failure_category,
+    submit_with_context,
+)
 from .idea_analyst import brief as fixture_brief
 from .idea_analyst import chat as fixture_chat
 from .idea_analyst import clarify as fixture_clarify
@@ -547,6 +557,56 @@ def _models_to_try(provider: ProviderId) -> list[str]:
     return models
 
 
+def deadline_exhausted() -> bool:
+    remaining = remaining_budget_sec()
+    return remaining is not None and provider_attempt_timeout() is None
+
+
+def ensure_caller_present() -> None:
+    """A disconnected caller must not receive a saved success."""
+    if request_cancelled():
+        set_failure_category("client_cancelled")
+        raise LiveProviderError("[client_cancelled] client disconnected")
+
+
+def ensure_request_active() -> None:
+    """Stop new provider work after cancellation or deadline exhaustion."""
+    ensure_caller_present()
+    if deadline_exhausted():
+        set_failure_category("timeout")
+        raise LiveProviderError("[timeout] request deadline exhausted")
+
+
+def client_cancelled_stop(exc: BaseException | None = None) -> bool:
+    if request_cancelled():
+        return True
+    return "[client_cancelled]" in str(exc or "").lower()
+
+
+def request_stopped(exc: BaseException | None = None) -> bool:
+    if client_cancelled_stop(exc) or deadline_exhausted():
+        return True
+    return "deadline exhausted" in str(exc or "").lower()
+
+
+def _deadline_draft_fallback(
+    draft: dict[str, Any],
+    *,
+    provider: ProviderId,
+    model: str,
+    strategy: str,
+) -> dict[str, Any]:
+    """Return an already usable draft when later debate stages cannot start."""
+    set_failure_category("timeout")
+    _set_live_meta(
+        provider=f"debate:{PROVIDER_SPECS[provider].label}",
+        model=model,
+        orchestration="debate",
+        roles_contributed=f"strategy={strategy};fallback=draft;reason=deadline",
+    )
+    return _normalize_chat_payload(draft)
+
+
 def _invoke_provider_model(
     provider: ProviderId,
     model: str,
@@ -554,6 +614,7 @@ def _invoke_provider_model(
     user: str,
     schema_hint: str,
     key: str,
+    timeout: float = 90.0,
 ) -> dict[str, Any]:
     if provider == "groq":
         return openai_compatible_json(
@@ -563,6 +624,7 @@ def _invoke_provider_model(
             system=system,
             user=user,
             schema_hint=schema_hint,
+            timeout=timeout,
             provider_label="groq",
         )
     if provider == "huggingface":
@@ -571,6 +633,7 @@ def _invoke_provider_model(
             system=system,
             user=user,
             schema_hint=schema_hint,
+            timeout=timeout,
         )
     if provider == "openrouter":
         return openai_compatible_json(
@@ -582,6 +645,7 @@ def _invoke_provider_model(
             system=system,
             user=user,
             schema_hint=schema_hint,
+            timeout=timeout,
             provider_label="openrouter",
             extra_headers={
                 "HTTP-Referer": os.getenv(
@@ -598,6 +662,7 @@ def _invoke_provider_model(
             system=system,
             user=user,
             schema_hint=schema_hint,
+            timeout=timeout,
             provider_label="openai",
         )
     if provider == "gemini":
@@ -607,6 +672,7 @@ def _invoke_provider_model(
             system=system,
             user=user,
             schema_hint=schema_hint,
+            timeout=timeout,
         )
     if provider == "anthropic":
         return anthropic_json(
@@ -615,6 +681,7 @@ def _invoke_provider_model(
             system=system,
             user=user,
             schema_hint=schema_hint,
+            timeout=timeout,
         )
     raise LiveProviderError(f"Unknown provider {provider!r}")
 
@@ -636,34 +703,63 @@ def _call_provider(
         attempts = 0
         while attempts < 2:
             attempts += 1
+            ensure_request_active()
+            timeout = provider_attempt_timeout()
+            if timeout is None:
+                set_failure_category("timeout")
+                raise LiveProviderError("[timeout] request deadline exhausted")
             try:
                 raw = _invoke_provider_model(
-                    provider, model, system, user, schema_hint, key
+                    provider, model, system, user, schema_hint, key, timeout
                 )
+                if failure_category():
+                    set_failure_category("")
                 return raw, model
             except LlmHttpError as exc:
                 category = getattr(exc, "category", classify_http_status(exc.status))
+                if category == "client_cancelled" or request_cancelled():
+                    set_failure_category("client_cancelled")
+                    raise LiveProviderError("[client_cancelled] client disconnected") from exc
                 set_failure_category(category)
                 # Auth and quota failures are permanent for this provider key.
                 if is_permanent_provider_failure(category):
                     raise LiveProviderError(
                         f"[{category}] {exc}"
                     ) from exc
-                # One bounded retry for rate limits / temporary outages.
-                if attempts == 1 and category in ("rate_limit", "unavailable", "timeout"):
+                # One bounded retry only when the class allows it and budget remains.
+                if (
+                    attempts == 1
+                    and allows_same_model_retry(category)
+                    and provider_attempt_timeout() is not None
+                    and not request_cancelled()
+                ):
+                    note_recovered_failure(category)
                     note_fallback()
                     time.sleep(0.4 if category == "rate_limit" else 0.2)
                     continue
                 # Preserve existing model fallback order after the bounded retry.
-                if allows_model_fallback(category) and index < len(models) - 1:
+                if (
+                    allows_model_fallback(category)
+                    and index < len(models) - 1
+                    and provider_attempt_timeout() is not None
+                    and not request_cancelled()
+                ):
+                    note_recovered_failure(category)
                     note_fallback()
                     errors.append(f"{model}: HTTP {exc.status} [{category}]")
                     break
+                if request_cancelled():
+                    set_failure_category("client_cancelled")
+                    raise LiveProviderError("[client_cancelled] client disconnected") from exc
+                if provider_attempt_timeout() is None and remaining_budget_sec() is not None:
+                    note_recovered_failure(category)
+                    set_failure_category("timeout")
+                    raise LiveProviderError("[timeout] request deadline exhausted") from exc
                 raise LiveProviderError(f"[{category}] {exc}") from exc
             except LiveProviderError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                set_failure_category("unknown")
+                set_failure_category("internal_error")
                 raise LiveProviderError(
                     f"{spec.label}: {redact_secrets(str(exc))}"
                 ) from exc
@@ -744,7 +840,7 @@ def _llm_json_race(system: str, user: str, schema_hint: str) -> dict[str, Any]:
     # which would defeat first-wins latency. Shutdown with wait=False after a win.
     pool = ThreadPoolExecutor(max_workers=max_workers)
     try:
-        futures = {pool.submit(_one, p): p for p in order}
+        futures = {submit_with_context(pool, _one, p): p for p in order}
         for fut in as_completed(futures):
             provider = futures[fut]
             try:
@@ -792,9 +888,43 @@ def _contribution_usable(raw: dict[str, Any]) -> bool:
 def _debate_collect_timeout() -> float:
     raw = os.getenv("DEBATE_COLLECT_TIMEOUT_SEC", "35").strip()
     try:
-        return max(8.0, float(raw))
+        configured = max(8.0, float(raw))
     except ValueError:
-        return 35.0
+        configured = 35.0
+    remaining = remaining_budget_sec()
+    if remaining is None:
+        return configured
+    return max(0.1, min(configured, remaining))
+
+
+def _wait_for_drafts(futures: dict[Any, Any]) -> tuple[set[Any], set[Any]]:
+    """Wait for drafts, but stop waiting when the caller cancels or the deadline ends.
+
+    Pending futures are not force-stopped here. An already-running provider call
+    ends only when its own HTTP timeout fires or this request closes its client.
+    """
+    pending = set(futures)
+    done: set[Any] = set()
+    deadline = time.perf_counter() + _debate_collect_timeout()
+    while pending:
+        finished = {fut for fut in pending if fut.done()}
+        if finished:
+            done.update(finished)
+            pending -= finished
+            continue
+        if request_cancelled():
+            break
+        remaining = deadline - time.perf_counter()
+        budget = remaining_budget_sec()
+        if remaining <= 0 or (budget is not None and budget <= 0):
+            break
+        slice_timeout = min(0.25, remaining)
+        finished, pending = wait(pending, timeout=slice_timeout)
+        done.update(finished)
+    finished = {fut for fut in pending if fut.done()}
+    done.update(finished)
+    pending -= finished
+    return done, pending
 
 
 def _provider_aliases() -> dict[str, ProviderId]:
@@ -1296,8 +1426,8 @@ def _collect_parallel_drafts(
     max_workers = min(len(order), int(os.getenv("ORCHESTRATOR_MAX_PARALLEL", "7") or "7"))
     pool = ThreadPoolExecutor(max_workers=max_workers)
     try:
-        futures = {pool.submit(_one, p): p for p in order}
-        done, pending = wait(futures.keys(), timeout=_debate_collect_timeout())
+        futures = {submit_with_context(pool, _one, p): p for p in order}
+        done, pending = _wait_for_drafts(futures)
         for fut in pending:
             provider = futures[fut]
             fut.cancel()
@@ -1316,6 +1446,8 @@ def _collect_parallel_drafts(
                 errors.append(f"{PROVIDER_SPECS[provider].label}: {exc}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    # Keep drafts that already finished. A deadline must not discard them.
+    ensure_caller_present()
     return contributions, errors
 
 
@@ -1360,8 +1492,9 @@ def _judge_best_draft(
         for d in drafts:
             if d["id"] == winner_id or d["label"] == winner_id:
                 return d
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        if client_cancelled_stop(exc):
+            raise
     return max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
 
 
@@ -1410,8 +1543,9 @@ def _merge_best_points(
         )
         if _contribution_usable(merged):
             return merged, merge_model, merge_provider
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        if client_cancelled_stop(exc):
+            raise
 
     best = max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
     return best["raw"], best["model"], best["provider"]
@@ -1441,6 +1575,8 @@ def _collect_quality_drafts(
                 [],
             )
         except Exception as exc:  # noqa: BLE001
+            if client_cancelled_stop(exc):
+                raise
             return [], [str(exc)]
     return _collect_parallel_drafts(system, user, schema_hint, order)
 
@@ -1465,14 +1601,25 @@ def _llm_json_debate_critique(
         )
 
     quality_system = _quality_system(system)
+    ensure_request_active()
     drafts, errors = _collect_quality_drafts(system, user, schema_hint, order)
 
     if not drafts:
+        ensure_request_active()
         raise LiveProviderError(
             "Quality path: no usable drafts. "
             + (" | ".join(errors) if errors else "No providers attempted.")
         )
 
+    ensure_caller_present()
+    if deadline_exhausted():
+        chosen = max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
+        return _deadline_draft_fallback(
+            chosen["raw"],
+            provider=chosen["provider"],
+            model=chosen["model"],
+            strategy="critique",
+        )
     judge_provider = _pick_debate_provider(
         preferred=[d["provider"] for d in drafts],
         pin_env="DEBATE_JUDGE_PROVIDER",
@@ -1500,10 +1647,26 @@ def _llm_json_debate_critique(
     if revise_provider is None:
         revise_provider = draft_provider
 
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="critique",
+        )
     lit_block, lit_n = _literature_block_for_user(user)
     lit_meta = f";lit={lit_n}" if lit_n else ";lit=0"
 
     # --- Critique ---
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="critique",
+        )
     critic_system = (
         "You are a senior research critic for ResearchFlow Idea Analyst. "
         "Apply a Claude-level bar. Output critique JSON only — not the student reply.\n"
@@ -1531,6 +1694,8 @@ def _llm_json_debate_critique(
             critic_provider, critic_system, critic_user, CRITIQUE_SCHEMA
         )
     except Exception as exc:  # noqa: BLE001
+        if client_cancelled_stop(exc):
+            raise
         critique_error = redact_secrets(str(exc))[:160]
         _set_live_meta(
             provider=f"debate:{PROVIDER_SPECS[draft_provider].label}",
@@ -1545,6 +1710,14 @@ def _llm_json_debate_critique(
         return draft_raw
 
     # --- Revise ---
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="critique",
+        )
     revise_system = (
         f"{quality_system}\n\n"
         "You are the FINAL strong reviser after critique + literature retrieval. "
@@ -1598,6 +1771,8 @@ def _llm_json_debate_critique(
         )
         return revised
     except Exception as exc:  # noqa: BLE001
+        if client_cancelled_stop(exc):
+            raise
         _set_live_meta(
             provider=f"debate:{PROVIDER_SPECS[draft_provider].label}",
             model=draft_model,
@@ -1630,9 +1805,20 @@ def _llm_json_debate_ensemble(
     quality_system = _quality_system(system)
     drafts, errors = _collect_quality_drafts(system, user, schema_hint, order)
     if not drafts:
+        ensure_request_active()
         raise LiveProviderError(
             "Ensemble path: no usable drafts. "
             + (" | ".join(errors) if errors else "No providers attempted.")
+        )
+
+    ensure_caller_present()
+    if deadline_exhausted():
+        chosen = max(drafts, key=lambda d: _draft_heuristic_score(d["raw"]))
+        return _deadline_draft_fallback(
+            chosen["raw"],
+            provider=chosen["provider"],
+            model=chosen["model"],
+            strategy="ensemble",
         )
 
     draft_ids = ",".join(d["label"] for d in drafts)
@@ -1663,8 +1849,25 @@ def _llm_json_debate_ensemble(
     if revise_provider is None:
         revise_provider = draft_provider
 
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="ensemble",
+        )
     lit_block, lit_n = _literature_block_for_user(user)
     lit_meta = f";lit={lit_n}" if lit_n else ";lit=0"
+
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="ensemble",
+        )
 
     critic_system = (
         "You are a senior research critic for ResearchFlow Idea Analyst. "
@@ -1694,6 +1897,8 @@ def _llm_json_debate_ensemble(
             critic_provider, critic_system, critic_user, CRITIQUE_SCHEMA
         )
     except Exception as exc:  # noqa: BLE001
+        if client_cancelled_stop(exc):
+            raise
         critique_error = redact_secrets(str(exc))[:160]
         _set_live_meta(
             provider=f"debate:{PROVIDER_SPECS[draft_provider].label}",
@@ -1722,6 +1927,14 @@ def _llm_json_debate_ensemble(
         "Incorporate keep_points and revision_priorities; remove drop_points. "
         "Clarity for students > brevity."
     )
+    ensure_caller_present()
+    if deadline_exhausted():
+        return _deadline_draft_fallback(
+            draft_raw,
+            provider=draft_provider,
+            model=draft_model,
+            strategy="ensemble",
+        )
     revise_user = (
         f"Original student request / context:\n{user}\n\n"
         f"{lit_block}\n\n"
@@ -1760,6 +1973,8 @@ def _llm_json_debate_ensemble(
         )
         return revised
     except Exception as exc:  # noqa: BLE001
+        if client_cancelled_stop(exc):
+            raise
         _set_live_meta(
             provider=f"debate:{PROVIDER_SPECS[draft_provider].label}",
             model=draft_model,
@@ -1813,8 +2028,8 @@ def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str
     max_workers = min(len(order), int(os.getenv("ORCHESTRATOR_MAX_PARALLEL", "7") or "7"))
     pool = ThreadPoolExecutor(max_workers=max_workers)
     try:
-        futures = {pool.submit(_one, p): p for p in order}
-        done, pending = wait(futures.keys(), timeout=_debate_collect_timeout())
+        futures = {submit_with_context(pool, _one, p): p for p in order}
+        done, pending = _wait_for_drafts(futures)
         for fut in pending:
             provider = futures[fut]
             fut.cancel()
@@ -1829,6 +2044,8 @@ def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str
                 errors.append(f"{PROVIDER_SPECS[provider].label}: {exc}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    # Keep drafts that already finished. A deadline must not discard them.
+    ensure_caller_present()
 
     usable: list[dict[str, Any]] = []
     dropped: list[str] = []
@@ -1841,9 +2058,19 @@ def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str
     if not usable and contributions:
         usable = contributions
     if not usable:
+        ensure_request_active()
         raise LiveProviderError(
             "Debate collect failed — no valid provider answers. "
             + (" | ".join(errors) if errors else "No providers attempted.")
+        )
+
+    if deadline_exhausted():
+        best = max(usable, key=lambda d: _draft_heuristic_score(d["raw"]))
+        return _deadline_draft_fallback(
+            best["raw"],
+            provider=best["provider"],
+            model=best["model"],
+            strategy="merge",
         )
 
     if len(usable) == 1:
@@ -1926,6 +2153,9 @@ def _llm_json_debate_merge(system: str, user: str, schema_hint: str) -> dict[str
         )
         return synthesized
     except Exception as exc:  # noqa: BLE001
+        if client_cancelled_stop(exc):
+            raise
+
         def _size(item: dict[str, Any]) -> int:
             try:
                 return len(json.dumps(item["raw"], ensure_ascii=False))
@@ -1996,7 +2226,9 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
     if mode == "debate":
         try:
             return _llm_json_debate(system, user, schema_hint)
-        except LiveProviderError:
+        except LiveProviderError as exc:
+            if request_stopped(exc):
+                raise
             if os.getenv("ORCHESTRATION_FALLBACK_CASCADE", "true").strip().lower() in (
                 "0",
                 "false",
@@ -2015,19 +2247,32 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
 def live_http_error(exc: LiveProviderError) -> HTTPException:
     detail = redact_secrets(str(exc))
     lower = detail.lower()
-    if "[auth]" in lower:
-        status = 502
-        set_failure_category("auth")
-    elif "[quota]" in lower:
-        status = 503
-        set_failure_category("quota")
-    elif "[rate_limit]" in lower:
-        status = 429
-        set_failure_category("rate_limit")
-    elif "[timeout]" in lower:
+    category = failure_category_safe()
+    if "[client_cancelled]" in lower or category == "client_cancelled" or request_cancelled():
+        status = 499
+        set_failure_category("client_cancelled")
+    elif "[timeout]" in lower or category == "timeout" or "deadline exhausted" in lower:
         status = 504
         set_failure_category("timeout")
-    elif "[invalid_response]" in lower:
+    elif "[auth]" in lower or category == "auth":
+        status = 502
+        set_failure_category("auth")
+    elif "[quota]" in lower or category == "quota":
+        status = 503
+        set_failure_category("quota")
+    elif "[rate_limit]" in lower or category == "rate_limit":
+        status = 429
+        set_failure_category("rate_limit")
+    elif "[model_unavailable]" in lower or category == "model_unavailable":
+        status = 503
+        set_failure_category("model_unavailable")
+    elif "[unavailable]" in lower or category == "unavailable":
+        status = 503
+        set_failure_category("unavailable")
+    elif "[internal_error]" in lower or category == "internal_error":
+        status = 500
+        set_failure_category("internal_error")
+    elif "[invalid_response]" in lower or category == "invalid_response":
         status = 502
         set_failure_category("invalid_response")
     elif (
@@ -2040,7 +2285,7 @@ def live_http_error(exc: LiveProviderError) -> HTTPException:
         set_failure_category("not_configured")
     else:
         status = 502
-        if not failure_category_safe():
+        if not category:
             set_failure_category("unavailable")
     return HTTPException(status_code=status, detail=detail)
 
@@ -2214,7 +2459,7 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
 
     max_workers = min(len(order), int(os.getenv("ORCHESTRATOR_MAX_PARALLEL", "7") or "7"))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs = [pool.submit(_one, p) for p in order]
+        futs = [submit_with_context(pool, _one, p) for p in order]
         for fut in futs:
             results.append(fut.result())
 

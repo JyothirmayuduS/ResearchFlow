@@ -162,11 +162,12 @@ export async function startClarification(
   }
 
   try {
-    const { result, provider, model, prompt_version } = await runClarify({
-      raw_idea: rawIdea,
-      domain: project.domain,
-      project_title: project.title,
-    });
+    const { result, provider, model, prompt_version, latency_ms, request_id } =
+      await runClarify({
+        raw_idea: rawIdea,
+        domain: project.domain,
+        project_title: project.title,
+      });
 
     const { data: aiRun } = await supabase
       .from("ai_runs")
@@ -176,6 +177,8 @@ export async function startClarification(
         provider,
         model,
         prompt_version,
+        latency_ms,
+        request_hash: request_id,
       })
       .select("id")
       .single();
@@ -359,13 +362,14 @@ export async function sendIdeaChatMessage(
   await insertChatTurn(supabase, projectId, user.id, "user", userMessage);
 
   try {
-    const { result, provider, model, prompt_version } = await runChat({
-      raw_idea: rawIdea,
-      domain: project.domain,
-      project_title: project.title,
-      messages: history,
-      user_message: userMessage,
-    });
+    const { result, provider, model, prompt_version, latency_ms, request_id } =
+      await runChat({
+        raw_idea: rawIdea,
+        domain: project.domain,
+        project_title: project.title,
+        messages: history,
+        user_message: userMessage,
+      });
 
     await supabase.from("ai_runs").insert({
       project_id: projectId,
@@ -373,6 +377,8 @@ export async function sendIdeaChatMessage(
       provider,
       model,
       prompt_version,
+      latency_ms,
+      request_hash: request_id,
     });
 
     await insertChatTurn(
@@ -538,11 +544,12 @@ export async function generateBrief(
   }
 
   try {
-    const { result, provider, model, prompt_version } = await runBrief({
-      raw_idea: rawIdea,
-      domain: project.domain,
-      answers,
-    });
+    const { result, provider, model, prompt_version, latency_ms, request_id } =
+      await runBrief({
+        raw_idea: rawIdea,
+        domain: project.domain,
+        answers,
+      });
 
     const { data: aiRun } = await supabase
       .from("ai_runs")
@@ -552,6 +559,8 @@ export async function generateBrief(
         provider,
         model,
         prompt_version,
+        latency_ms,
+        request_hash: request_id,
       })
       .select("id")
       .single();
@@ -915,10 +924,11 @@ export async function generateQuestions(
   }
 
   try {
-    const { result, provider, model, prompt_version } = await runQuestions({
-      brief_title: brief.title || "Research brief",
-      brief_body: body,
-    });
+    const { result, provider, model, prompt_version, latency_ms, request_id } =
+      await runQuestions({
+        brief_title: brief.title || "Research brief",
+        brief_body: body,
+      });
 
     const { data: aiRun } = await supabase
       .from("ai_runs")
@@ -928,6 +938,8 @@ export async function generateQuestions(
         provider,
         model,
         prompt_version,
+        latency_ms,
+        request_hash: request_id,
       })
       .select("id")
       .single();

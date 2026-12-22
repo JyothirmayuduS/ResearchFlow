@@ -39,27 +39,65 @@ type ChatRequest = {
   user_message: string;
 };
 
+export type AiFailureCategory =
+  | "not_configured"
+  | "auth"
+  | "rate_limit"
+  | "timeout"
+  | "unavailable"
+  | "invalid_response"
+  | "not_found"
+  | "unknown";
+
+export class ResearchAiError extends Error {
+  readonly category: AiFailureCategory;
+  readonly status: number | null;
+  readonly requestId: string;
+
+  constructor(
+    message: string,
+    category: AiFailureCategory,
+    status: number | null = null,
+    requestId = "",
+  ) {
+    super(message);
+    this.name = "ResearchAiError";
+    this.category = category;
+    this.status = status;
+    this.requestId = requestId;
+  }
+}
+
 type RemoteEnvelope<T> = {
   result: T;
   provider: string;
   model: string;
   prompt_version: string;
+  latency_ms: number;
+  request_id: string;
+  fallback_attempts: number;
 };
 
-/**
- * Cap Next→FastAPI wait. Default 120s so debate + multi-source lit can finish;
- * override with RESEARCH_AI_FETCH_TIMEOUT_MS (e.g. 90000 on tighter hosts).
- */
-const FETCH_TIMEOUT_MS = (() => {
+type RunResult<T> = {
+  result: T;
+  provider: string;
+  model: string;
+  prompt_version: string;
+  latency_ms: number;
+  request_id: string;
+};
+
+const WAKE_TIMEOUT_MS = 8_000;
+
+function fetchTimeoutMs(): number {
   const raw = process.env.RESEARCH_AI_FETCH_TIMEOUT_MS?.trim();
   const parsed = raw ? Number.parseInt(raw, 10) : NaN;
   if (Number.isFinite(parsed) && parsed >= 5_000) return parsed;
   return 120_000;
-})();
-const WAKE_TIMEOUT_MS = 8_000;
+}
 
 /** Never surface provider API keys / query tokens in UI error toasts. */
-function redactSecrets(text: string): string {
+export function redactSecrets(text: string): string {
   return text
     .replace(/([?&]key=)[^&\s"']+/gi, "$1[REDACTED]")
     .replace(/(api[_-]?key=)[^&\s"']+/gi, "$1[REDACTED]")
@@ -71,17 +109,90 @@ function redactSecrets(text: string): string {
     .replace(/https?:\/\/\S+/g, "[url]");
 }
 
+function researchAiUrl(): string {
+  return process.env.RESEARCH_AI_URL?.replace(/\/$/, "") || "";
+}
+
+function researchAiToken(): string {
+  return process.env.RESEARCH_AI_SERVICE_TOKEN?.trim() || "";
+}
+
 function researchAiConfigured(): boolean {
-  return Boolean(process.env.RESEARCH_AI_URL?.replace(/\/$/, ""));
+  return Boolean(researchAiUrl());
 }
 
 /**
- * When RESEARCH_AI_URL is set, Next must talk to FastAPI and must not silently
- * fall back to in-process fixtures (production live path). Offline/dev without
- * the URL still uses local fixtures.
+ * Fixture coaching is allowed only when no live FastAPI URL is configured
+ * and the process is not a production deploy. Production must fail closed.
  */
-function allowLocalFixtureFallback(): boolean {
-  return !researchAiConfigured();
+export function allowLocalFixtureFallback(): boolean {
+  if (researchAiConfigured()) return false;
+  if (process.env.NODE_ENV === "production") return false;
+  if (process.env.RESEARCH_AI_ALLOW_FIXTURE === "1") return true;
+  if (process.env.NODE_ENV === "test") return true;
+  return true;
+}
+
+function newRequestId(): string {
+  return `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function logAiEvent(event: Record<string, unknown>): void {
+  console.info(JSON.stringify({ event: "research_ai_request", ...event }));
+}
+
+function classifyHttpStatus(status: number): AiFailureCategory {
+  if (status === 401 || status === 403) return "auth";
+  if (status === 404) return "not_found";
+  if (status === 429) return "rate_limit";
+  if (status === 504) return "timeout";
+  if (status >= 500) return "unavailable";
+  return "unknown";
+}
+
+function messageForCategory(
+  category: AiFailureCategory,
+  path: string,
+  status: number | null,
+  detail: string,
+): string {
+  const suffix = detail ? `: ${detail}` : "";
+  switch (category) {
+    case "not_configured":
+      return `Research AI is not configured${suffix}`;
+    case "auth":
+      return `Research AI authentication failed (${status ?? "auth"})${suffix}`;
+    case "rate_limit":
+      return `Research AI rate limited the request${suffix}`;
+    case "timeout":
+      return `Research AI request timed out${suffix}`;
+    case "not_found":
+      return `Research AI endpoint ${path} was not found${suffix}`;
+    case "invalid_response":
+      return `Research AI returned a malformed response${suffix}`;
+    case "unavailable":
+      return `Research AI upstream failure (${status ?? "5xx"})${suffix}`;
+    default:
+      return `research-ai ${path} failed${status ? `: ${status}` : ""}${suffix}`;
+  }
+}
+
+function requireLiveConfig(): { base: string; token: string } {
+  const base = researchAiUrl();
+  const token = researchAiToken();
+  if (!base) {
+    throw new ResearchAiError(
+      "RESEARCH_AI_URL is not configured.",
+      "not_configured",
+    );
+  }
+  if (!token) {
+    throw new ResearchAiError(
+      "RESEARCH_AI_SERVICE_TOKEN is not configured.",
+      "not_configured",
+    );
+  }
+  return { base, token };
 }
 
 /**
@@ -89,7 +200,7 @@ function allowLocalFixtureFallback(): boolean {
  * user clicks Ask clarifying questions / Analyze now.
  */
 export async function wakeResearchAi(): Promise<void> {
-  const base = process.env.RESEARCH_AI_URL?.replace(/\/$/, "");
+  const base = researchAiUrl();
   if (!base) return;
 
   const controller = new AbortController();
@@ -111,173 +222,256 @@ async function callResearchAi<T>(
   path: string,
   body: unknown,
   schema: { parse: (data: unknown) => T },
-): Promise<RemoteEnvelope<T> | null> {
-  const base = process.env.RESEARCH_AI_URL?.replace(/\/$/, "");
-  if (!base) return null;
-
-  const token = process.env.RESEARCH_AI_SERVICE_TOKEN || "";
+  requestType: string,
+): Promise<RemoteEnvelope<T>> {
+  const { base, token } = requireLiveConfig();
+  const requestId = newRequestId();
+  const started = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), fetchTimeoutMs());
   try {
     const res = await fetch(`${base}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        Authorization: `Bearer ${token}`,
+        "X-Request-ID": requestId,
       },
       body: JSON.stringify(body),
       cache: "no-store",
       signal: controller.signal,
     });
 
+    const latency = Date.now() - started;
     if (!res.ok) {
       let detail = "";
       try {
         const errBody = (await res.json()) as { detail?: string };
-        if (errBody?.detail) detail = `: ${redactSecrets(errBody.detail)}`;
+        if (errBody?.detail) detail = redactSecrets(String(errBody.detail));
       } catch {
         /* ignore */
       }
-      throw new Error(`research-ai ${path} failed: ${res.status}${detail}`);
+      const category = classifyHttpStatus(res.status);
+      logAiEvent({
+        request_id: requestId,
+        request_type: requestType,
+        latency_ms: latency,
+        success: false,
+        failure_category: category,
+        status: res.status,
+      });
+      throw new ResearchAiError(
+        messageForCategory(category, path, res.status, detail),
+        category,
+        res.status,
+        requestId,
+      );
     }
-    const json = (await res.json()) as Record<string, unknown>;
+
+    let json: Record<string, unknown>;
+    try {
+      json = (await res.json()) as Record<string, unknown>;
+    } catch {
+      logAiEvent({
+        request_id: requestId,
+        request_type: requestType,
+        latency_ms: latency,
+        success: false,
+        failure_category: "invalid_response",
+      });
+      throw new ResearchAiError(
+        messageForCategory("invalid_response", path, res.status, ""),
+        "invalid_response",
+        res.status,
+        requestId,
+      );
+    }
+
     const meta = (json._meta as Record<string, string> | undefined) || {};
-    const { _meta: _ignored, ...rest } = json;
+    const rest = { ...json };
+    delete rest._meta;
+    const liveProvider = String(meta.provider || "").trim().toLowerCase();
+    const liveModel = String(meta.model || "").trim().toLowerCase();
+    const liveMode = String(meta.ai_mode || "").trim().toLowerCase();
+    if (
+      process.env.NODE_ENV === "production" &&
+      (liveProvider === "fixture" ||
+        liveModel === "deterministic" ||
+        liveMode === "fixture")
+    ) {
+      logAiEvent({
+        request_id: meta.request_id || requestId,
+        request_type: requestType,
+        provider: meta.provider || "",
+        model: meta.model || "",
+        latency_ms: latency,
+        success: false,
+        failure_category: "invalid_response",
+      });
+      throw new ResearchAiError(
+        "Research AI returned a fixture result on a live production path.",
+        "invalid_response",
+        res.status,
+        requestId,
+      );
+    }
+    let parsed: T;
+    try {
+      parsed = schema.parse(rest);
+    } catch {
+      logAiEvent({
+        request_id: requestId,
+        request_type: requestType,
+        provider: meta.provider || "",
+        model: meta.model || "",
+        latency_ms: latency,
+        success: false,
+        failure_category: "invalid_response",
+      });
+      throw new ResearchAiError(
+        messageForCategory("invalid_response", path, res.status, ""),
+        "invalid_response",
+        res.status,
+        requestId,
+      );
+    }
+
+    const latencyMs = Number.parseInt(meta.latency_ms || "", 10);
+    logAiEvent({
+      request_id: meta.request_id || requestId,
+      request_type: requestType,
+      provider: meta.provider || "research-ai",
+      model: meta.model || "remote",
+      latency_ms: Number.isFinite(latencyMs) ? latencyMs : latency,
+      success: true,
+      fallback_attempts: Number.parseInt(meta.fallback_attempts || "0", 10) || 0,
+    });
     return {
-      result: schema.parse(rest),
+      result: parsed,
       provider: meta.provider || "research-ai",
       model: meta.model || "remote",
       prompt_version: meta.prompt_version || "idea-analyst-v1",
+      latency_ms: Number.isFinite(latencyMs) ? latencyMs : latency,
+      request_id: meta.request_id || requestId,
+      fallback_attempts: Number.parseInt(meta.fallback_attempts || "0", 10) || 0,
     };
+  } catch (err) {
+    if (err instanceof ResearchAiError) throw err;
+    const aborted =
+      (err instanceof Error && err.name === "AbortError") ||
+      (typeof err === "object" &&
+        err !== null &&
+        "name" in err &&
+        (err as { name?: string }).name === "AbortError");
+    const category: AiFailureCategory = aborted ? "timeout" : "unavailable";
+    logAiEvent({
+      request_id: requestId,
+      request_type: requestType,
+      latency_ms: Date.now() - started,
+      success: false,
+      failure_category: category,
+    });
+    throw new ResearchAiError(
+      messageForCategory(category, path, null, ""),
+      category,
+      aborted ? 504 : 502,
+      requestId,
+    );
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function runChat(input: ChatRequest): Promise<{
-  result: ChatOutput;
-  provider: string;
-  model: string;
-  prompt_version: string;
-}> {
-  try {
-    const remote = await callResearchAi(
-      "/v1/idea/chat",
-      input,
-      ChatOutputSchema,
-    );
-    if (remote) return remote;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    // Before research-ai is redeployed, /v1/idea/chat may 404 — still coach locally.
-    if (msg.includes("404") || allowLocalFixtureFallback()) {
-      console.warn("research-ai chat fallback:", err);
-      return {
-        result: fixtureChat(
-          input.raw_idea,
-          input.user_message,
-          input.messages.some((m) => m.role === "assistant"),
-        ),
-        provider: "fixture",
-        model: "deterministic",
-        prompt_version: "idea-chat-fixture-v1",
-      };
-    }
-    throw err instanceof Error ? err : new Error("research-ai chat failed");
-  }
-
+function fixtureMeta(promptVersion: string): Omit<RunResult<never>, "result"> {
   return {
-    result: fixtureChat(
-      input.raw_idea,
-      input.user_message,
-      input.messages.some((m) => m.role === "assistant"),
-    ),
     provider: "fixture",
     model: "deterministic",
-    prompt_version: "idea-chat-fixture-v1",
+    prompt_version: promptVersion,
+    latency_ms: 0,
+    request_id: "fixture",
   };
 }
 
-export async function runClarify(input: ClarifyRequest): Promise<{
-  result: ClarifyOutput;
-  provider: string;
-  model: string;
-  prompt_version: string;
-}> {
-  try {
-    const remote = await callResearchAi(
-      "/v1/idea/clarify",
-      input,
-      ClarifyOutputSchema,
-    );
-    if (remote) return remote;
-  } catch (err) {
-    if (!allowLocalFixtureFallback()) {
-      throw err instanceof Error
-        ? err
-        : new Error("research-ai clarify failed");
-    }
-    console.warn("research-ai clarify fallback:", err);
-  }
-
+function asRunResult<T>(remote: RemoteEnvelope<T>): RunResult<T> {
   return {
-    result: fixtureClarify(input.raw_idea, input.domain),
-    provider: "fixture",
-    model: "deterministic",
-    prompt_version: "idea-clarify-fixture-v1",
+    result: remote.result,
+    provider: remote.provider,
+    model: remote.model,
+    prompt_version: remote.prompt_version,
+    latency_ms: remote.latency_ms,
+    request_id: remote.request_id,
   };
 }
 
-export async function runBrief(input: BriefRequest): Promise<{
-  result: BriefOutput;
-  provider: string;
-  model: string;
-  prompt_version: string;
-}> {
-  try {
-    const remote = await callResearchAi("/v1/idea/brief", input, BriefOutputSchema);
-    if (remote) return remote;
-  } catch (err) {
+async function runLiveOrFixture<T>(
+  path: string,
+  body: unknown,
+  schema: { parse: (data: unknown) => T },
+  requestType: string,
+  fixture: () => T,
+  fixturePrompt: string,
+): Promise<RunResult<T>> {
+  if (!researchAiConfigured()) {
     if (!allowLocalFixtureFallback()) {
-      throw err instanceof Error ? err : new Error("research-ai brief failed");
+      throw new ResearchAiError(
+        "RESEARCH_AI_URL is not configured.",
+        "not_configured",
+      );
     }
-    console.warn("research-ai brief fallback:", err);
+    return { result: fixture(), ...fixtureMeta(fixturePrompt) };
   }
-
-  return {
-    result: fixtureBrief(input.raw_idea, input.answers, input.domain),
-    provider: "fixture",
-    model: "deterministic",
-    prompt_version: "idea-brief-fixture-v1",
-  };
+  return asRunResult(await callResearchAi(path, body, schema, requestType));
 }
 
-export async function runQuestions(input: QuestionsRequest): Promise<{
-  result: QuestionsOutput;
-  provider: string;
-  model: string;
-  prompt_version: string;
-}> {
-  try {
-    const remote = await callResearchAi(
-      "/v1/idea/questions",
-      input,
-      QuestionsOutputSchema,
-    );
-    if (remote) return remote;
-  } catch (err) {
-    if (!allowLocalFixtureFallback()) {
-      throw err instanceof Error
-        ? err
-        : new Error("research-ai questions failed");
-    }
-    console.warn("research-ai questions fallback:", err);
-  }
+export async function runChat(input: ChatRequest): Promise<RunResult<ChatOutput>> {
+  return runLiveOrFixture(
+    "/v1/idea/chat",
+    input,
+    ChatOutputSchema,
+    "chat",
+    () =>
+      fixtureChat(
+        input.raw_idea,
+        input.user_message,
+        input.messages.some((m) => m.role === "assistant"),
+      ),
+    "idea-chat-fixture-v1",
+  );
+}
 
-  return {
-    result: fixtureQuestions(input.brief_title, input.brief_body),
-    provider: "fixture",
-    model: "deterministic",
-    prompt_version: "idea-questions-fixture-v1",
-  };
+export async function runClarify(
+  input: ClarifyRequest,
+): Promise<RunResult<ClarifyOutput>> {
+  return runLiveOrFixture(
+    "/v1/idea/clarify",
+    input,
+    ClarifyOutputSchema,
+    "clarify",
+    () => fixtureClarify(input.raw_idea, input.domain),
+    "idea-clarify-fixture-v1",
+  );
+}
+
+export async function runBrief(input: BriefRequest): Promise<RunResult<BriefOutput>> {
+  return runLiveOrFixture(
+    "/v1/idea/brief",
+    input,
+    BriefOutputSchema,
+    "brief",
+    () => fixtureBrief(input.raw_idea, input.answers, input.domain),
+    "idea-brief-fixture-v1",
+  );
+}
+
+export async function runQuestions(
+  input: QuestionsRequest,
+): Promise<RunResult<QuestionsOutput>> {
+  return runLiveOrFixture(
+    "/v1/idea/questions",
+    input,
+    QuestionsOutputSchema,
+    "questions",
+    () => fixtureQuestions(input.brief_title, input.brief_body),
+    "idea-questions-fixture-v1",
+  );
 }

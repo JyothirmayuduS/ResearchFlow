@@ -1104,27 +1104,45 @@ def _focused_queries_for_domain(domain: DomainId) -> list[str]:
 def _modality_queries(query: str) -> list[str]:
     """Extra focused queries when the idea is wearable/PPG/etc. (general domain)."""
     low = (query or "").lower()
-    if re.search(r"blood[- ]pressure", low):
-        return [
-            "cuffless blood pressure estimation wrist PPG MAE mmHg",
-            "photoplethysmography blood pressure waveform features",
-        ]
-    if re.search(r"respiratory[- ]rate|respiration|breathing rate", low):
-        return [
-            "respiratory rate estimation wrist PPG breathing",
-            "photoplethysmography respiration rate MAE",
-        ]
-    if re.search(r"\btemperature\b", low) and "heart rate" not in low and "heart-rate" not in low:
-        return [
-            "wearable temperature logger greenhouse skin air temperature",
-            "low-cost temperature sensor calibration RMSE",
-        ]
-    if any(k in low for k in ("ppg", "photoplethysmograph", "heart rate", "heart-rate")):
-        return [
-            "PPG heart rate estimation motion artifact MAE bpm wearable",
-            "photoplethysmography IMU fusion heart rate RMSE during exercise",
-            "wrist PPG DaLiA heart rate deep learning MAE",
-        ]
+    heart = "heart rate" in low or "heart-rate" in low
+    blood = bool(re.search(r"blood[- ]pressure", low))
+    respiratory = bool(re.search(r"respiratory[- ]rate|respiration|breathing rate", low))
+    temperature = bool(re.search(r"\btemperature\b", low))
+    ppg = any(k in low for k in ("ppg", "photoplethysmograph", "heart rate", "heart-rate"))
+    focused: list[str] = []
+    if blood:
+        focused.extend(
+            [
+                "cuffless blood pressure estimation wrist PPG MAE mmHg",
+                "photoplethysmography blood pressure waveform features",
+            ]
+        )
+    if respiratory:
+        focused.extend(
+            [
+                "respiratory rate estimation wrist PPG breathing",
+                "photoplethysmography respiration rate MAE",
+            ]
+        )
+    if temperature:
+        focused.extend(
+            [
+                "wearable temperature logger greenhouse skin air temperature",
+                "low-cost temperature sensor calibration RMSE",
+            ]
+        )
+    # A named second target must not drop the heart-rate pack. A single
+    # non-heart target still keeps its own pack and does not default to heart rate.
+    if heart or (ppg and not blood and not respiratory and not temperature):
+        focused.extend(
+            [
+                "PPG heart rate estimation motion artifact MAE bpm wearable",
+                "photoplethysmography IMU fusion heart rate RMSE during exercise",
+                "wrist PPG DaLiA heart rate deep learning MAE",
+            ]
+        )
+    if focused:
+        return focused
     if any(k in low for k in ("fall detection", "imu", "accelerometer")):
         return [
             "wearable IMU fall detection accuracy machine learning",
@@ -1301,7 +1319,7 @@ def _rank_and_trim(
     prepared: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     for paper in papers:
-        item = verify_paper(dict(paper), intent, resolve=True)
+        item = verify_paper(dict(paper), intent)
         item["cited_by"] = item.get("cited_by_count") or item.get("cited_by") or 0
         prepared.append(item)
         if not item.get("topic_relevant"):
@@ -1358,6 +1376,15 @@ def _rank_and_trim(
         if (paper.get("relevance_class") or classify_relevance(paper, intent)) == "direct"
     ]
     kept = (direct or (on_topic + weak))[:limit]
+    # Resolve only the papers that will be presented. Ranking does not need Crossref.
+    resolved_kept: list[dict[str, Any]] = []
+    for paper in kept:
+        item = verify_paper(paper, intent, resolve=True)
+        for key in ("relevance", "evidence_completeness", "recency", "cited_by"):
+            if key in paper:
+                item[key] = paper[key]
+        resolved_kept.append(item)
+    kept = resolved_kept
     if funnel is not None:
         funnel["raw_unique"] = len(papers)
         funnel["after_verify_topic"] = len(verified)

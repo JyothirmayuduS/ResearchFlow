@@ -15,8 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.academic_hooks import _rank_and_trim, _search_queries  # noqa: E402
-from app.doi_verify import classify_relevance, filter_verified_papers, verify_paper  # noqa: E402
+from app.academic_hooks import _modality_queries, _rank_and_trim, _search_queries  # noqa: E402
+from app.doi_verify import (  # noqa: E402
+    classify_relevance,
+    filter_verified_papers,
+    resolve_doi,
+    verify_paper,
+)
 from app.evidence import extract_paper_evidence  # noqa: E402
 from app.provider import _normalize_student_markdown  # noqa: E402
 from app.render import apply_deterministic_facts, render_evaluation, render_literature_table  # noqa: E402
@@ -60,6 +65,18 @@ class ExtractionAssociationTests(unittest.TestCase):
         self.assertNotIn("0.3", evaluation)
         self.assertIn("2.43", table)
         self.assertIn("3.35", evaluation)
+
+    def test_absolute_metric_survives_nearby_change_wording(self) -> None:
+        reduced = _evidence(
+            "Error was reduced by the adaptive filter to an MAE of 2.4 bpm."
+        )
+        published = _evidence(
+            "The estimator changes the reported result by publishing MAE of 2.43 bpm."
+        )
+        self.assertTrue(any(row.value == "2.4" and row.metric == "MAE" for row in reduced.results))
+        self.assertTrue(any(row.value == "2.43" and row.metric == "MAE" for row in published.results))
+        relative = _evidence("PULSE reducing the mean absolute error by 22.6%.")
+        self.assertFalse(any(row.value == "22.6" for row in relative.results))
 
     def test_dataset_is_not_copied_from_the_first_paper_mention(self) -> None:
         abstract = (
@@ -270,6 +287,8 @@ class OverlapAnalysisTests(unittest.TestCase):
         self.assertFalse(gap["novelty_verified"])
 
     def test_rendered_reply_reports_overlap_and_does_not_claim_novelty(self) -> None:
+        from app.overlap import classify_literature_overlap
+
         rendered = _rendered_ppg()
         low = rendered.lower()
         self.assertIn("## literature overlap", low)
@@ -287,8 +306,27 @@ class OverlapAnalysisTests(unittest.TestCase):
             )
         )
         self.assertIn("unverified", overlap)
+        self.assertIn("preliminary", overlap)
+        self.assertIn("title", overlap)
+        self.assertIn("abstract", overlap)
         self.assertNotIn("verified novelty", low)
         self.assertNotIn("this gap is novel", low)
+        self.assertNotIn("methodological equivalence", overlap)
+        self.assertNotIn("what is not novel", low)
+        self.assertNotIn("you must still collect your own recordings", low)
+        direct = classify_literature_overlap(
+            "SMD-NLMS estimates heart rate from wrist PPG during walking.",
+            [
+                {
+                    "title": "Wrist PPG heart rate with SMD-NLMS",
+                    "abstract": "SMD-NLMS estimates heart rate from wrist PPG during walking and reports MAE of 2.43 bpm.",
+                    "doi": NLMS_DOI,
+                }
+            ],
+        )
+        self.assertFalse(direct["novelty_verified"])
+        self.assertIn("preliminary", direct["reason"].lower())
+        self.assertNotIn("already present", direct["reason"].lower())
 
 
 class TopicAndIdentityTests(unittest.TestCase):
@@ -331,6 +369,21 @@ class TopicAndIdentityTests(unittest.TestCase):
             "year": 2023,
         }
         self.assertNotEqual(classify_relevance(ppg, intent), "direct")
+        aside = {
+            "title": "Wrist photoplethysmography during walking",
+            "abstract": "Wrist PPG was recorded during walking. The session log also notes skin temperature.",
+            "doi": "10.1000/ppg.aside",
+            "year": 2024,
+            "authors": ["A"],
+            "source": "openalex",
+        }
+        heart = parse_research_intent(PPG_PROMPT)
+        self.assertNotEqual(classify_relevance(aside, heart), "irrelevant")
+        from app.doi_verify import _target_mismatch
+        from app.ranking import score_paper
+
+        self.assertFalse(_target_mismatch(aside, heart))
+        self.assertGreaterEqual(float(score_paper(aside, heart)["relevance"]), 0.4)
         ranked = _rank_and_trim(
             [temp, ppg],
             limit=4,
@@ -369,6 +422,70 @@ class TopicAndIdentityTests(unittest.TestCase):
         })
         self.assertEqual(checked.get("doi_resolution"), "metadata_mismatch")
         self.assertNotEqual(checked.get("verification_status"), "verified")
+        self.assertEqual(checked.get("resolved_year"), paper["year"])
+
+    def test_registry_year_mismatch_is_visible_in_the_rendered_table(self) -> None:
+        paper = dict(PPG_PAPERS["10.1109/jbhi.2025.3580474"])
+        paper["doi_resolution"] = "metadata_mismatch"
+        paper["resolved_year"] = 2026
+        pool = [paper if item.get("doi") == paper["doi"] else dict(item) for item in PPG_PAPERS.values()]
+        rendered = _normalize_student_markdown(
+            apply_deterministic_facts(PPG_REPLY, parse_research_intent(PPG_PROMPT), pool)
+        )
+        row = next(
+            line
+            for line in rendered.splitlines()
+            if paper["doi"] in line and line.startswith("|")
+        )
+        self.assertIn("2025", row)
+        self.assertIn("DOI registry 2026", row)
+        self.assertNotIn("verified year", rendered.lower())
+
+    def test_ranking_keeps_crossref_resolution(self) -> None:
+        intent = parse_research_intent(PPG_PROMPT)
+        paper = dict(PPG_PAPERS[NLMS_DOI])
+        resolved = verify_paper(
+            paper,
+            intent,
+            resolved_record={
+                "doi": NLMS_DOI,
+                "title": paper["title"],
+                "year": paper["year"],
+            },
+        )
+        self.assertEqual(resolved.get("doi_resolution"), "resolved")
+        kept = filter_verified_papers([resolved], intent)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].get("doi_resolution"), "resolved")
+        self.assertEqual(kept[0].get("resolved_year"), paper["year"])
+
+        def _record(doi: str) -> dict:
+            return {"doi": doi, "title": paper["title"], "year": paper["year"]}
+
+        from unittest.mock import patch
+
+        with patch("app.doi_verify.resolve_doi", side_effect=_record):
+            ranked = _rank_and_trim([paper], limit=4, query=PPG_PROMPT)
+        self.assertEqual(len(ranked), 1)
+        self.assertEqual(ranked[0].get("doi_resolution"), "resolved")
+        self.assertEqual(ranked[0].get("resolved_year"), paper["year"])
+
+    def test_failed_doi_lookup_is_not_cached(self) -> None:
+        import app.doi_verify as doi_verify
+        from unittest.mock import patch
+
+        doi_verify._DOI_CACHE.clear()
+        calls = {"n": 0}
+
+        def _boom(*_args, **_kwargs):
+            calls["n"] += 1
+            raise TimeoutError("crossref timeout")
+
+        with patch("app.doi_verify.urllib.request.urlopen", side_effect=_boom):
+            self.assertIsNone(resolve_doi("10.1000/timeout.1"))
+            self.assertIsNone(resolve_doi("10.1000/timeout.1"))
+        self.assertEqual(calls["n"], 2)
+        self.assertNotIn("10.1000/timeout.1", doi_verify._DOI_CACHE)
 
 
 class IntentAndQueryTests(unittest.TestCase):
@@ -390,6 +507,33 @@ class IntentAndQueryTests(unittest.TestCase):
         self.assertNotIn("i want to develop", queries)
         self.assertIn("ppg", queries)
         self.assertIn("peak", queries)
+
+    def test_combined_measurement_targets_keep_each_query_pack(self) -> None:
+        combined_bp = " ".join(
+            _modality_queries("Estimate heart rate and blood pressure from wrist PPG.")
+        ).lower()
+        combined_resp = " ".join(
+            _modality_queries("Estimate heart-rate and respiratory-rate from wrist PPG.")
+        ).lower()
+        bp_only = " ".join(_modality_queries("Estimate blood pressure from wrist PPG.")).lower()
+        resp_only = " ".join(
+            _modality_queries("Estimate respiratory rate from wrist PPG during sleep.")
+        ).lower()
+        temperature = " ".join(
+            _modality_queries(
+                "Build a wearable temperature logger for a greenhouse. Include literature."
+            )
+        ).lower()
+        self.assertIn("blood pressure", combined_bp)
+        self.assertIn("heart rate", combined_bp)
+        self.assertIn("respiratory rate", combined_resp)
+        self.assertIn("heart rate", combined_resp)
+        self.assertIn("blood pressure", bp_only)
+        self.assertNotIn("heart rate estimation motion", bp_only)
+        self.assertIn("respiratory rate", resp_only)
+        self.assertNotIn("heart rate estimation motion", resp_only)
+        self.assertIn("temperature", temperature)
+        self.assertNotIn("heart rate estimation motion", temperature)
 
     def test_hostel_water_gate_still_drops_junk(self) -> None:
         hostel = (

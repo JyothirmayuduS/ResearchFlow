@@ -128,9 +128,8 @@ def _target_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
     # A bare sensor name is not a measurement target. Do not assume heart rate.
     if not wanted:
         return False
+    # Use the title. An abstract aside about another target is not the paper's target.
     found = _targets(str(paper.get("title") or ""))
-    if not found:
-        found = _targets(str(paper.get("abstract") or ""))
     if not found:
         return False
     return wanted.isdisjoint(found)
@@ -212,7 +211,7 @@ def resolve_doi(doi: str) -> dict[str, Any] | None:
         with urllib.request.urlopen(request, timeout=4) as resp:  # noqa: S310
             payload = json.loads(resp.read().decode())
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-        _DOI_CACHE[key] = None
+        # A timeout is not a permanent miss. Leave the DOI unresolved and retry later.
         return None
     message = payload.get("message") or {}
     title = ""
@@ -273,6 +272,8 @@ def verify_paper(
             item["resolved_title"] = record.get("title")
         else:
             item["doi_resolution"] = "metadata_mismatch"
+            item["resolved_year"] = record.get("year")
+            item["resolved_title"] = record.get("title")
     elif item.get("title") and item.get("year"):
         item["doi_resolution"] = "metadata_matched"
     else:
@@ -313,7 +314,16 @@ def filter_verified_papers(
     kept: list[dict[str, Any]] = []
     seen: set[str] = set()
     for paper in papers:
+        prior_resolution = paper.get("doi_resolution")
+        prior_year = paper.get("resolved_year")
+        prior_title = paper.get("resolved_title")
         item = verify_paper(paper, intent)
+        if prior_resolution in {"resolved", "metadata_mismatch"}:
+            item["doi_resolution"] = prior_resolution
+            if prior_year is not None:
+                item["resolved_year"] = prior_year
+            if prior_title:
+                item["resolved_title"] = prior_title
         if not item.get("topic_relevant"):
             continue
         if not (has_stable_source_id(item) or has_usable_publication_metadata(item)):

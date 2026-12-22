@@ -41,7 +41,7 @@ def classify_literature_overlap(claim: str, papers: list[dict[str, Any]] | None)
             "label": "unverified",
             "novelty_verified": False,
             "evidence": [],
-            "reason": "No retrieved paper content was available to check the claim.",
+            "reason": "No retrieved title or abstract was available to check the claim.",
         }
 
     scored: list[tuple[float, dict[str, Any], set[str]]] = []
@@ -65,22 +65,40 @@ def classify_literature_overlap(claim: str, papers: list[dict[str, Any]] | None)
 
     if positive_claim and negated_claim and best_score >= 0.25:
         label = "counter_evidence"
-        reason = "A retrieved paper reports the opposite outcome for the same task."
+        reason = (
+            "A retrieved title or abstract appears to report a different outcome. "
+            "This preliminary reading is not a verified contradiction."
+        )
     elif best_score >= 0.72:
         label = "direct_overlap"
-        reason = "The claim restates a result already present in a retrieved paper."
+        reason = (
+            "A retrieved title or abstract appears to restate this claim. "
+            "This preliminary similarity is not a verified overlap."
+        )
     elif best_score >= 0.4:
         label = "partial_overlap"
-        reason = "The claim shares the task with a retrieved paper and adds a different element."
+        reason = (
+            "A retrieved title or abstract shares part of this claim. "
+            "This preliminary similarity is not a confirmed task match."
+        )
     elif method_overlap and best_score < 0.4:
         label = "methodological_similarity"
-        reason = "A retrieved paper uses a similar method on a different task."
+        reason = (
+            "A retrieved title or abstract uses related method words on a different task. "
+            "This preliminary similarity is not methodological equivalence."
+        )
     elif best_score < 0.4:
         label = "candidate_gap"
-        reason = "Retrieved papers do not state this claim. That is not evidence that the idea is new."
+        reason = (
+            "Retrieved titles and abstracts do not state this claim. "
+            "That is not evidence that the idea is new."
+        )
     else:
         label = "partial_overlap"
-        reason = "Retrieved papers share part of the claim."
+        reason = (
+            "Retrieved titles and abstracts share part of the claim. "
+            "This preliminary similarity is not a verified overlap."
+        )
 
     return {
         "label": label,
@@ -103,6 +121,7 @@ def render_overlap_section(claim: str, papers: list[dict[str, Any]] | None) -> s
     label = result["label"].replace("_", " ")
     lines = [
         "## Literature overlap",
+        "Titles and abstracts support only a preliminary similarity assessment.",
         f"Overlap class: {label}.",
         result["reason"],
         "Novelty remains unverified. A candidate gap is not evidence that the idea is new.",

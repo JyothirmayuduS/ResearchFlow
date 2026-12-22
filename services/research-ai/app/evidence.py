@@ -639,11 +639,12 @@ def _metric_label(label: str, unit: str | None, sentence: str) -> str:
     return label
 
 
-def _relative_change(sentence: str, start: int) -> bool:
-    window = sentence[max(0, start - 72) : start + 72].lower()
-    if re.search(r"reduc(?:e|ed|es|ing).{0,48}\bby\b", window):
-        return True
-    return bool(re.search(r"\b(?:change|changes|changed)\b.{0,48}\bby\b", window))
+def _relative_change(sentence: str, value: str) -> bool:
+    """True only when this number is the amount of a relative change."""
+    number = (value or "").split()[0]
+    if not number:
+        return False
+    return bool(re.search(rf"\bby\s+{re.escape(number)}\b", sentence, re.I))
 
 
 def _method_hits(span: str, methods: list[str], aliases: dict[str, str] | None = None) -> list[tuple[int, str]]:
@@ -826,7 +827,7 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
             metric = _metric_label(raw_metric, unit, sentence)
             if re.fullmatch(r"(?:19|20)\d{2}", value) and not unit:
                 continue
-            if _relative_change(sentence, start):
+            if _relative_change(sentence, value):
                 continue
             if re.search(rf"\b(?:less|more)\s+than\s+{re.escape(value)}\b", sentence, re.I):
                 continue

@@ -324,6 +324,20 @@ def _drop_second_literature_dump(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
+def _citation_year(paper: dict[str, Any]) -> str:
+    """Show the retrieved year, and the DOI registry year when they differ."""
+    retrieved = str(paper.get("year") or "").strip()
+    resolved = paper.get("resolved_year")
+    if (
+        paper.get("doi_resolution") == "metadata_mismatch"
+        and resolved not in (None, "")
+        and str(resolved) != retrieved
+    ):
+        shown = retrieved or "not stated"
+        return f"{shown} (DOI registry {resolved})"
+    return retrieved or "not stated"
+
+
 def _source_label(paper: dict[str, Any]) -> str:
     doi = str(paper.get("doi") or "").strip()
     if doi and not doi.lower().startswith("arxiv:"):
@@ -453,7 +467,7 @@ def _repair_report_tables(text: str, papers: list[dict[str, Any]]) -> str:
                 usable = [item for item in evidence.results if item.value]
                 title = _filled(str(paper.get("title") or "Untitled"))
                 source = _filled(_source_label(paper))
-                year = _filled(str(paper.get("year") or ""))
+                year = _filled(_citation_year(paper))
                 if not usable:
                     method = _filled(", ".join(evidence.methods[:2]))
                     out.append(f"| {title} | {source} | {year} | {method} | not stated | not stated |")
@@ -515,6 +529,13 @@ def _enforce_report_contract(
             "Start with public recordings. Do not require new human collection unless the student asked for it and ethics review allows it.",
             out,
         )
+        out = re.sub(
+            r"(?i)you must still collect your own recordings[^.]*\.",
+            "Public recordings are enough to start. New human collection is not required unless the student asked for it and ethics review allows it.",
+            out,
+        )
+    if _forbids_unverified_novelty(intent):
+        out = re.sub(r"(?im)^\*What is not novel:\*", "*Already common practice:*", out)
     if (
         intent.research_questions
         and "research question" not in out.lower()

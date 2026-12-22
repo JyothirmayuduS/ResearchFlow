@@ -77,6 +77,11 @@ class ExtractionAssociationTests(unittest.TestCase):
         self.assertTrue(any(row.value == "2.43" and row.metric == "MAE" for row in published.results))
         relative = _evidence("PULSE reducing the mean absolute error by 22.6%.")
         self.assertFalse(any(row.value == "22.6" for row in relative.results))
+        prefixed = _evidence(
+            "The filter reduced error by 2.43 bpm and the estimator reports an MAE of 2 bpm."
+        )
+        self.assertTrue(any(row.value == "2" and row.metric == "MAE" for row in prefixed.results))
+        self.assertFalse(any(row.value == "2.43" for row in prefixed.results))
 
     def test_dataset_is_not_copied_from_the_first_paper_mention(self) -> None:
         abstract = (
@@ -182,6 +187,12 @@ class RenderedReplyTests(unittest.TestCase):
         self.assertNotIn("## Verified literature", rendered)
         self.assertNotIn("Record at least 5 subjects", rendered)
         self.assertNotIn("We propose an adaptive signal-processing pipeline", rendered)
+        self.assertNotIn("9.09", rendered)
+        self.assertNotIn("2610.30688", rendered)
+        self.assertNotIn("Agent Architecture", rendered)
+        self.assertNotIn("controlled trials", rendered.lower())
+        self.assertIn("4.81", rendered)
+        self.assertIn("5.33", rendered)
 
         lines = rendered.splitlines()
         for index, line in enumerate(lines):
@@ -534,6 +545,17 @@ class IntentAndQueryTests(unittest.TestCase):
         self.assertNotIn("heart rate estimation motion", resp_only)
         self.assertIn("temperature", temperature)
         self.assertNotIn("heart rate estimation motion", temperature)
+        incidental = _modality_queries(
+            "Estimate heart rate from wrist PPG. The sensor also records temperature."
+        )
+        self.assertTrue(incidental)
+        self.assertIn("heart rate", incidental[0].lower())
+        self.assertNotIn("temperature logger", " ".join(incidental).lower())
+        first_search = _search_queries(
+            "Estimate heart rate from wrist PPG. The sensor also records temperature."
+        )[0].lower()
+        self.assertIn("heart rate", first_search)
+        self.assertNotIn("temperature logger", first_search)
 
     def test_hostel_water_gate_still_drops_junk(self) -> None:
         hostel = (

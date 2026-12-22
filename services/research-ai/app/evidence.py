@@ -644,7 +644,9 @@ def _relative_change(sentence: str, value: str) -> bool:
     number = (value or "").split()[0]
     if not number:
         return False
-    return bool(re.search(rf"\bby\s+{re.escape(number)}\b", sentence, re.I))
+    # A trailing word boundary also matches inside a longer decimal, so
+    # "by 2" must not treat "by 2.43" as the same number.
+    return bool(re.search(rf"\bby\s+{re.escape(number)}(?!\.?\d)", sentence, re.I))
 
 
 def _method_hits(span: str, methods: list[str], aliases: dict[str, str] | None = None) -> list[tuple[int, str]]:

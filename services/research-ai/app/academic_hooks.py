@@ -1124,7 +1124,8 @@ def _modality_queries(query: str) -> list[str]:
                 "photoplethysmography respiration rate MAE",
             ]
         )
-    if temperature:
+    # A passing temperature mention must not lead retrieval for a vital-sign ask.
+    if temperature and not heart and not blood and not respiratory:
         focused.extend(
             [
                 "wearable temperature logger greenhouse skin air temperature",

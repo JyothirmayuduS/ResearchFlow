@@ -417,6 +417,9 @@ def _repair_report_tables(text: str, papers: list[dict[str, Any]]) -> str:
                 if "---" in row or _continuation_row(row):
                     continue
                 paper = _match_paper(row, papers)
+                if paper is None and papers:
+                    # A model row is not evidence when the paper was not retrieved.
+                    continue
                 if paper is None:
                     cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
                     title = _filled(cells[0] if cells else "", "Untitled")
@@ -532,6 +535,11 @@ def _enforce_report_contract(
         out = re.sub(
             r"(?i)you must still collect your own recordings[^.]*\.",
             "Public recordings are enough to start. New human collection is not required unless the student asked for it and ethics review allows it.",
+            out,
+        )
+        out = re.sub(
+            r"(?i)\s*Log synchronized[^.]*\bcontrolled trials\b\.?",
+            " Evaluate first on public recordings.",
             out,
         )
     if _forbids_unverified_novelty(intent):

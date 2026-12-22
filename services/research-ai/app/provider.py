@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -13,6 +15,12 @@ from .academic_hooks import (
     literature_discovery_available,
     prefetch_literature_context,
 )
+from .errors import (
+    allows_model_fallback,
+    classify_http_status,
+    is_permanent_provider_failure,
+)
+from .observability import note_fallback, set_failure_category
 from .idea_analyst import brief as fixture_brief
 from .idea_analyst import chat as fixture_chat
 from .idea_analyst import clarify as fixture_clarify
@@ -43,12 +51,33 @@ PROMPT_VERSION = "idea-analyst-v15.1-retrieval-coverage"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
-_last_live_meta: dict[str, str] = {
+_EMPTY_LIVE_META: dict[str, str] = {
     "provider": "fixture",
     "model": "deterministic",
     "orchestration": "fixture",
     "roles_contributed": "",
 }
+_LIVE_META: ContextVar[dict[str, str]] = ContextVar(
+    "research_ai_live_meta",
+    default=_EMPTY_LIVE_META,
+)
+
+
+def reset_live_meta() -> None:
+    """Isolate provider metadata to the current request.
+
+    Store a mutable dict so FastAPI threadpool updates remain visible after the
+    sync endpoint returns.
+    """
+    _LIVE_META.set(dict(_EMPTY_LIVE_META))
+
+
+def _current_live_meta() -> dict[str, str]:
+    current = _LIVE_META.get()
+    if current is _EMPTY_LIVE_META or current is None:
+        current = dict(_EMPTY_LIVE_META)
+        _LIVE_META.set(current)
+    return current
 
 
 class LiveProviderError(Exception):
@@ -484,8 +513,9 @@ def response_meta() -> dict[str, str]:
             "model": "deterministic",
             "roles_contributed": "",
         }
-    if _last_live_meta.get("provider") not in ("fixture", ""):
-        return {**base, **_last_live_meta}
+    live_meta = _current_live_meta()
+    if live_meta.get("provider") not in ("fixture", ""):
+        return {**base, **live_meta}
     return {
         **base,
         "provider": active_provider(),
@@ -501,10 +531,11 @@ def _set_live_meta(
     orchestration: str,
     roles_contributed: str = "",
 ) -> None:
-    _last_live_meta["provider"] = provider
-    _last_live_meta["model"] = model
-    _last_live_meta["orchestration"] = orchestration
-    _last_live_meta["roles_contributed"] = roles_contributed
+    current = _current_live_meta()
+    current["provider"] = provider
+    current["model"] = model
+    current["orchestration"] = orchestration
+    current["roles_contributed"] = roles_contributed
 
 
 def _models_to_try(provider: ProviderId) -> list[str]:
@@ -600,24 +631,42 @@ def _call_provider(
         raise LiveProviderError(f"{spec.label}: API key not configured.")
 
     errors: list[str] = []
-    for model in _models_to_try(provider):
-        try:
-            raw = _invoke_provider_model(
-                provider, model, system, user, schema_hint, key
-            )
-            return raw, model
-        except LlmHttpError as exc:
-            # Retry on retired models / capacity / bad model ids.
-            if exc.status in (400, 404, 429, 503) and len(_models_to_try(provider)) > 1:
-                errors.append(f"{model}: HTTP {exc.status}")
-                continue
-            raise LiveProviderError(str(exc)) from exc
-        except LiveProviderError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise LiveProviderError(
-                f"{spec.label}: {redact_secrets(str(exc))}"
-            ) from exc
+    models = _models_to_try(provider)
+    for index, model in enumerate(models):
+        attempts = 0
+        while attempts < 2:
+            attempts += 1
+            try:
+                raw = _invoke_provider_model(
+                    provider, model, system, user, schema_hint, key
+                )
+                return raw, model
+            except LlmHttpError as exc:
+                category = getattr(exc, "category", classify_http_status(exc.status))
+                set_failure_category(category)
+                # Auth and quota failures are permanent for this provider key.
+                if is_permanent_provider_failure(category):
+                    raise LiveProviderError(
+                        f"[{category}] {exc}"
+                    ) from exc
+                # One bounded retry for rate limits / temporary outages.
+                if attempts == 1 and category in ("rate_limit", "unavailable", "timeout"):
+                    note_fallback()
+                    time.sleep(0.4 if category == "rate_limit" else 0.2)
+                    continue
+                # Preserve existing model fallback order after the bounded retry.
+                if allows_model_fallback(category) and index < len(models) - 1:
+                    note_fallback()
+                    errors.append(f"{model}: HTTP {exc.status} [{category}]")
+                    break
+                raise LiveProviderError(f"[{category}] {exc}") from exc
+            except LiveProviderError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                set_failure_category("unknown")
+                raise LiveProviderError(
+                    f"{spec.label}: {redact_secrets(str(exc))}"
+                ) from exc
 
     raise LiveProviderError(
         f"{spec.label}: all model candidates failed. "
@@ -1966,15 +2015,40 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
 def live_http_error(exc: LiveProviderError) -> HTTPException:
     detail = redact_secrets(str(exc))
     lower = detail.lower()
-    status = (
-        503
-        if "not configured" in lower
+    if "[auth]" in lower:
+        status = 502
+        set_failure_category("auth")
+    elif "[quota]" in lower:
+        status = 503
+        set_failure_category("quota")
+    elif "[rate_limit]" in lower:
+        status = 429
+        set_failure_category("rate_limit")
+    elif "[timeout]" in lower:
+        status = 504
+        set_failure_category("timeout")
+    elif "[invalid_response]" in lower:
+        status = 502
+        set_failure_category("invalid_response")
+    elif (
+        "not configured" in lower
         or "no llm api keys" in lower
         or "requires" in lower
         or "missing" in lower
-        else 502
-    )
+    ):
+        status = 503
+        set_failure_category("not_configured")
+    else:
+        status = 502
+        if not failure_category_safe():
+            set_failure_category("unavailable")
     return HTTPException(status_code=status, detail=detail)
+
+
+def failure_category_safe() -> str:
+    from .observability import failure_category
+
+    return failure_category()
 
 
 CLARIFY_SCHEMA = (

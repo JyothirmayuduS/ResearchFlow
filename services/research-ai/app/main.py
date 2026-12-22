@@ -1,18 +1,32 @@
 from __future__ import annotations
 
+import hmac
 import os
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from .observability import (
+    begin_request,
+    current_request_id,
+    fallback_attempts,
+    failure_category,
+    latency_ms,
+    log_ai_event,
+    new_request_id,
+    set_failure_category,
+)
 from .provider import (
     PROMPT_VERSION,
     active_model,
     active_provider,
     ai_mode,
+    any_live_key_configured,
     live_cascade_order,
     orchestration_strategy,
+    reset_live_meta,
     response_meta,
     run_brief,
     run_chat,
@@ -41,25 +55,99 @@ app.add_middleware(
     allow_origins=_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 
 
+def configured_service_token() -> str:
+    return os.getenv("RESEARCH_AI_SERVICE_TOKEN", "").strip()
+
+
+def production_host() -> bool:
+    """Render sets RENDER=true. RESEARCH_AI_ENV=production is the explicit override."""
+    if os.getenv("RESEARCH_AI_ENV", "").strip().lower() == "production":
+        return True
+    return bool(os.getenv("RENDER", "").strip())
+
+
 def verify_token(authorization: Annotated[str | None, Header()] = None) -> None:
-    expected = os.getenv("RESEARCH_AI_SERVICE_TOKEN", "").strip()
+    expected = configured_service_token()
     if not expected:
-        return
-    if not authorization or authorization != f"Bearer {expected}":
+        set_failure_category("not_configured")
+        raise HTTPException(
+            status_code=503,
+            detail="RESEARCH_AI_SERVICE_TOKEN is not configured",
+        )
+    provided = (authorization or "").strip()
+    expected_header = f"Bearer {expected}"
+    token_ok = (
+        bool(provided)
+        and len(provided) == len(expected_header)
+        and hmac.compare_digest(provided, expected_header)
+    )
+    if not token_ok:
+        set_failure_category("auth")
         raise HTTPException(status_code=401, detail="Unauthorized")
+    if production_host() and ai_mode() == "fixture":
+        set_failure_category("not_configured")
+        raise HTTPException(
+            status_code=503,
+            detail="Production research-ai requires AI_MODE=live and at least one provider key",
+        )
 
 
 def _meta() -> dict[str, str]:
-    return response_meta()
+    meta = response_meta()
+    meta["request_id"] = current_request_id()
+    meta["latency_ms"] = str(latency_ms())
+    meta["fallback_attempts"] = str(fallback_attempts())
+    category = failure_category()
+    if category:
+        meta["failure_category"] = category
+    return meta
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    request_id = new_request_id(request.headers.get("x-request-id"))
+    begin_request(request_id)
+    reset_live_meta()
+    try:
+        response = await call_next(request)
+    except Exception:
+        log_ai_event(
+            request_type=request.url.path,
+            success=False,
+            failure_category_value=failure_category() or "unknown",
+        )
+        raise
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    if request.url.path.startswith("/v1/"):
+        meta = response_meta()
+        log_ai_event(
+            request_type=request.url.path,
+            success=False,
+            provider=str(meta.get("provider") or ""),
+            model=str(meta.get("model") or ""),
+            failure_category_value=failure_category()
+            or ("auth" if exc.status_code in (401, 403) else "unavailable"),
+        )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers={"X-Request-ID": current_request_id()},
+    )
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
     cascade = live_cascade_order()
+    token_configured = bool(configured_service_token())
     return {
         "status": "ok",
         "module": "idea_analyst",
@@ -71,7 +159,29 @@ def health() -> dict[str, str]:
         if ai_mode() == "live"
         else "fixture",
         "prompt_version": PROMPT_VERSION,
+        "service_auth": "configured" if token_configured else "missing",
+        "live_ready": "yes" if any_live_key_configured() else "no",
     }
+
+
+def _run_protected(request_type: str, runner):
+    try:
+        result = runner()
+        payload = result.model_dump() if hasattr(result, "model_dump") else dict(result)
+        meta = _meta()
+        payload["_meta"] = meta
+        log_ai_event(
+            request_type=request_type,
+            success=True,
+            provider=str(meta.get("provider") or ""),
+            model=str(meta.get("model") or ""),
+        )
+        return payload
+    except HTTPException:
+        raise
+    except Exception:
+        set_failure_category("unknown")
+        raise
 
 
 @app.post("/v1/idea/clarify")
@@ -79,9 +189,7 @@ def idea_clarify(
     req: ClarifyRequest,
     _: None = Depends(verify_token),
 ):
-    payload = run_clarify(req).model_dump()
-    payload["_meta"] = _meta()
-    return payload
+    return _run_protected("/v1/idea/clarify", lambda: run_clarify(req))
 
 
 @app.post("/v1/idea/chat")
@@ -89,9 +197,7 @@ def idea_chat(
     req: ChatRequest,
     _: None = Depends(verify_token),
 ):
-    payload = run_chat(req).model_dump()
-    payload["_meta"] = _meta()
-    return payload
+    return _run_protected("/v1/idea/chat", lambda: run_chat(req))
 
 
 @app.post("/v1/idea/chat/compare")
@@ -100,9 +206,7 @@ def idea_chat_compare(
     _: None = Depends(verify_token),
 ):
     """Same prompt on every configured model — for side-by-side quality checks."""
-    payload = run_chat_compare(req)
-    payload["_meta"] = _meta()
-    return payload
+    return _run_protected("/v1/idea/chat/compare", lambda: run_chat_compare(req))
 
 
 @app.post("/v1/idea/brief")
@@ -110,9 +214,7 @@ def idea_brief(
     req: BriefRequest,
     _: None = Depends(verify_token),
 ):
-    payload = run_brief(req).model_dump()
-    payload["_meta"] = _meta()
-    return payload
+    return _run_protected("/v1/idea/brief", lambda: run_brief(req))
 
 
 @app.post("/v1/idea/questions")
@@ -120,6 +222,4 @@ def idea_questions(
     req: QuestionsRequest,
     _: None = Depends(verify_token),
 ):
-    payload = run_questions(req).model_dump()
-    payload["_meta"] = _meta()
-    return payload
+    return _run_protected("/v1/idea/questions", lambda: run_questions(req))

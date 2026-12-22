@@ -109,8 +109,9 @@ Never invent citations. JSON must validate against existing Pydantic schemas.
 
 ## Auth
 
-If `RESEARCH_AI_SERVICE_TOKEN` is set, callers must send `Authorization: Bearer <token>`.  
-Next.js uses `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` (server-only). When `RESEARCH_AI_URL` is set, Next **does not** silently fall back to in-process fixtures.
+`RESEARCH_AI_SERVICE_TOKEN` is required. If it is missing or empty, `/v1/idea/*` returns **503**. Missing or invalid `Authorization: Bearer <token>` returns **401**. `/health` stays unauthenticated and reports `service_auth=configured|missing` and `live_ready=yes|no` without exposing the secret.  
+On Render (`RENDER=true`) or `RESEARCH_AI_ENV=production`, fixture mode is rejected with **503**.  
+Next.js uses `RESEARCH_AI_URL` + `RESEARCH_AI_SERVICE_TOKEN` (server-only). When `RESEARCH_AI_URL` is set, Next **does not** fall back to in-process fixtures, including on HTTP 404. Production Next also rejects a live response whose `_meta` is still fixture.
 
 ## Local run
 

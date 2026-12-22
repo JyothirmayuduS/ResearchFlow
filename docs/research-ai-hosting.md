@@ -1,18 +1,31 @@
-# research-ai hosting & Phase A env
+# research-ai hosting and Stage 3 production AI foundation
 
-Phase A completes the Idea Analyst live path. This doc covers deploy + env; Stage 3 is out of scope.
+This document covers FastAPI deploy, Vercel wiring, and the Stage 3 fail-closed AI path. Stage 4 product work is out of scope.
 
 ## Status
 
 | Item | Status |
 | --- | --- |
-| Code + `AI_MODE` + free cascade | Shipped on PR #9 branch |
-| Local fixture smoke | `services/research-ai/scripts/smoke_fixture.sh` |
-| Live smoke | `services/research-ai/scripts/smoke_live.sh` when free keys on host |
-| Public host | **Blocked** without Render/Fly/Docker credentials in agent VM |
-| Vercel wire | Set after host URL exists |
+| Service token required on `/v1/idea/*` | Stage 3 — missing/empty token returns 503; bad/missing Bearer returns 401 |
+| Live fixture fallback | Removed when `RESEARCH_AI_URL` is set, including HTTP 404 |
+| Production fixture results | Next.js production rejects FastAPI `_meta.provider=fixture`. Render FastAPI rejects fixture mode. |
+| Local/dev fixtures | Allowed only when the URL is unset and the process is not production |
+| Observability | Request ID, provider, model, request type, latency, success/failure, failure category, fallback attempts |
+| Public host | Manual deploy only — this change does not deploy |
 
-Cursor app vault (Dec 2025): Supabase only — add **free** LLM keys on the **FastAPI host**, not Vercel.
+## Required secrets
+
+| Host | Variable | Required | Notes |
+| --- | --- | --- | --- |
+| Render / FastAPI | `RESEARCH_AI_SERVICE_TOKEN` | Yes | Long random string. Must match Vercel. |
+| Vercel / Next.js | `RESEARCH_AI_URL` | Yes in production | Example: `https://researchflow-1-kgyn.onrender.com` |
+| Vercel / Next.js | `RESEARCH_AI_SERVICE_TOKEN` | Yes whenever URL is set | Same secret as FastAPI. Server-only. Never `NEXT_PUBLIC_*`. |
+| Vercel / Next.js | `RESEARCH_AI_FETCH_TIMEOUT_MS` | Recommended `90000` | Debate + literature can exceed 55s |
+| FastAPI | `AI_MODE=live` plus at least one free key | Yes for live coaching | Keys stay on the FastAPI host only |
+
+Do **not** put `GROQ_API_KEY`, `GEMINI_API_KEY`, `AI_MODE`, or other LLM keys on Vercel.
+
+`:free` model IDs are not proof that a model is available or unmetered. Keep the existing provider IDs, model IDs, and fallback order.
 
 ## Free LLM keys (recommended for live)
 
@@ -20,77 +33,80 @@ Cursor app vault (Dec 2025): Supabase only — add **free** LLM keys on the **Fa
 | --- | --- | --- |
 | Groq (primary) | `GROQ_API_KEY` | [console.groq.com](https://console.groq.com) |
 | Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
-| OpenRouter (optional) | `OPENROUTER_API_KEY` | [openrouter.ai](https://openrouter.ai) |
+| OpenRouter | `OPENROUTER_API_KEY` | [openrouter.ai](https://openrouter.ai) |
+| Hugging Face | `HF_TOKEN` or `HUGGINGFACE_API_KEY` | [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) |
 
-Paid optional (cascade last): `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
+Paid optional (cascade last): `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`. Stage 3 does not add paid providers.
 
-Default live **`ORCHESTRATION_MODE=debate`**: **multi-draft → judge → critique → revise** (never first-wins). Add several free keys on the host. Set `ORCHESTRATION_MODE=race` only if you explicitly want snappy first-wins (lower quality). `DEBATE_STRATEGY=critique` is default; `merge` keeps the older parallel ensemble. Use `single` / `cascade` / `panel` as needed.
+Default live `ORCHESTRATION_MODE=debate`: multi-draft → judge → critique → revise.
 
-Free **Render** instances sleep when idle; the first request after wake often takes **~50s** before `/health` and clarify respond. Warm the service when opening Idea Analyst chat.
+Free Render instances sleep when idle. The first request after wake can take tens of seconds. Idea Analyst still pings `/health` on mount.
 
 ## FastAPI host env
 
 | Variable | Example | Notes |
 | --- | --- | --- |
-| `RESEARCH_AI_SERVICE_TOKEN` | long random string | Required for non-open endpoints |
+| `RESEARCH_AI_SERVICE_TOKEN` | long random string | Required. Empty config fails closed. |
 | `AI_MODE` | `live` | Use `live` + at least one free key |
-| `ORCHESTRATION_MODE` | `debate` | Default quality path. `race` = first-wins (opt-in); `single` / `cascade` / `panel` as needed |
-| `DEBATE_STRATEGY` | `critique` | `critique` = draft→critique→revise (best); `merge` = parallel ensemble |
-| `DEBATE_DRAFT_PROVIDER` / `DEBATE_CRITIC_PROVIDER` / `DEBATE_REVISE_PROVIDER` | — | Optional pins for critique strategy |
-| `DEBATE_COLLECT_TIMEOUT_SEC` | `35` | Merge strategy — max wait for parallel drafts |
-| `DEBATE_SYNTHESIS_PROVIDER` | `groq` | Merge strategy synthesizer pin |
-| `AI_PROVIDER` | `groq` | Optional pin |
-| `GROQ_API_KEY` | gsk_… | Free tier primary |
-| `GROQ_MODEL` | `openai/gpt-oss-20b` | Optional (llama-3.3 retired) |
-| `GEMINI_API_KEY` | AI… | Free tier race/debate runner |
-| `GEMINI_MODEL` | `gemini-4-hydrogen` | Optional (2.0-flash shut down) |
-| `OPENROUTER_API_KEY` | sk-or-… | Optional free `:free` models |
-| `OPENROUTER_MODEL` | `google/gemma-2-9b-it:free` | Optional |
-| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | — | Paid optional |
+| `ORCHESTRATION_MODE` | `debate` | Default quality path |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Do not change for Stage 3 |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Do not change for Stage 3 |
+| `OPENROUTER_MODEL` | `google/gemma-4-31b-it:free` | Do not change for Stage 3 |
+| `HF_MODEL` | `Qwen/Qwen2.5-7B-Instruct` | Do not change for Stage 3 |
 | `RESEARCH_AI_CORS_ORIGINS` | prod + localhost | Optional |
+
+`GET /health` remains public. It reports `service_auth=configured|missing` and `live_ready=yes|no`. `live_ready` means at least one provider key is present; it does not prove a model is available. The health response never returns the token.
 
 ## Vercel (Next.js) env — production
 
-Project: [researchflow-nine.vercel.app](https://researchflow-nine.vercel.app)  
-Settings → Environment Variables → **Production**:
+Project: [researchflow-nine.vercel.app](https://researchflow-nine.vercel.app)
 
 | Variable | Example | Required when |
 | --- | --- | --- |
-| `RESEARCH_AI_URL` | `https://researchflow-research-ai.onrender.com` | Remote FastAPI |
+| `RESEARCH_AI_URL` | `https://researchflow-1-kgyn.onrender.com` | Production live path |
 | `RESEARCH_AI_SERVICE_TOKEN` | same secret as FastAPI host | Whenever URL is set |
-| `RESEARCH_AI_FETCH_TIMEOUT_MS` | `90000` | Recommended when Render uses `ORCHESTRATION_MODE=debate` |
+| `RESEARCH_AI_FETCH_TIMEOUT_MS` | `90000` | Debate |
 
-Do **not** put `GROQ_API_KEY`, `GEMINI_API_KEY`, `AI_MODE`, or other LLM keys on Vercel — **FastAPI host only**. Redeploy Vercel after env changes.
+After this code is deployed, Vercel production without URL or token will show an explicit configuration error instead of fixture coaching.
 
-When `RESEARCH_AI_URL` is set, Next fails loud on FastAPI errors (no silent fixture).
-
-Latency budgets (so Idea Analyst chat cannot sit on “Thinking” for ~1 minute):
+Latency budgets:
 
 | Hop | Cap |
 | --- | --- |
-| Next → FastAPI (`RESEARCH_AI_FETCH_TIMEOUT_MS`) | ~55s default; use ~90s for debate |
-| FastAPI → each LLM provider (`httpx`) | ~90s per call (debate caps collect window) |
-| Idea chat mount | best-effort `GET /health` warm-up for cold hosts |
+| Next → FastAPI (`RESEARCH_AI_FETCH_TIMEOUT_MS`) | default 120s; 90s is a common debate setting |
+| FastAPI → each LLM provider (`httpx`) | ~90s per call |
+| Idea chat mount | best-effort `GET /health` warm-up |
 
-Free-tier Render/Fly sleep still adds cold-start time on the first hit after idle; the warm-up ping runs when the chat opens so clarify/brief are less likely to pay that cost.
+## Failure handling
 
-## Deploy options
+| Condition | Next / FastAPI behavior |
+| --- | --- |
+| Missing URL or token | Explicit configuration error; no fixture |
+| HTTP 401 / 403 | Authentication failure |
+| HTTP 404 | Endpoint not found; never fixture text |
+| HTTP 429 | Rate limited |
+| HTTP 5xx | Upstream failure |
+| Timeout | Controlled timeout error |
+| Malformed JSON | Invalid response error |
+| Provider 401/403/402 | No retry loop; honest failure or next provider after permanent fail |
+| Provider 429 | One bounded retry, then existing model fallback order |
+
+Logs record request id, provider, model, request type, latency, success/failure, failure category, and fallback attempts. They must not include API keys or student research text.
+
+## Manual deploy (not automatic)
+
+1. Set `RESEARCH_AI_SERVICE_TOKEN` on Render if it is missing. Redeploy FastAPI with this Stage 3 code.
+2. Confirm `GET /health` shows `service_auth=configured` and `prompt_version=idea-analyst-v15.1-retrieval-coverage`.
+3. Set matching Vercel `RESEARCH_AI_URL` and `RESEARCH_AI_SERVICE_TOKEN`. Redeploy Vercel.
+4. Confirm an unauthenticated `POST /v1/idea/chat` returns 401.
+5. Confirm a signed-in Idea Analyst turn still returns a live reply.
 
 ### Render (blueprint)
 
 1. Connect GitHub repo; use `services/research-ai/render.yaml`.
-2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, **`ORCHESTRATION_MODE=debate`** (default quality), preferably **two+** free keys (`GROQ_API_KEY` + `GEMINI_API_KEY` + optional OR/HF). Do **not** leave race as default.
-3. `GET /health` → `orchestration` should show `debate`; `cascade` lists configured providers.
-4. Set Vercel `RESEARCH_AI_URL` + `RESEARCH_AI_FETCH_TIMEOUT_MS=90000`.
-
-### Fly.io
-
-```bash
-cd services/research-ai
-fly launch --name researchflow-research-ai --region ord --no-deploy
-fly secrets set RESEARCH_AI_SERVICE_TOKEN=… AI_MODE=live GROQ_API_KEY=…
-fly deploy
-```
+2. Secrets: `RESEARCH_AI_SERVICE_TOKEN`, `AI_MODE=live`, `ORCHESTRATION_MODE=debate`, preferably two or more free keys.
+3. `GET /health` → `orchestration=debate`; `cascade` lists configured providers.
+4. Set Vercel `RESEARCH_AI_URL` + matching token + `RESEARCH_AI_FETCH_TIMEOUT_MS=90000`.
 
 ### Docker
 
@@ -105,7 +121,9 @@ docker run -p 8000:8000 \
 
 ## Acceptance checklist
 
-1. Hosted `/health` green; `cascade` non-empty when keys set.
+1. Hosted `/health` green; `service_auth=configured`; `cascade` non-empty when keys set.
 2. Vercel `RESEARCH_AI_URL` + matching token.
-3. Idea Analyst clarify → brief → questions; `ai_runs` reflect `_meta` provider/model.
-4. Live e2e with free keys on host (`AI_MODE=live`).
+3. Unauthenticated FastAPI `/v1/idea/*` returns 401.
+4. Live Idea Analyst failures never show fixture coaching.
+5. `ai_runs` stores provider, model, prompt version, latency, and request id.
+6. v15.1 retrieval tests remain green.

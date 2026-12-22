@@ -66,7 +66,7 @@ def _modality_penalty(blob: str, intent: ResearchIntent) -> float:
     soil_ask = any(k in terms for k in ("soil", "vwc", "gravimetric", "capacitive"))
     air_ask = any(k in terms for k in ("pm2.5", "pm10", "air quality", "plantower"))
     water_ask = any(k in terms for k in ("water", "turbidity", "ph", "dissolved"))
-    ppg_ask = any(k in terms for k in ("ppg", "heart", "wearable"))
+    ppg_ask = any(k in terms for k in ("ppg", "heart rate", "heart-rate"))
     if not soil_ask and ("soil moisture" in low or "soil water content" in low):
         penalty += 4.0
     if not air_ask and ("pm2.5" in low or "air quality" in low):
@@ -128,6 +128,10 @@ def score_paper(
     label = classify_relevance(paper, intent)
     if label != "direct":
         relevance -= 1.6
+    from .doi_verify import _target_mismatch
+
+    if _target_mismatch(paper, intent):
+        relevance -= 2.4
     return {
         "relevance": round(relevance, 4),
         "evidence_completeness": round(evidence_completeness(evidence), 4),

@@ -53,6 +53,10 @@ _STOP = frozenset(
     watch when goes bad wardens warden
     study did don cite has project
     develop objective analyse analyze thoroughly identify recommend provide
+    improve compared conventional include system estimation actual problem
+    find closely related compare existing reported possible gaps feasible
+    experimental limitations risks undergraduate final-year evidence-based
+    relevant academic sources
     """.split()
 )
 
@@ -306,11 +310,21 @@ def _question_from_intent(problem: str, methods: list[str], low: str) -> str:
         parts.append(objective.rstrip("."))
     statement = re.sub(r"\s+", " ", ". ".join(part for part in parts if part)).strip()
     statement = re.split(r"\bplease\s+analys[ea]\b", statement, flags=re.I)[0].strip(" .")
+    statement = re.sub(
+        r"^(?:i want to|i would like to|we want to|please)\s+(?:develop|build|create|design|make)\s+",
+        "",
+        statement,
+        flags=re.I,
+    )
+    statement = re.sub(r"\bthe research objective is to\s+", "", statement, flags=re.I)
+    statement = re.sub(r"\b(?:improve|develop|build|create|design)\b", " ", statement, flags=re.I)
+    statement = re.sub(r"\s*\.\s*", "; ", statement)
+    statement = re.sub(r"\s+", " ", statement).strip(" ;.")
     comparator = next((name for name in methods if name and name in low), "")
-    if comparator and comparator not in statement.lower():
+    if statement and comparator and comparator not in statement.lower():
         statement = f"{statement}, compared with {comparator}"
     if statement:
-        return f"What evidence answers this research problem: {statement}?"
+        return f"What does the evidence show about {statement}?"
     return "What is the research question in this prompt?"
 
 

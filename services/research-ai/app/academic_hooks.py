@@ -1104,7 +1104,22 @@ def _focused_queries_for_domain(domain: DomainId) -> list[str]:
 def _modality_queries(query: str) -> list[str]:
     """Extra focused queries when the idea is wearable/PPG/etc. (general domain)."""
     low = (query or "").lower()
-    if any(k in low for k in ("ppg", "photoplethysmograph", "heart rate", "wearable")):
+    if re.search(r"blood[- ]pressure", low):
+        return [
+            "cuffless blood pressure estimation wrist PPG MAE mmHg",
+            "photoplethysmography blood pressure waveform features",
+        ]
+    if re.search(r"respiratory[- ]rate|respiration|breathing rate", low):
+        return [
+            "respiratory rate estimation wrist PPG breathing",
+            "photoplethysmography respiration rate MAE",
+        ]
+    if re.search(r"\btemperature\b", low) and "heart rate" not in low and "heart-rate" not in low:
+        return [
+            "wearable temperature logger greenhouse skin air temperature",
+            "low-cost temperature sensor calibration RMSE",
+        ]
+    if any(k in low for k in ("ppg", "photoplethysmograph", "heart rate", "heart-rate")):
         return [
             "PPG heart rate estimation motion artifact MAE bpm wearable",
             "photoplethysmography IMU fusion heart rate RMSE during exercise",
@@ -1169,6 +1184,9 @@ _IDEA_STOP = frozenset(
     undergraduate undergrad research paper write please coach mentor help
     literature previous papers methods datasets accuracy numbers novel novelty
     implement semester plan step short real multiline markdown tables stay
+    develop objective analyse analyze thoroughly identify recommend provide
+    improve compared conventional include actual problem find closely related
+    existing reported possible gaps feasible experimental limitations risks
     """.split()
 )
 
@@ -1244,6 +1262,11 @@ def _merge_papers(
     limit: int,
 ) -> list[dict[str, Any]]:
     seen = {_paper_dedupe_key(p) for p in primary if _paper_dedupe_key(p)}
+    seen_titles = {
+        re.sub(r"[^a-z0-9]+", " ", str(p.get("title") or "").lower()).strip()
+        for p in primary
+        if str(p.get("title") or "").strip()
+    }
     out = list(primary)
     for p in extra:
         item = dict(p)
@@ -1251,9 +1274,15 @@ def _merge_papers(
         if doi:
             item["doi"] = doi
         key = _paper_dedupe_key(item)
-        if key and key not in seen:
+        title_key = re.sub(r"[^a-z0-9]+", " ", str(item.get("title") or "").lower()).strip()
+        if (key and key in seen) or (title_key and title_key in seen_titles):
+            continue
+        if key or title_key:
             out.append(item)
-            seen.add(key)
+            if key:
+                seen.add(key)
+            if title_key:
+                seen_titles.add(title_key)
         if len(out) >= limit * 3:  # keep pool for ranking
             break
     return out
@@ -1272,7 +1301,7 @@ def _rank_and_trim(
     prepared: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     for paper in papers:
-        item = verify_paper(dict(paper), intent)
+        item = verify_paper(dict(paper), intent, resolve=True)
         item["cited_by"] = item.get("cited_by_count") or item.get("cited_by") or 0
         prepared.append(item)
         if not item.get("topic_relevant"):

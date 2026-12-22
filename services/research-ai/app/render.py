@@ -12,6 +12,7 @@ from .datasets import (
     scrub_dataset_urls,
 )
 from .evidence import PaperEvidence, extract_paper_evidence
+from .overlap import render_overlap_section
 from .research_intent import ResearchIntent, parse_research_intent
 
 _TURN: ContextVar[dict[str, Any] | None] = ContextVar("researchflow_turn", default=None)
@@ -255,22 +256,53 @@ def _forbids_unverified_novelty(intent: ResearchIntent) -> bool:
     return "unverified novelty" in blob or "without claiming unverified" in blob
 
 
+def _paper_keys(paper: dict[str, Any]) -> list[str]:
+    keys = []
+    doi = str(paper.get("doi") or "").strip()
+    if doi:
+        keys.append(doi)
+        keys.append(doi.replace("arxiv:", ""))
+    for field in ("arxiv_id", "id", "url", "title"):
+        value = str(paper.get(field) or "").strip()
+        if value:
+            keys.append(value)
+    return [key for key in keys if len(key) >= 6]
+
+
+def _rewrite_years(line: str, year: str, keys: list[str]) -> str:
+    protected = line
+    held: list[tuple[str, str]] = []
+    for index, key in enumerate(keys):
+        if key and key in protected:
+            token = f"@@KEY{index}@@"
+            protected = protected.replace(key, token)
+            held.append((token, key))
+    protected = re.sub(r"\((?:19|20)\d{2}\)", f"({year})", protected)
+    protected = re.sub(r"\|\s*(?:19|20)\d{2}\s*\|", f"| {year} |", protected)
+    for token, key in held:
+        protected = protected.replace(token, key)
+    return protected
+
+
 def _reconcile_source_years(text: str, papers: list[dict[str, Any]]) -> str:
-    """Citation years come from the retrieved record, not from a guessed year."""
-    lines = []
-    for line in (text or "").splitlines():
+    """Citation years come from the retrieved record, including a DOI on the next line."""
+    lines = (text or "").splitlines()
+    out: list[str] = []
+    for index, line in enumerate(lines):
         updated = line
+        nxt = lines[index + 1] if index + 1 < len(lines) else ""
         for paper in papers:
-            doi = str(paper.get("doi") or "").strip()
             year = str(paper.get("year") or "").strip()
-            if not doi or not year or doi not in updated:
+            if not year:
                 continue
-            protected = updated.replace(doi, "@@DOI@@")
-            protected = re.sub(r"\((?:19|20)\d{2}\)", f"({year})", protected)
-            protected = re.sub(r"\|\s*(?:19|20)\d{2}\s*\|", f"| {year} |", protected)
-            updated = protected.replace("@@DOI@@", doi)
-        lines.append(updated)
-    return "\n".join(lines)
+            keys = _paper_keys(paper)
+            title = str(paper.get("title") or "")
+            on_line = any(key in line for key in keys) or (len(title) >= 12 and title[:24] in line)
+            doi_follows = any(key in nxt for key in keys)
+            if on_line or (doi_follows and len(title) >= 12 and title[:24] in line):
+                updated = _rewrite_years(updated, year, keys)
+        out.append(updated)
+    return "\n".join(out)
 
 
 def _student_report_present(text: str) -> bool:
@@ -292,6 +324,174 @@ def _drop_second_literature_dump(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
+def _source_label(paper: dict[str, Any]) -> str:
+    doi = str(paper.get("doi") or "").strip()
+    if doi and not doi.lower().startswith("arxiv:"):
+        return doi
+    for field in ("arxiv_id", "id", "doi", "url"):
+        value = str(paper.get(field) or "").strip()
+        if not value:
+            continue
+        arxiv = re.search(r"(\d{4}\.\d{4,5})", value)
+        if arxiv and ("arxiv" in value.lower() or not doi):
+            return f"arXiv:{arxiv.group(1)}"
+        return value
+    return "source not in retrieved records"
+
+
+def _match_paper(line: str, papers: list[dict[str, Any]]) -> dict[str, Any] | None:
+    low = line.lower()
+    for paper in papers:
+        if any(key and key.lower() in low for key in _paper_keys(paper)):
+            return paper
+        title = str(paper.get("title") or "")
+        if len(title) >= 16 and title[:24].lower() in low:
+            return paper
+    return None
+
+
+def _filled(value: str, fallback: str = "not stated") -> str:
+    cleaned = _cell(value)
+    return cleaned or fallback
+
+
+def _continuation_row(row: str) -> bool:
+    cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
+    first = (cells[0] if cells else "").lower()
+    return first.startswith("method=") or first in {"unknown", "not stated"}
+
+
+def _repair_report_tables(text: str, papers: list[dict[str, Any]]) -> str:
+    """Rebuild broken student tables into contiguous rows with a stable source id."""
+    lines = (text or "").splitlines()
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not line.startswith("|"):
+            cleaned = re.sub(r"(\d+(?:\.\d+)?)to(\d+(?:\.\d+)?)", r"\1 to \2", line)
+            cleaned = re.sub(r"n/a \(arXiv:([^)]+)\)", r"arXiv:\1", cleaned)
+            out.append(cleaned.rstrip())
+            if cleaned.rstrip().endswith("||"):
+                out[-1] = cleaned.rstrip()[:-1]
+            index += 1
+            continue
+        block = []
+        while index < len(lines):
+            current = lines[index]
+            if current.startswith("|"):
+                block.append(current)
+                index += 1
+                continue
+            if (
+                not current.strip()
+                and index + 1 < len(lines)
+                and lines[index + 1].startswith("|")
+            ):
+                index += 1
+                continue
+            break
+        if len(block) < 2:
+            out.extend(block)
+            continue
+        header = block[0]
+        if "Paper" in header and ("DOI" in header or "Metric" in header or "Source" in header):
+            out.append("| Paper | Source | Year | Method | Metric | Value |")
+            out.append("| --- | --- | --- | --- | --- | --- |")
+            seen: set[str] = set()
+            for row in block[1:]:
+                if "---" in row or _continuation_row(row):
+                    continue
+                paper = _match_paper(row, papers)
+                if paper is None:
+                    cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
+                    title = _filled(cells[0] if cells else "", "Untitled")
+                    source = cells[1] if len(cells) > 1 else ""
+                    source = re.sub(r"n/a \((arXiv:[^)]+)\)", r"\1", source)
+                    source = _filled(source, "source not in retrieved records")
+                    year_match = re.search(r"\((?:19|20)\d{2}\)", title)
+                    year = year_match.group(0).strip("()") if year_match else "not stated"
+                    metric_cell = next(
+                        (cell for cell in cells if re.search(r"\b(?:MAE|RMSE|accuracy)\b", cell, re.I)),
+                        "not stated",
+                    )
+                    metric_cell = re.sub(r"(\d+(?:\.\d+)?)to(\d+(?:\.\d+)?)", r"\1 to \2", metric_cell)
+                    metric_name = "MAE" if "MAE" in metric_cell.upper() else "RMSE" if "RMSE" in metric_cell.upper() else "not stated"
+                    value = metric_cell if metric_cell != "not stated" else "not stated"
+                    method_cell = next(
+                        (
+                            cell
+                            for cell in cells[2:]
+                            if cell and not cell.lower().startswith("method=") and "MAE" not in cell and "RMSE" not in cell
+                        ),
+                        "not stated",
+                    )
+                    key = title.lower()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append(
+                        "| "
+                        + " | ".join(
+                            (
+                                _filled(title),
+                                source,
+                                year,
+                                _filled("not stated" if method_cell.startswith("(") else method_cell),
+                                metric_name,
+                                _filled(value),
+                            )
+                        )
+                        + " |"
+                    )
+                    continue
+                marker = str(paper.get("doi") or paper.get("id") or paper.get("title") or "")
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                evidence = extract_paper_evidence(paper)
+                usable = [item for item in evidence.results if item.value]
+                title = _filled(str(paper.get("title") or "Untitled"))
+                source = _filled(_source_label(paper))
+                year = _filled(str(paper.get("year") or ""))
+                if not usable:
+                    method = _filled(", ".join(evidence.methods[:2]))
+                    out.append(f"| {title} | {source} | {year} | {method} | not stated | not stated |")
+                    continue
+                for item in usable[:4]:
+                    value = item.value + (f" {item.unit}" if item.unit else "")
+                    method = item.method if item.method and item.method.lower() != "unknown" else "not stated"
+                    out.append(
+                        "| "
+                        + " | ".join(
+                            (
+                                title,
+                                source,
+                                year,
+                                _filled(method),
+                                _filled(item.metric),
+                                _filled(value),
+                            )
+                        )
+                        + " |"
+                    )
+            continue
+        header = block[0].rstrip()
+        while header.endswith("||"):
+            header = header[:-1]
+        cols = max(header.count("|") - 1, 1)
+        out.append(header)
+        out.append("| " + " | ".join(["---"] * cols) + " |")
+        for row in block[1:]:
+            if "---" in row:
+                continue
+            row = row.rstrip()
+            while row.endswith("||"):
+                row = row[:-1]
+            out.append(row)
+    return "\n".join(out)
+
+
 def _enforce_report_contract(
     text: str,
     intent: ResearchIntent,
@@ -300,6 +500,7 @@ def _enforce_report_contract(
     """Correct reply defects the saved PPG failure showed, without inventing evidence."""
     out = _reconcile_source_years(text, papers)
     out = _drop_second_literature_dump(out)
+    out = _repair_report_tables(out, papers)
     if _forbids_unverified_novelty(intent):
         out = re.sub(
             r"(?im)^(?:###\s*Contribution Statement\s*\n+)?We propose .+$",
@@ -320,6 +521,23 @@ def _enforce_report_contract(
         and out.count("## ") >= 2
     ):
         out = f"Research question: {intent.research_questions[0]}\n\n{out}"
+    if intent.search_terms:
+        terms = " ".join(intent.search_terms[:6])
+        out = re.sub(r"(?im)^Suggested search terms:.*$", f"Suggested search terms: {terms}", out)
+    if papers and "## Literature overlap" not in out and out.count("## ") >= 2:
+        claim = (
+            intent.research_questions[0]
+            if intent.research_questions
+            else intent.problem_statement
+        )
+        from .doi_verify import classify_relevance
+
+        checked = [
+            paper
+            for paper in papers
+            if classify_relevance(paper, intent) == "direct"
+        ] or papers
+        out = out.rstrip() + "\n\n" + render_overlap_section(claim, checked)
     return out.strip()
 
 

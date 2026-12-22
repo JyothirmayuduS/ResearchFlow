@@ -13,6 +13,8 @@ FailureCategory = Literal[
     "invalid_response",
     "model_unavailable",
     "not_configured",
+    "client_cancelled",
+    "internal_error",
     "unknown",
 ]
 
@@ -23,9 +25,10 @@ def classify_http_status(status: int | None) -> FailureCategory:
     401/403 are authentication failures and must not be retried.
     402 is quota/billing and must not be retried.
     429 is rate limiting: one bounded retry is allowed, then fallback.
+    A missing status is a transport failure, not a timeout.
     """
     if status is None:
-        return "timeout"
+        return "unavailable"
     if status in (401, 403):
         return "auth"
     if status == 402:
@@ -55,3 +58,8 @@ def allows_model_fallback(category: FailureCategory) -> bool:
         "timeout",
         "invalid_response",
     )
+
+
+def allows_same_model_retry(category: str) -> bool:
+    """model_unavailable must move to the next model. Do not retry the same one."""
+    return category in ("rate_limit", "unavailable", "timeout")

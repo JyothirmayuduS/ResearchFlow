@@ -75,7 +75,9 @@ Latency budgets:
 | --- | --- |
 | Next → FastAPI (`RESEARCH_AI_FETCH_TIMEOUT_MS`) | default 240s; configurable from 5s to 290s |
 | Vercel function `maxDuration` | 300s on Idea Analyst pages (Hobby default and maximum) |
-| FastAPI → each LLM provider (`httpx`) | ~90s per call |
+| FastAPI request deadline (`RESEARCH_AI_REQUEST_DEADLINE_SEC`) | default 220s |
+| Response reserve (`RESEARCH_AI_RESPONSE_RESERVE_SEC`) | default 5s, held back from the next provider call |
+| FastAPI → each LLM provider (`httpx`) | min(90s, remaining deadline after the reserve) |
 | Idea chat mount | best-effort `GET /health` warm-up |
 
 ## Failure handling
@@ -92,7 +94,7 @@ Latency budgets:
 | Provider 401/403/402 | No retry loop; honest failure or next provider after permanent fail |
 | Provider 429 | One bounded retry, then existing model fallback order |
 
-Logs record request id, provider, model, request type, latency, success/failure, failure category, and fallback attempts. They must not include API keys or student research text.
+Logs record request id, provider, model, request type, latency, success/failure, failure category, recovered failure categories, fallback attempts, backend completion, and delivery. A successful backend reply logs `success=true` and an empty `failure_category`. Delivery stays `unknown` on FastAPI because the service cannot see whether Next.js saved the reply. They must not include API keys or student research text.
 
 ## Manual deploy (not automatic)
 

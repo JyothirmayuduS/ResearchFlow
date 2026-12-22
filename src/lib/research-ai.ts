@@ -47,6 +47,9 @@ export type AiFailureCategory =
   | "unavailable"
   | "invalid_response"
   | "not_found"
+  | "model_unavailable"
+  | "client_cancelled"
+  | "internal_error"
   | "unknown";
 
 export class ResearchAiError extends Error {
@@ -156,9 +159,35 @@ function classifyHttpStatus(status: number): AiFailureCategory {
   if (status === 401 || status === 403) return "auth";
   if (status === 404) return "not_found";
   if (status === 429) return "rate_limit";
+  if (status === 499) return "client_cancelled";
   if (status === 504) return "timeout";
+  if (status === 500) return "internal_error";
   if (status >= 500) return "unavailable";
   return "unknown";
+}
+
+const BODY_FAILURE_CATEGORIES = new Set<AiFailureCategory>([
+  "not_configured",
+  "auth",
+  "rate_limit",
+  "timeout",
+  "unavailable",
+  "invalid_response",
+  "not_found",
+  "model_unavailable",
+  "client_cancelled",
+  "internal_error",
+  "unknown",
+]);
+
+function categoryFromBody(
+  status: number,
+  bodyCategory: string | undefined,
+): AiFailureCategory {
+  if (bodyCategory && BODY_FAILURE_CATEGORIES.has(bodyCategory as AiFailureCategory)) {
+    return bodyCategory as AiFailureCategory;
+  }
+  return classifyHttpStatus(status);
 }
 
 function messageForCategory(
@@ -181,6 +210,12 @@ function messageForCategory(
       return `Research AI endpoint ${path} was not found${suffix}`;
     case "invalid_response":
       return `Research AI returned a malformed response${suffix}`;
+    case "model_unavailable":
+      return `Research AI model unavailable${suffix}`;
+    case "client_cancelled":
+      return `Research AI request was cancelled. The reply was not saved.${suffix}`;
+    case "internal_error":
+      return `Research AI internal error${suffix}`;
     case "unavailable":
       return `Research AI upstream failure (${status ?? "5xx"})${suffix}`;
     default:
@@ -257,13 +292,18 @@ async function callResearchAi<T>(
     const latency = Date.now() - started;
     if (!res.ok) {
       let detail = "";
+      let bodyCategory: string | undefined;
       try {
-        const errBody = (await res.json()) as { detail?: string };
+        const errBody = (await res.json()) as {
+          detail?: string;
+          failure_category?: string;
+        };
         if (errBody?.detail) detail = redactSecrets(String(errBody.detail));
+        if (errBody?.failure_category) bodyCategory = String(errBody.failure_category);
       } catch {
         /* ignore */
       }
-      const category = classifyHttpStatus(res.status);
+      const category = categoryFromBody(res.status, bodyCategory);
       logAiEvent({
         request_id: requestId,
         request_type: requestType,
@@ -271,6 +311,7 @@ async function callResearchAi<T>(
         success: false,
         failure_category: category,
         status: res.status,
+        delivery: "not_delivered",
       });
       throw new ResearchAiError(
         messageForCategory(category, path, res.status, detail),
@@ -356,7 +397,9 @@ async function callResearchAi<T>(
       model: meta.model || "remote",
       latency_ms: Number.isFinite(latencyMs) ? latencyMs : latency,
       success: true,
+      failure_category: "",
       fallback_attempts: Number.parseInt(meta.fallback_attempts || "0", 10) || 0,
+      delivery: "received",
     });
     return {
       result: parsed,
@@ -384,6 +427,7 @@ async function callResearchAi<T>(
       failure_category: category,
       timeout_ms: timeoutMs,
       aborted,
+      delivery: aborted ? "not_delivered" : "unknown",
     });
     throw new ResearchAiError(
       messageForCategory(

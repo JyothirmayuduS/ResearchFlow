@@ -27,6 +27,7 @@ def call_huggingface_json(
     system: str,
     user: str,
     schema_hint: str,
+    timeout: float = 90.0,
 ) -> dict:
     """Chat completion via HF router (serverless Inference Providers)."""
     key = huggingface_api_key()
@@ -39,6 +40,7 @@ def call_huggingface_json(
         system=system,
         user=user,
         schema_hint=schema_hint,
+        timeout=timeout,
         provider_label="huggingface",
         extra_headers={"X-Title": "ResearchFlow research-ai"},
     )

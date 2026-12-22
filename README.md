@@ -35,6 +35,8 @@ Stage 1 ships auth + student dashboard + research project CRUD. It is **not** an
 
    - [`supabase/migrations/20260308000001_stage1_foundation.sql`](supabase/migrations/20260308000001_stage1_foundation.sql) — profiles, projects, members, audit_logs, RLS
    - [`supabase/migrations/20260308000002_stage2_idea_analyst.sql`](supabase/migrations/20260308000002_stage2_idea_analyst.sql) — Idea Analyst tables + `workflow_status`
+   - [`supabase/migrations/20261222000003_stage4_rls_isolation.sql`](supabase/migrations/20261222000003_stage4_rls_isolation.sql) — ownership freeze and RLS isolation. See [`docs/APPLICATION_SECURITY.md`](docs/APPLICATION_SECURITY.md).
+   - [`supabase/migrations/20261222000004_stage4_function_grants.sql`](supabase/migrations/20261222000004_stage4_function_grants.sql) — revoke anonymous EXECUTE on Stage 4 helpers and pin `set_updated_at` search_path.
 
 4. Install and run:
 
@@ -119,9 +121,9 @@ FastAPI service: [`services/research-ai`](services/research-ai) exposes `/v1/ide
 | `/projects/[id]/questions` | Research questions review / approval |
 | `/projects/[id]/history` | Brief / question / approval history |
 | `/projects/[id]/edit` | Edit metadata |
-| `/settings/profile` | Profile + role (`student` \| `faculty`) + logout |
+| `/settings/profile` | Profile name + logout. Role is display-only and cannot be self-assigned. |
 
-Faculty is a **profile role** only. Project access for faculty is via `project_members` membership — never “all faculty see all projects”.
+Faculty is a **profile role** only. Project access for faculty is via `project_members` membership — never “all faculty see all projects”. Profile role cannot be self-assigned. Ordinary project updates cannot change `user_id`.
 
 ## Deploy (Vercel)
 

@@ -99,11 +99,6 @@ export async function updateProfile(
   formData: FormData,
 ): Promise<AuthState> {
   const fullName = String(formData.get("full_name") || "").trim();
-  const role = String(formData.get("role") || "student");
-
-  if (role !== "student" && role !== "faculty") {
-    return { error: "Invalid role." };
-  }
 
   const supabase = await createClient();
   const {
@@ -116,7 +111,7 @@ export async function updateProfile(
 
   const { error } = await supabase
     .from("profiles")
-    .update({ full_name: fullName, role })
+    .update({ full_name: fullName })
     .eq("id", user.id);
 
   if (error) {

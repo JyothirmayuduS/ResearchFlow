@@ -140,7 +140,7 @@ export async function updateProject(
   }
 
   const { supabase, user } = await requireUser();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("research_projects")
     .update({
       title,
@@ -149,10 +149,15 @@ export async function updateProject(
       project_type: projectType || null,
       status,
     })
-    .eq("id", id);
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     return { error: error.message };
+  }
+  if (!data) {
+    return { error: "Project not found or not accessible." };
   }
 
   await writeAudit(supabase, user.id, id, "project.updated");
@@ -164,13 +169,18 @@ export async function updateProject(
 
 export async function archiveProject(projectId: string) {
   const { supabase, user } = await requireUser();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("research_projects")
     .update({ status: "archived" })
-    .eq("id", projectId);
+    .eq("id", projectId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     return { error: error.message };
+  }
+  if (!data) {
+    return { error: "Project not found or not accessible." };
   }
 
   await writeAudit(supabase, user.id, projectId, "project.archived");
@@ -182,14 +192,28 @@ export async function archiveProject(projectId: string) {
 
 export async function deleteProject(projectId: string) {
   const { supabase, user } = await requireUser();
+  const { data: existing } = await supabase
+    .from("research_projects")
+    .select("id, user_id")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!existing || existing.user_id !== user.id) {
+    return { error: "Project not found or not accessible." };
+  }
+
   await writeAudit(supabase, user.id, projectId, "project.deleted");
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("research_projects")
     .delete()
-    .eq("id", projectId);
+    .eq("id", projectId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     return { error: error.message };
+  }
+  if (!data) {
+    return { error: "Project not found or not accessible." };
   }
 
   revalidatePath("/home");

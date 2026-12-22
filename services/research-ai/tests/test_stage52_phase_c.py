@@ -166,6 +166,17 @@ class MetricIntegrityTests(unittest.TestCase):
             rows = extract_results(sentence)
             hit = next(row for row in rows if metric.lower() in row.metric.lower())
             self.assertEqual(hit.value, value, sentence)
+        glossed = (
+            ("The classifier reached an F1 (macro) score of 0.81.", "f1", "0.81"),
+            ("Accuracy (balanced) score of 0.91.", "accuracy", "0.91"),
+            ("MAE (absolute) error of 4.81 BPM.", "mae", "4.81"),
+            ("The model reached precision (macro) score of 0.84.", "precision", "0.84"),
+        )
+        for sentence, metric, value in glossed:
+            rows = extract_results(sentence)
+            hit = next(row for row in rows if metric in row.metric.lower())
+            self.assertEqual(hit.value, value, sentence)
+            self.assertFalse(any(row.metric.lower() in {"score", "error"} for row in rows), sentence)
         paired = extract_results("The classifier reached an F1 score of 0.81, with accuracy of 0.90.")
         f1 = next(row for row in paired if row.metric == "F1")
         accuracy = next(row for row in paired if row.metric == "accuracy")

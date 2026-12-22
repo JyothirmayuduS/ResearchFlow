@@ -490,6 +490,14 @@ def _metric_spans(sentence: str) -> list[tuple[int, int, str]]:
         # Acronym glosses and parenthetical result lists stay extractable.
         if _inside_definition(sentence, start):
             return
+        # A bare head that only completes an earlier name, including after a gloss,
+        # is not a second metric. "F1 (macro) score" stays F1.
+        if label.lower() in {"error", "errors", "accuracy", "correlation", "score", "index", "loss", "bias"}:
+            prior = [item for item in hits if item[1] <= start]
+            if prior:
+                last_end = max(item[1] for item in prior)
+                if _after_leading_glosses(sentence[last_end:start]).strip() == "":
+                    return
         hits.append((start, end, label))
         occupied.append((start, end))
 
@@ -663,15 +671,30 @@ def _skip_glosses(text: str) -> str:
     return cleaned
 
 
-_METRIC_CONTINUATION = re.compile(
-    r"^\s+(?:errors?|accuracy|correlation|score|index|loss|bias)\b",
-    re.I,
-)
+def _after_leading_glosses(text: str) -> str:
+    """Drop a leading parenthetical gloss, but keep a list separator after it."""
+    cleaned = (text or "").lstrip()
+    while cleaned.startswith("("):
+        depth = 0
+        closed = False
+        for index, char in enumerate(cleaned):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    cleaned = cleaned[index + 1 :].lstrip()
+                    closed = True
+                    break
+        if not closed:
+            break
+    return cleaned
 
 
 def _continues_metric_name(raw_after: str) -> bool:
     """A head continues the current name only when no list separator comes first."""
-    return bool(_METRIC_CONTINUATION.match(raw_after or ""))
+    rest = _after_leading_glosses(raw_after)
+    return bool(re.match(r"(?:errors?|accuracy|correlation|score|index|loss|bias)\b", rest, re.I))
 
 
 def _next_metric_at(text: str, *, continuation: bool = False) -> int | None:

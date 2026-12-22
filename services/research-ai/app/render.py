@@ -143,8 +143,11 @@ def render_citations(papers: list[dict[str, Any]]) -> str:
         title = _cell(escape_retrieved_markdown(paper.get("title") or "Untitled"))
         doi = str(paper.get("doi") or "").strip()
         year = escape_retrieved_markdown(paper.get("year") or "")
-        if doi and re.fullmatch(r"10\.\d{4,9}/\S+", doi):
+        # A DOI may contain punctuation, but Markdown link syntax must not become a URL.
+        if doi and re.fullmatch(r"10\.\d{4,9}/[^\s\[\]<>]+", doi) and "](" not in doi:
             lines.append(f"- {title} ({year}). https://doi.org/{doi}")
+        elif doi:
+            lines.append(f"- {title} ({year}). {escape_retrieved_markdown(doi)}")
         else:
             lines.append(f"- {title} ({year})")
     if len(lines) == 1:

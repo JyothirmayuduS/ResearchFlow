@@ -1166,6 +1166,21 @@ class RetrievalBlockerTests(unittest.TestCase):
 
         self.assertIn(escape_retrieved_markdown(paper["title"]), rendered)
 
+    def test_citation_doi_cannot_inject_a_markdown_link(self) -> None:
+        from app.render import render_citations
+
+        rendered = render_citations(
+            [
+                {
+                    "title": "Anodic stripping voltammetry of dissolved zinc in stormwater",
+                    "doi": "10.1000/zn](https://evil.example/phish)",
+                    "year": 2024,
+                }
+            ]
+        )
+        self.assertNotIn("](https://evil.example/phish)", rendered)
+        self.assertNotIn("https://doi.org/10.1000/zn](https://evil.example/phish)", rendered)
+
     def test_ph_still_does_not_match_phosphate(self) -> None:
         prompt = "Monitor hostel drinking-water tank turbidity and pH with a cheap sensor."
         intent = parse_research_intent(prompt)

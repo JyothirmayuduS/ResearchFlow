@@ -359,7 +359,7 @@ def _terms(text: str) -> list[str]:
             score += 2
         if len(key) >= 7:
             score += 1
-        if key in _GENERIC_DESCRIPTORS:
+        if key in _GENERIC_DESCRIPTORS or key in {"cheap", "low-cost", "affordable"}:
             score -= 2
         candidates.append((score, -index, key))
     candidates.sort(reverse=True)
@@ -658,6 +658,7 @@ def scientific_query_core(intent: ResearchIntent) -> str:
             or key in _STOP
             or key in _GENERIC_DESCRIPTORS
             or key in _QUERY_NOISE
+            or key in {"cheap", "low-cost", "affordable", "low", "cost"}
         ):
             return
         seen.add(key)
@@ -668,6 +669,29 @@ def scientific_query_core(intent: ResearchIntent) -> str:
             _add(token)
     for sample in _sample_terms(blob):
         _add(sample)
+    # Named instruments and measurement principles must stay in the lead query.
+    # "hyperspectral" and "uav" are not measurement verbs, but dropping them
+    # sends retrieval to the sample alone.
+    for term in intent.search_terms + intent.sensors_or_technologies:
+        key = term.lower()
+        if key in {
+            "smartphone",
+            "smartphone-based",
+            "camera",
+            "photographs",
+            "photography",
+            "colorimetric",
+            "reflectance",
+            "hyperspectral",
+            "imagery",
+            "imaging",
+            "uav",
+            "drone",
+            "rgb",
+            "ppg",
+            "spectroscopic",
+        }:
+            _add(key)
     for phrase in _scientific_phrases(blob):
         for token in re.findall(r"[a-z0-9\-]{3,}", phrase.lower()):
             _add(token)

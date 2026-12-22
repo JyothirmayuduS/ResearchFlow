@@ -30,6 +30,30 @@ _WEAK_TARGETS = frozenset(
     {"water", "soil", "air", "sample", "samples", "signal", "signals", "image", "images"}
 )
 
+# Trailing measurement nouns are not the analyte. "anthocyanin concentrations"
+# is still an anthocyanin paper.
+_MEASUREMENT_HEADS = frozenset(
+    {
+        "concentration",
+        "concentrations",
+        "content",
+        "contents",
+        "level",
+        "levels",
+        "amount",
+        "amounts",
+        "value",
+        "values",
+        "index",
+        "indices",
+    }
+)
+
+# A bare head noun is too broad when the student named a longer analyte.
+_WEAK_HEADS = frozenset(
+    {"carbon", "nitrogen", "phosphorus", "oxygen", "matter", "gas", "gases"}
+)
+
 # Instruments, analysis methods, and framing words are not measurement targets.
 # A paper that only shares these words is not a direct match for the asked analyte.
 _NON_TARGET_WORDS = frozenset(
@@ -39,12 +63,14 @@ _NON_TARGET_WORDS = frozenset(
     machine learning model models regression classification classifier
     based deep performance learning-based
     there whether what which this that these those here
-    colorimetric colorimetry chemical chemicals concentration measurement
-    measurements estimation prediction detection monitoring analysis
+    colorimetric colorimetry chemical chemicals concentration concentrations
+    measurement measurements estimation prediction detection monitoring analysis
+    optical hyperspectral spectroscopic
     literature environmental agricultural monitoring available relevant
     underlying project research student undergraduate affordable low-cost
     cheap practical system systems method methods data study paper papers
     sensor sensors probe probes device devices wearable
+    artefact artefacts artifact artifacts noise
     """.split()
 )
 
@@ -92,14 +118,63 @@ def is_measurement_target(phrase: str) -> bool:
     words = _target_words(key)
     if not words:
         return False
+    # A disturbance named after the activity is not the measurand.
+    if words[-1] in {"artefact", "artefacts", "artifact", "artifacts"}:
+        return False
     return any(word not in _NON_TARGET_WORDS and word not in _WEAK_TARGETS for word in words)
+
+
+def _stem_token(word: str) -> str:
+    key = (word or "").lower()
+    if len(key) > 4 and key.endswith("ies"):
+        return key[:-3] + "y"
+    if len(key) > 4 and key.endswith(("ses", "xes", "zes")):
+        return key[:-2]
+    if len(key) > 3 and key.endswith("s") and not key.endswith("ss"):
+        return key[:-1]
+    return key
+
+
+def _normalize_target(phrase: str) -> str:
+    words = [
+        _stem_token(word)
+        for word in _target_words(phrase)
+        if word not in _MEASUREMENT_HEADS and _stem_token(word) not in _MEASUREMENT_HEADS
+    ]
+    return " ".join(words)
+
+
+def _prefer_specific_targets(found: set[str]) -> set[str]:
+    """Keep the asked analyte. Drop measurement heads and bare weak nouns."""
+    cleaned: set[str] = set()
+    for item in found:
+        normalized = _normalize_target(item)
+        if normalized and is_measurement_target(normalized):
+            cleaned.add(normalized)
+        elif item and is_measurement_target(item):
+            cleaned.add(item)
+    preferred: set[str] = set()
+    for item in cleaned:
+        tokens = item.split()
+        if len(tokens) == 1 and tokens[0] in _WEAK_HEADS:
+            if any(other != item and other.endswith(" " + item) for other in cleaned):
+                continue
+        # A suffix phrase is not enough when the student named a longer analyte,
+        # unless the shorter phrase is itself a specific singleton analyte.
+        if any(
+            other != item and other.endswith(" " + item) and len(item.split()) > 1
+            for other in cleaned
+        ):
+            continue
+        preferred.add(item)
+    return preferred or cleaned
 
 
 def specific_targets(text: str) -> set[str]:
     """Measurement targets that are more specific than the sample medium."""
     found = research_targets(text)
     specific = {item for item in found if is_measurement_target(item)}
-    return specific
+    return _prefer_specific_targets(specific)
 
 
 def intent_targets(intent: ResearchIntent) -> set[str]:
@@ -125,14 +200,32 @@ def _target_phrases(target: str) -> tuple[str, ...]:
     return (target.replace("_", " ").replace("-", " "),) + aliases
 
 
-def _text_mentions_phrase(text: str, phrase: str) -> bool:
+def _phrase_span(text: str, phrase: str) -> int:
+    """Start of a whole-word phrase. A short target must not match inside another word."""
     blob = (text or "").lower().replace("-", " ").replace("_", " ")
-    folded = phrase.replace("-", " ")
-    if folded and folded in blob:
+    folded = " ".join((phrase or "").lower().replace("-", " ").replace("_", " ").split())
+    if not folded:
+        return -1
+    pattern = r"(?<![a-z0-9])" + re.escape(folded).replace(r"\ ", r"\s+") + r"(?![a-z0-9])"
+    match = re.search(pattern, blob)
+    return match.start() if match else -1
+
+
+def _token_matches(part: str, tokens: set[str]) -> bool:
+    if part in tokens:
         return True
+    stem = _stem_token(part)
+    return any(_stem_token(token) == stem for token in tokens)
+
+
+def _text_mentions_phrase(text: str, phrase: str) -> bool:
+    if _phrase_span(text, phrase) >= 0:
+        return True
+    blob = (text or "").lower().replace("-", " ").replace("_", " ")
+    folded = " ".join((phrase or "").lower().replace("-", " ").replace("_", " ").split())
     tokens = _tokens(blob)
     parts = [part for part in folded.split() if len(part) >= 3 and part not in _CONTENT_STOP]
-    return bool(parts) and all(part in tokens or part in blob for part in parts)
+    return bool(parts) and all(_token_matches(part, tokens) for part in parts)
 
 
 def paper_addresses_target(paper: dict[str, Any], targets: set[str]) -> bool:
@@ -150,10 +243,37 @@ def paper_addresses_target(paper: dict[str, Any], targets: set[str]) -> bool:
         for target in targets:
             for phrase in _target_phrases(target):
                 folded = phrase.replace("-", " ").replace("_", " ")
-                start = low.replace("-", " ").find(folded)
+                sentence = low.replace("-", " ")
+                start = _phrase_span(sentence, folded)
+                matched = folded
                 if start < 0:
+                    # Plurals still name the analyte: anthocyanins, concentrations.
+                    stemmed = " ".join(_stem_token(part) for part in folded.split())
+                    start = _phrase_span(sentence, stemmed)
+                    if start < 0:
+                        stem_hit = re.search(
+                            rf"(?<![a-z0-9]){re.escape(_stem_token(folded))}(?:s|es)?(?![a-z0-9])",
+                            sentence,
+                        )
+                        if not stem_hit or " " in folded:
+                            continue
+                        start = stem_hit.start()
+                        matched = stem_hit.group(0)
+                if _REAGENT_BEFORE.search(sentence[:start]):
                     continue
-                if _REAGENT_BEFORE.search(low.replace("-", " ")[:start]):
+                # An index named after the analyte is a feature, not a measurement
+                # of that analyte. "Anthocyanin Reflectance Index" is not enough.
+                tail = sentence[start : start + len(matched) + 28]
+                head = sentence[max(0, start - 28) : start]
+                if re.search(r"\b(?:index|indices)\b", tail) or re.search(
+                    r"\b(?:index|indices)\s+for\s+$", head
+                ):
+                    continue
+                folded = matched
+                # The measurement cue must sit with the target, not merely in the
+                # same sentence as a passing mention.
+                window = sentence[max(0, start - 48) : start + len(folded) + 48]
+                if not _MEASURE_NEAR.search(window):
                     continue
                 return True
     return False
@@ -169,10 +289,10 @@ def paper_mentions_target(paper: dict[str, Any], targets: set[str]) -> bool:
         phrases = (target.replace("_", " ").replace("-", " "),) + aliases
         for phrase in phrases:
             folded = phrase.replace("-", " ")
-            if folded in blob:
+            if _text_mentions_phrase(blob, folded):
                 return True
             parts = [part for part in folded.split() if len(part) >= 3 and part not in _CONTENT_STOP]
-            if parts and all(part in tokens or part in blob for part in parts):
+            if parts and all(_token_matches(part, tokens) for part in parts):
                 return True
     return False
 
@@ -192,7 +312,7 @@ def _measurement_context_terms(intent: ResearchIntent) -> list[str]:
     terms = _sample_terms(f"{intent.problem_statement} {' '.join(intent.search_terms)}")
     for term in intent.search_terms + intent.sensors_or_technologies:
         key = term.lower()
-        if key in {"measurement", "measurements", "estimation", "imaging"}:
+        if key in {"measurement", "measurements", "estimation"}:
             continue
         if _MEASUREMENT_CUE.search(key) or key in intent.sensors_or_technologies or key in {
             "smartphone",
@@ -202,10 +322,67 @@ def _measurement_context_terms(intent: ResearchIntent) -> list[str]:
             "photography",
             "colorimetric",
             "reflectance",
+            "hyperspectral",
+            "imagery",
+            "imaging",
+            "uav",
+            "drone",
+            "rgb",
         }:
             if key not in terms:
                 terms.append(key)
     return terms
+
+
+_SETUP_TERMS = frozenset(
+    {
+        "smartphone",
+        "smartphone-based",
+        "camera",
+        "cameras",
+        "photographs",
+        "photography",
+        "colorimetric",
+        "reflectance",
+        "hyperspectral",
+        "imagery",
+        "imaging",
+        "uav",
+        "drone",
+        "rgb",
+        "ppg",
+    }
+)
+
+_CONTEXT_ALIASES = {
+    "photographs": (
+        "photograph",
+        "photographs",
+        "photo",
+        "photos",
+        "image",
+        "images",
+        "imaging",
+        "rgb",
+        "hyperspectral",
+    ),
+    "photography": ("photograph", "photography", "image", "images", "imaging", "hyperspectral"),
+    "camera": ("camera", "cameras", "imaging", "image", "images", "rgb", "hyperspectral"),
+    "imagery": ("imagery", "image", "images", "imaging", "hyperspectral", "remote sensing"),
+    "imaging": ("imaging", "image", "images", "imagery", "hyperspectral", "camera"),
+    "hyperspectral": ("hyperspectral", "imaging", "imagery", "reflectance"),
+    "uav": ("uav", "drone", "uncrewed", "unmanned"),
+    "drone": ("drone", "uav", "uncrewed", "unmanned"),
+    "canopy": ("canopy", "canopies", "leaf", "leaves", "foliar"),
+    "leaf": ("leaf", "leaves", "foliar", "canopy"),
+    "foliar": ("foliar", "leaf", "leaves", "canopy"),
+    "water": ("water", "waters", "aqueous"),
+}
+
+
+def _term_in_blob(term: str, blob: str) -> bool:
+    aliases = _CONTEXT_ALIASES.get(term, (term,))
+    return any(re.search(rf"\b{re.escape(alias)}\b", blob) for alias in aliases)
 
 
 def _paper_shares_measurement_context(paper: dict[str, Any], intent: ResearchIntent) -> bool:
@@ -213,7 +390,12 @@ def _paper_shares_measurement_context(paper: dict[str, Any], intent: ResearchInt
     if not terms:
         return True
     blob = paper_target_text(paper).lower()
-    return any(term in blob for term in terms)
+    setup = [term for term in terms if term in _SETUP_TERMS]
+    # A named imaging or PPG setup is required. A generic sensor word is not,
+    # because existing water-quality fixtures name a sensor without repeating it.
+    if setup and not any(_term_in_blob(term, blob) for term in setup):
+        return False
+    return any(_term_in_blob(term, blob) for term in terms)
 
 
 def _paper_matches_asked_sample(paper: dict[str, Any], intent: ResearchIntent) -> bool:
@@ -223,7 +405,7 @@ def _paper_matches_asked_sample(paper: dict[str, Any], intent: ResearchIntent) -
     if not samples:
         return True
     blob = paper_target_text(paper).lower()
-    return any(re.search(rf"\b{re.escape(sample)}\b", blob) for sample in samples)
+    return any(_term_in_blob(sample, blob) for sample in samples)
 
 
 def _scientific_needles(intent: ResearchIntent) -> set[str]:
@@ -371,11 +553,17 @@ def _remember_target(found: set[str], phrase: str) -> None:
         for word in re.findall(r"[a-z0-9\-]{3,}", cleaned)
         if word not in _TARGET_STOP and word not in {"estimate", "predict", "measure", "detect", "classify", "monitor", "quantify"}
     ]
+    while words and (
+        words[-1] in _MEASUREMENT_HEADS or _stem_token(words[-1]) in _MEASUREMENT_HEADS
+    ):
+        words.pop()
     if not words:
         return
     found.add(words[-1])
     if len(words) >= 2:
         found.add(" ".join(words[-2:]))
+    if len(words) >= 3:
+        found.add(" ".join(words[-3:]))
 
 
 def research_targets(text: str) -> set[str]:
@@ -444,7 +632,19 @@ def _target_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
     found = specific_targets(str(paper.get("title") or ""))
     if not found:
         return False
-    return wanted.isdisjoint(found)
+    wanted_norm = {_normalize_target(item) or item for item in wanted}
+    found_norm = {_normalize_target(item) or item for item in found}
+    if not wanted_norm.isdisjoint(found_norm):
+        return False
+    # A plural or longer title phrase still names the asked analyte.
+    # Character containment is not enough: "ph" sits inside "phosphate".
+    for asked in wanted_norm:
+        for named in found_norm:
+            if asked and named and (
+                _phrase_span(named, asked) >= 0 or _phrase_span(asked, named) >= 0
+            ):
+                return False
+    return True
 
 
 def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> RelevanceClass:

@@ -184,6 +184,171 @@ class RelevanceTests(unittest.TestCase):
         self.assertIn(NITRATE_PAPER["title"], titles)
         self.assertNotIn(OFF_TOPIC["title"], titles)
 
+    def test_plural_and_measurement_head_still_keep_the_asked_analyte(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        plural = {
+            "title": "Estimation of anthocyanins in leaves from hyperspectral data",
+            "abstract": "Hyperspectral images estimate anthocyanin concentrations in leaves.",
+            "doi": "10.1000/anth.plural",
+        }
+        headed = {
+            "title": "Image-based phenotyping to estimate anthocyanin concentrations in lettuce",
+            "abstract": "Canopy photographs and regression estimate anthocyanin concentrations.",
+            "doi": "10.1000/anth.head",
+        }
+        lab_only = {
+            "title": "Anthocyanin concentrations in fruit and leaf tissue of blueberry",
+            "abstract": "Total anthocyanin concentrations were evaluated in leaf tissue.",
+            "doi": "10.1000/anth.lab",
+        }
+        self.assertEqual(classify_relevance(plural, intent), "direct")
+        self.assertEqual(classify_relevance(headed, intent), "direct")
+        self.assertNotEqual(classify_relevance(lab_only, intent), "direct")
+        ranked = _rank_and_trim([plural, headed, OFF_TOPIC], limit=8, query=ANTHOCYANIN_PROMPT)
+        titles = [paper.get("title") for paper in ranked]
+        self.assertIn(plural["title"], titles)
+        self.assertIn(headed["title"], titles)
+        self.assertNotIn(OFF_TOPIC["title"], titles)
+
+    def test_short_target_does_not_match_inside_another_word(self) -> None:
+        prompt = (
+            "Monitor hostel drinking-water tank turbidity and pH with a cheap sensor. "
+            "Include literature and datasets."
+        )
+        intent = parse_research_intent(prompt)
+        real = {
+            "title": "pH and turbidity monitoring of hostel drinking water",
+            "abstract": "A cheap sensor measures pH and turbidity in hostel drinking-water tanks.",
+            "doi": "10.1000/ph.real",
+        }
+        phosphate = {
+            "title": "Phosphate sensors for hostel drinking water",
+            "abstract": "We measure phosphate in hostel drinking-water tanks with a cheap sensor.",
+            "doi": "10.1000/ph.phosphate",
+        }
+        phosphorus = {
+            "title": "Phosphorus in hostel water",
+            "abstract": "Phosphorus concentration in hostel drinking water was measured with a sensor.",
+            "doi": "10.1000/ph.phosphorus",
+        }
+        photo = {
+            "title": "Smartphone photography of plant leaves",
+            "abstract": "We photograph leaves and measure phosphate with a color chart.",
+            "doi": "10.1000/ph.photo",
+        }
+        self.assertIn("ph", intent_targets(intent))
+        self.assertEqual(classify_relevance(real, intent), "direct")
+        self.assertNotEqual(classify_relevance(phosphate, intent), "direct")
+        self.assertNotEqual(classify_relevance(phosphorus, intent), "direct")
+        self.assertNotEqual(classify_relevance(photo, intent), "direct")
+        ranked = _rank_and_trim([phosphate, phosphorus, photo, real], limit=8, query=prompt)
+        titles = [paper.get("title") for paper in ranked]
+        self.assertEqual(titles, [real["title"]])
+
+    def test_index_or_covariate_mention_is_not_a_direct_measurement(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        index_only = {
+            "title": "GWAS of salt tolerance in soybean",
+            "abstract": (
+                "A stepwise regression analysis indicated that the Anthocyanin "
+                "Reflectance Index is an informative index of foliar health under salt stress. "
+                "RGB cameras collected canopy images."
+            ),
+            "doi": "10.1000/anth.index",
+        }
+        covariate = {
+            "title": "Camera phenology and leaf redness",
+            "abstract": (
+                "Canopy redness correlated with the vegetation index for anthocyanin "
+                "concentration, which helps quantify vegetation senescence."
+            ),
+            "doi": "10.1000/anth.pheno",
+        }
+        self.assertNotEqual(classify_relevance(index_only, intent), "direct")
+        self.assertNotEqual(classify_relevance(covariate, intent), "direct")
+        water = parse_research_intent(
+            "Monitor hostel drinking-water tank turbidity and pH with a cheap sensor."
+        )
+        organic = {
+            "title": "UV absorbance sensor for organic matter in drinking water",
+            "abstract": (
+                "The sensor estimates organic matter. Turbidity within regulatory "
+                "limits contributed less than the limit of quantification."
+            ),
+            "doi": "10.1000/water.uv",
+        }
+        self.assertNotEqual(classify_relevance(organic, water), "direct")
+
+    def test_lead_query_keeps_the_named_measurement_setup(self) -> None:
+        prompt = (
+            "I'm a master's student in environmental chemistry. I want to estimate "
+            "dissolved organic carbon in peatland streams using UAV hyperspectral "
+            "imagery and ridge regression. Include literature, datasets, and novelty."
+        )
+        first = _search_queries(prompt)[0].lower()
+        self.assertIn("dissolved", first)
+        self.assertIn("carbon", first)
+        self.assertIn("hyperspectral", first)
+        self.assertIn("uav", first)
+        ppg = (
+            "I want to develop a low-cost wearable wrist PPG heart-rate estimation "
+            "system for walking and jogging. Improve accuracy under motion artefacts."
+        )
+        intent = parse_research_intent(ppg)
+        self.assertIn("heart rate", intent_targets(intent))
+        self.assertNotIn("artefact", intent_targets(intent))
+        self.assertNotIn("walking jogging artefact", intent_targets(intent))
+
+    def test_longer_analyte_does_not_accept_a_bare_head_noun(self) -> None:
+        prompt = (
+            "I'm a master's student in environmental chemistry. I want to estimate "
+            "dissolved organic carbon in peatland streams using UAV hyperspectral "
+            "imagery and ridge regression. Include literature, datasets, and novelty."
+        )
+        intent = parse_research_intent(prompt)
+        direct = {
+            "title": "Hyperspectral estimation of dissolved organic carbon in streams",
+            "abstract": (
+                "UAV hyperspectral imagery and regression estimate dissolved organic "
+                "carbon concentration in peatland streams."
+            ),
+            "doi": "10.1000/doc.1",
+        }
+        head_only = {
+            "title": "Carbon stock of a degraded peatland",
+            "abstract": "Peatlands store carbon and act as carbon sinks.",
+            "doi": "10.1000/doc.stock",
+        }
+        suffix_only = {
+            "title": "Peatland organic carbon accumulation under warming",
+            "abstract": "Organic carbon accumulation in peat soils changed after warming.",
+            "doi": "10.1000/doc.soil",
+        }
+        self.assertIn("dissolved organic carbon", intent_targets(intent))
+        self.assertNotIn("carbon", intent_targets(intent))
+        self.assertEqual(classify_relevance(direct, intent), "direct")
+        self.assertNotEqual(classify_relevance(head_only, intent), "direct")
+        self.assertNotEqual(classify_relevance(suffix_only, intent), "direct")
+        lab_only = {
+            "title": "Dissolved organic carbon concentrations across peatland hillslopes",
+            "abstract": (
+                "Dissolved organic carbon concentrations were measured in peatland pore water."
+            ),
+            "doi": "10.1000/doc.lab",
+        }
+        self.assertNotEqual(classify_relevance(lab_only, intent), "direct")
+        ranked = _rank_and_trim(
+            [direct, head_only, suffix_only, lab_only],
+            limit=8,
+            query=prompt,
+        )
+        titles = [paper.get("title") for paper in ranked]
+        self.assertEqual(titles, [direct["title"]])
+        first = _search_queries(prompt)[0].lower()
+        self.assertIn("dissolved", first)
+        self.assertIn("carbon", first)
+        self.assertNotIn("cheap", first)
+
     def test_missing_relevant_literature_is_reported_instead_of_filled(self) -> None:
         ranked = _rank_and_trim([OFF_TOPIC], limit=8, query=NITRATE_PROMPT)
         self.assertEqual(ranked, [])
@@ -306,6 +471,32 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("records/nitrate-water", rendered)
         self.assertNotIn("records/ml-vision", rendered)
 
+    def test_sample_only_record_is_not_a_verified_measurement_dataset(self) -> None:
+        intent = parse_research_intent(
+            "I want to estimate dissolved organic carbon in peatland streams using "
+            "UAV hyperspectral imagery and ridge regression. Include datasets."
+        )
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            return [
+                {
+                    "name": "Dissolved organic carbon in drained boreal peatland",
+                    "url": "https://zenodo.org/records/peat-doc",
+                    "description": "Ground water and ditch water quality data in drained peatlands.",
+                    "labels": "peatland, carbon",
+                },
+                {
+                    "name": "UAV hyperspectral dissolved organic carbon in streams",
+                    "url": "https://zenodo.org/records/uav-doc",
+                    "description": "UAV hyperspectral imagery labeled with dissolved organic carbon.",
+                    "labels": "dissolved organic carbon, hyperspectral",
+                },
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        records = lookup_dataset_records(intent)
+        self.assertEqual([record["url"] for record in records], ["https://zenodo.org/records/uav-doc"])
+
     def test_methodology_is_marked_proposed_without_direct_papers(self) -> None:
         intent = parse_research_intent(ANTHOCYANIN_PROMPT)
         rendered = apply_deterministic_facts(
@@ -346,6 +537,21 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("proposed adaptation", rendered.lower())
         self.assertIn("Proposed experimental target, not a published result", rendered)
         self.assertIn("No suitable verified dataset record was found.", rendered)
+
+    def test_empty_retrieval_drops_fabricated_literature_rows(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        rendered = apply_deterministic_facts(
+            "## Research Problem\n\nEstimate the target.\n\n"
+            "## Existing literature\n\n"
+            "| Paper | DOI | Year | Method | Metric | Value |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| Invented canopy network | 10.9999/fake.doi | 2024 | CNN | RMSE | 1.2 |\n",
+            intent,
+            [],
+        )
+        self.assertNotIn("Invented canopy network", rendered)
+        self.assertNotIn("10.9999/fake.doi", rendered)
+        self.assertIn("Directly relevant literature was not retrieved", rendered)
 
 
 if __name__ == "__main__":

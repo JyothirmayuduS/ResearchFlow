@@ -526,50 +526,9 @@ def _repair_report_tables(
                 if "---" in row or _continuation_row(row):
                     continue
                 paper = _match_paper(row, papers)
-                if paper is None and papers:
-                    # A model row is not evidence when the paper was not retrieved.
-                    continue
                 if paper is None:
-                    cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
-                    title = _filled(cells[0] if cells else "", "Untitled")
-                    source = cells[1] if len(cells) > 1 else ""
-                    source = re.sub(r"n/a \((arXiv:[^)]+)\)", r"\1", source)
-                    source = _filled(source, "source not in retrieved records")
-                    year_match = re.search(r"\((?:19|20)\d{2}\)", title)
-                    year = year_match.group(0).strip("()") if year_match else "not stated"
-                    metric_cell = next(
-                        (cell for cell in cells if re.search(r"\b(?:MAE|RMSE|accuracy)\b", cell, re.I)),
-                        "not stated",
-                    )
-                    metric_cell = re.sub(r"(\d+(?:\.\d+)?)to(\d+(?:\.\d+)?)", r"\1 to \2", metric_cell)
-                    metric_name = "MAE" if "MAE" in metric_cell.upper() else "RMSE" if "RMSE" in metric_cell.upper() else "not stated"
-                    value = metric_cell if metric_cell != "not stated" else "not stated"
-                    method_cell = next(
-                        (
-                            cell
-                            for cell in cells[2:]
-                            if cell and not cell.lower().startswith("method=") and "MAE" not in cell and "RMSE" not in cell
-                        ),
-                        "not stated",
-                    )
-                    key = title.lower()
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    out.append(
-                        "| "
-                        + " | ".join(
-                            (
-                                _filled(title),
-                                source,
-                                year,
-                                _filled("not stated" if method_cell.startswith("(") else method_cell),
-                                metric_name,
-                                _filled(value),
-                            )
-                        )
-                        + " |"
-                    )
+                    # A model row is not evidence when it does not match a retrieved paper,
+                    # including the empty-retrieval case.
                     continue
                 marker = str(paper.get("doi") or paper.get("id") or paper.get("title") or "")
                 if marker in seen:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -164,6 +165,13 @@ def _record_matches(intent: ResearchIntent, title: str, description: str) -> boo
         if not context:
             return True
         blob = f"{title} {description}".lower()
+        from .doi_verify import _SETUP_TERMS, _term_in_blob
+
+        setup = [term for term in context if term in _SETUP_TERMS]
+        # A named measurement setup is required. The sample alone is not enough:
+        # a peatland water-chemistry table is not a hyperspectral imaging record.
+        if setup:
+            return any(_term_in_blob(term, blob) for term in setup)
         return any(term in blob for term in context)
     core = scientific_query_core(intent).lower().split()
     needles = [
@@ -180,7 +188,9 @@ def _record_matches(intent: ResearchIntent, title: str, description: str) -> boo
 
 
 def _zenodo_records(query: str) -> list[dict[str, Any]]:
-    params = urllib.parse.urlencode({"q": query, "size": "5", "sort": "bestmatch"})
+    # Ask for more than the display cap. Publications are common Zenodo hits and
+    # are dropped later, so a short page can hide the matching dataset.
+    params = urllib.parse.urlencode({"q": query, "size": "15", "sort": "bestmatch"})
     payload = _http_json(f"https://zenodo.org/api/records?{params}")
     hits = ((payload or {}).get("hits") or {}).get("hits") or []
     records: list[dict[str, Any]] = []
@@ -193,7 +203,12 @@ def _zenodo_records(query: str) -> list[dict[str, Any]]:
         title = str(meta.get("title") or "").strip()
         if not title or not url.startswith("http"):
             continue
-        description = re.sub(r"<[^>]+>", " ", str(meta.get("description") or ""))
+        resource = meta.get("resource_type") if isinstance(meta.get("resource_type"), dict) else {}
+        kind = str(resource.get("type") or "").strip().lower()
+        # Zenodo also hosts papers and software. Those are not dataset records.
+        if kind and kind != "dataset":
+            continue
+        description = html.unescape(re.sub(r"<[^>]+>", " ", str(meta.get("description") or "")))
         keywords = meta.get("keywords") or []
         license_info = meta.get("license")
         if isinstance(license_info, dict):

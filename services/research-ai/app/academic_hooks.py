@@ -1373,13 +1373,16 @@ def _rank_and_trim(
         if float(p.get("relevance") or 0) < 0.4
     ]
     # Drop junk entirely — empty is better than an irrelevant DOI.
-    # Presentation prefers direct matches when the verified pool contains them.
-    direct = [
+    # Verified presentation keeps direct matches only. Method neighbours and
+    # unrelated papers are not filler when the asked target was not retrieved.
+    from .doi_verify import _target_mismatch
+
+    kept = [
         paper
         for paper in (on_topic + weak)
         if (paper.get("relevance_class") or classify_relevance(paper, intent)) == "direct"
-    ]
-    kept = (direct or (on_topic + weak))[:limit]
+        and not _target_mismatch(paper, intent)
+    ][:limit]
     # Resolve only the papers that will be presented. Ranking does not need Crossref.
     resolved_kept: list[dict[str, Any]] = []
     for paper in kept:

@@ -1,0 +1,352 @@
+"""Generalized retrieval, relevance, and report-contract regressions.
+
+Nitrate is one diagnostic fixture. The same contracts are checked on an
+unfamiliar non-nitrate topic. Production ranking must not depend on either
+topic name.
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.academic_hooks import _rank_and_trim, _search_queries  # noqa: E402
+from app.datasets import (  # noqa: E402
+    lookup_dataset_records,
+    render_verified_datasets,
+    set_dataset_record_fetcher,
+)
+from app.doi_verify import classify_relevance, intent_targets, paper_passes_topic_gate  # noqa: E402
+from app.render import apply_deterministic_facts  # noqa: E402
+from app.research_intent import parse_research_intent, search_context_from_intent  # noqa: E402
+
+NITRATE_PROMPT = (
+    "I'm a final-year B.Tech student working on an affordable environmental monitoring "
+    "research project. I want to investigate whether smartphone-based imaging can estimate "
+    "nitrate concentration in agricultural water samples without relying on expensive "
+    "laboratory equipment. My initial idea is to develop a low-cost system using controlled "
+    "smartphone photography, colorimetric test strips and computer vision or machine learning. "
+    "Please include literature, datasets, methods, evaluation, and novelty. Do not declare "
+    "the idea novel simply because the exact combination of words is uncommon. Clearly separate "
+    "published experimental results from suggested performance targets. Do not list a generic "
+    "dataset portal as a verified dataset record."
+)
+
+ANTHOCYANIN_PROMPT = (
+    "I'm a final-year undergraduate student working on an affordable agricultural imaging "
+    "project. I want to estimate foliar anthocyanin from canopy photographs using a cheap "
+    "camera and regression. Include literature, datasets, methods, evaluation, and novelty."
+)
+
+OFF_TOPIC = {
+    "title": "Tevatron-for-LHC Report of the QCD Working Group",
+    "abstract": (
+        "The experiments at Run 2 of the Tevatron have each accumulated over 1 inverse "
+        "femtobarn of high-transverse momentum data. This working group report tests QCD."
+    ),
+    "doi": "10.1000/qcd.1",
+    "year": 2006,
+    "authors": ["A"],
+    "venue": "arXiv",
+    "source": "arxiv",
+}
+
+NITRATE_PAPER = {
+    "title": "Smartphone imaging estimates nitrate concentration in water",
+    "abstract": (
+        "A smartphone camera records colorimetric test strips and regression estimates "
+        "nitrate concentration in agricultural water samples."
+    ),
+    "doi": "10.1000/nitrate.1",
+    "year": 2023,
+    "authors": ["B"],
+    "venue": "Sensors",
+    "source": "openalex",
+}
+
+ANTHOCYANIN_PAPER = {
+    "title": "Foliar anthocyanin estimation from canopy photographs",
+    "abstract": "Canopy photographs and regression estimate foliar anthocyanin.",
+    "doi": "10.1000/anth.1",
+    "year": 2022,
+    "authors": ["C"],
+    "venue": "Remote Sensing",
+    "source": "openalex",
+}
+
+
+class QueryConstructionTests(unittest.TestCase):
+    def test_nitrate_fixture_queries_lead_with_the_scientific_ask(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+        queries = _search_queries(NITRATE_PROMPT)
+        first = queries[0].lower()
+        self.assertIn("nitrate", intent.search_terms)
+        self.assertNotIn("b.tech", intent.search_terms)
+        self.assertNotIn("affordable", intent.search_terms)
+        self.assertIn("nitrate", first)
+        self.assertFalse(first.startswith("final-year"))
+        self.assertNotIn("b.tech", first)
+        self.assertTrue(any(token in first for token in ("colorimetric", "smartphone", "imaging")))
+
+    def test_unfamiliar_topic_queries_lead_with_its_own_target(self) -> None:
+        queries = _search_queries(ANTHOCYANIN_PROMPT)
+        first = queries[0].lower()
+        self.assertIn("anthocyanin", first)
+        self.assertNotIn("nitrate", first)
+        self.assertNotIn("undergraduate", first)
+        self.assertFalse(first.startswith("final-year"))
+
+    def test_search_context_keeps_the_scientific_target(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+        context = search_context_from_intent(intent)
+        reparsed = parse_research_intent(context)
+        self.assertIn("nitrate", intent_targets(reparsed))
+        self.assertNotIn("smartphone", intent_targets(reparsed))
+        self.assertNotIn("chemical", intent_targets(reparsed))
+        first = _search_queries(context)[0].lower()
+        self.assertIn("nitrate", first)
+        self.assertFalse(first.startswith("colorimetric"))
+        self.assertNotIn("b.tech", first)
+
+
+class RelevanceTests(unittest.TestCase):
+    def test_generic_overlap_does_not_make_an_off_topic_paper_direct(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+        self.assertFalse(paper_passes_topic_gate(OFF_TOPIC, intent))
+        self.assertEqual(classify_relevance(OFF_TOPIC, intent), "irrelevant")
+        self.assertEqual(classify_relevance(NITRATE_PAPER, intent), "direct")
+
+    def test_unfamiliar_topic_keeps_its_own_direct_paper(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        self.assertEqual(classify_relevance(ANTHOCYANIN_PAPER, intent), "direct")
+        self.assertNotEqual(classify_relevance(NITRATE_PAPER, intent), "direct")
+        self.assertEqual(classify_relevance(OFF_TOPIC, intent), "irrelevant")
+
+    def test_shared_method_words_do_not_make_an_off_target_paper_direct(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+        context_intent = parse_research_intent(search_context_from_intent(intent))
+        off_target = {
+            "title": "A Low-Cost Diabetic Retinopathy Screening Tool Using a Smartphone and Machine Learning Algorithm",
+            "abstract": "Smartphone imaging and machine learning screen diabetic retinopathy.",
+            "doi": "10.1000/retina.1",
+        }
+        method_neighbour = {
+            "title": "Machine learning-enhanced portable colorimetric system for NPK nutrient classification",
+            "abstract": "Colorimetric sensing and machine learning classify NPK nutrients in fertilizer.",
+            "doi": "10.1000/npk.1",
+        }
+        reagent_mention = {
+            "title": "Paper-based colorimetric determination of iron in water",
+            "abstract": (
+                "Filter-paper strips coated with copper nitrate measure iron in water "
+                "from a smartphone photograph."
+            ),
+            "doi": "10.1000/iron.1",
+        }
+        other_sample = {
+            "title": "Smartphone-based colorimetric study of adulterated food samples",
+            "abstract": (
+                "Food slices were treated with nitrate salts, and the resulting nitrate "
+                "concentration was analysed."
+            ),
+            "doi": "10.1000/food.1",
+        }
+        for parsed in (intent, context_intent):
+            self.assertNotEqual(classify_relevance(off_target, parsed), "direct")
+            self.assertNotEqual(classify_relevance(method_neighbour, parsed), "direct")
+            self.assertNotEqual(classify_relevance(reagent_mention, parsed), "direct")
+            self.assertNotEqual(classify_relevance(other_sample, parsed), "direct")
+            self.assertEqual(classify_relevance(NITRATE_PAPER, parsed), "direct")
+        ranked = _rank_and_trim(
+            [off_target, method_neighbour, reagent_mention, other_sample, NITRATE_PAPER],
+            limit=8,
+            query=search_context_from_intent(intent),
+        )
+        titles = [paper.get("title") for paper in ranked]
+        self.assertIn(NITRATE_PAPER["title"], titles)
+        self.assertNotIn(off_target["title"], titles)
+        self.assertNotIn(method_neighbour["title"], titles)
+        self.assertNotIn(reagent_mention["title"], titles)
+        self.assertNotIn(other_sample["title"], titles)
+
+    def test_rank_keeps_the_direct_paper_and_drops_the_off_topic_paper(self) -> None:
+        ranked = _rank_and_trim(
+            [OFF_TOPIC, NITRATE_PAPER],
+            limit=8,
+            query=NITRATE_PROMPT,
+        )
+        titles = [paper.get("title") for paper in ranked]
+        self.assertIn(NITRATE_PAPER["title"], titles)
+        self.assertNotIn(OFF_TOPIC["title"], titles)
+
+    def test_missing_relevant_literature_is_reported_instead_of_filled(self) -> None:
+        ranked = _rank_and_trim([OFF_TOPIC], limit=8, query=NITRATE_PROMPT)
+        self.assertEqual(ranked, [])
+        intent = parse_research_intent(NITRATE_PROMPT)
+        rendered = apply_deterministic_facts(
+            "## Research Problem\n\nNitrate question.\n\n## Existing literature\n\nNone yet.\n",
+            intent,
+            ranked,
+        )
+        self.assertIn("Directly relevant literature was not retrieved", rendered)
+        self.assertNotIn(OFF_TOPIC["title"], rendered)
+        self.assertIn("Novelty remains unverified", rendered)
+
+
+class ReportContractTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_dataset_record_fetcher(None)
+
+    def test_unsupported_thresholds_are_marked_proposed(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+        reply = (
+            "## Research Problem\n\nEstimate the target.\n\n"
+            "## Experimental evaluation\n\n"
+            "Strong: RMSE ≤ 2.5 mg/L.\n"
+            "The naive baseline target is MAE ≤ 8.0 mg/L.\n"
+        )
+        rendered = apply_deterministic_facts(reply, intent, [NITRATE_PAPER])
+        self.assertIn("Proposed experimental target, not a published result", rendered)
+        self.assertIn("RMSE ≤ 2.5", rendered)
+
+    def test_conflicting_ranges_are_marked_unverified(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        reply = (
+            "## Research Problem\n\n"
+            "Estimate anthocyanin from 0 to 50 mg/L.\n\n"
+            "## Dataset investigation\n\n"
+            "Prepare standards at 0, 10, 25, 50, and 100 mg/L.\n"
+        )
+        rendered = apply_deterministic_facts(reply, intent, [ANTHOCYANIN_PAPER])
+        self.assertIn("Experimental range is unverified", rendered)
+
+    def test_portals_are_not_verified_dataset_records(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+        rendered = render_verified_datasets(intent)
+        self.assertIn("No suitable verified dataset record was found.", rendered)
+        self.assertIn("They are not verified dataset records.", rendered)
+        self.assertIn("[status=verified_portal]", rendered)
+        self.assertNotIn("[status=verified_record]", rendered)
+        self.assertIn("nitrate", rendered.lower())
+        self.assertNotIn("b.tech", rendered.lower())
+
+    def test_record_lookup_keeps_only_matching_verified_records(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            self.assertIn("anthocyanin", query)
+            return [
+                {
+                    "name": "Foliar anthocyanin canopy photograph records",
+                    "url": "https://zenodo.org/records/12345",
+                    "identifier": "12345",
+                    "license": "cc-by-4.0",
+                    "description": "Canopy photographs labeled with foliar anthocyanin.",
+                    "labels": "anthocyanin, canopy",
+                    "verification_status": "verified_record",
+                },
+                {
+                    "name": "Unrelated particle physics tables",
+                    "url": "https://zenodo.org/records/999",
+                    "description": "Collider event counts.",
+                    "labels": "physics",
+                    "verification_status": "verified_record",
+                },
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        records = lookup_dataset_records(intent)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["url"], "https://zenodo.org/records/12345")
+        rendered = render_verified_datasets(intent)
+        self.assertIn("https://zenodo.org/records/12345", rendered)
+        self.assertIn("[status=verified_record", rendered)
+        self.assertIn("identifier: 12345", rendered)
+        self.assertIn("license: cc-by-4.0", rendered)
+        self.assertIn("variables: anthocyanin, canopy", rendered)
+        self.assertNotIn("records/999", rendered)
+
+    def test_generic_method_records_are_not_verified_datasets(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+
+        def fetcher(query: str) -> list[dict[str, str]]:
+            self.assertIn("nitrate", query)
+            return [
+                {
+                    "name": "Machine Learning in Computer Vision",
+                    "url": "https://zenodo.org/records/ml-vision",
+                    "description": "A smartphone computer vision and machine learning collection.",
+                    "labels": "computer, machine, learning",
+                    "verification_status": "verified_record",
+                },
+                {
+                    "name": "Colorimetric nitrate measurements in agricultural water",
+                    "url": "https://zenodo.org/records/nitrate-water",
+                    "description": "Nitrate concentration measured with colorimetric water assays.",
+                },
+                {
+                    "name": "Expedition spectrophotometry tables",
+                    "url": "https://zenodo.org/records/spectrophotometry",
+                    "description": "Interstitial water measured by colorimetric methods, including nitrate.",
+                    "labels": "nitrate, water",
+                    "verification_status": "verified_record",
+                },
+            ]
+
+        set_dataset_record_fetcher(fetcher)
+        records = lookup_dataset_records(intent)
+        urls = [record["url"] for record in records]
+        self.assertEqual(urls, ["https://zenodo.org/records/nitrate-water"])
+        rendered = render_verified_datasets(intent)
+        self.assertIn("records/nitrate-water", rendered)
+        self.assertNotIn("records/ml-vision", rendered)
+
+    def test_methodology_is_marked_proposed_without_direct_papers(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        rendered = apply_deterministic_facts(
+            "## Recommended methodology\n\nUse a fixed lamp and a gray card.\n\n## Limitations\n\nLight.\n",
+            intent,
+            [],
+        )
+        self.assertIn("proposed adaptation", rendered.lower())
+        self.assertIn("not a literature-supported method", rendered.lower())
+
+    def test_direct_methodology_cites_the_supporting_paper(self) -> None:
+        intent = parse_research_intent(NITRATE_PROMPT)
+        rendered = apply_deterministic_facts(
+            "## Recommended methodology\n\nUse colorimetric strips.\n\n## Limitations\n\nLight.\n",
+            intent,
+            [NITRATE_PAPER],
+        )
+        self.assertIn("Literature-supported steps", rendered)
+        self.assertIn(NITRATE_PAPER["title"], rendered)
+        self.assertIn(NITRATE_PAPER["doi"], rendered)
+
+    def test_report_sections_agree_when_relevant_literature_is_missing(self) -> None:
+        intent = parse_research_intent(ANTHOCYANIN_PROMPT)
+        rendered = apply_deterministic_facts(
+            "## Research question\n\nCan canopy photographs estimate the target?\n\n"
+            "## Existing literature\n\nNone yet.\n\n"
+            "## Novelty\n\nThe idea is novel.\n\n"
+            "## Recommended methodology\n\nUse a gray card.\n\n"
+            "## Experimental evaluation\n\nStrong: RMSE ≤ 2.5.\n",
+            intent,
+            [OFF_TOPIC],
+        )
+        self.assertIn("Directly relevant literature was not retrieved", rendered)
+        self.assertNotIn(OFF_TOPIC["title"], rendered)
+        self.assertNotIn(OFF_TOPIC["doi"], rendered)
+        self.assertNotIn("idea is novel", rendered.lower())
+        self.assertIn("Novelty remains unverified", rendered)
+        self.assertIn("proposed adaptation", rendered.lower())
+        self.assertIn("Proposed experimental target, not a published result", rendered)
+        self.assertIn("No suitable verified dataset record was found.", rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()

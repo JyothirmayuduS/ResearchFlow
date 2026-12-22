@@ -13,8 +13,56 @@ from .research_intent import ResearchIntent
 RelevanceClass = Literal["direct", "methodological", "background", "irrelevant"]
 
 
+_CONTENT_STOP = frozenset(
+    """
+    the and for with from that this during using into than then were was are
+    can whether which while will would your you about after again also been
+    being both could does doing each have having here just more most only
+    other over same some such their them there these they those through
+    under until very what when where who why how not but any all its our
+    out per via between within without across based using used use study
+    paper studies result results method methods approach system data
+    analysis research work proposed show shown using
+    """.split()
+)
+
+_WEAK_TARGETS = frozenset(
+    {"water", "soil", "air", "sample", "samples", "signal", "signals", "image", "images"}
+)
+
+# Instruments, analysis methods, and framing words are not measurement targets.
+# A paper that only shares these words is not a direct match for the asked analyte.
+_NON_TARGET_WORDS = frozenset(
+    """
+    smartphone smartphones smartphone-based camera cameras computer computers
+    vision imaging photograph photographs photography image images
+    machine learning model models regression classification classifier
+    based deep performance learning-based
+    there whether what which this that these those here
+    colorimetric colorimetry chemical chemicals concentration measurement
+    measurements estimation prediction detection monitoring analysis
+    literature environmental agricultural monitoring available relevant
+    underlying project research student undergraduate affordable low-cost
+    cheap practical system systems method methods data study paper papers
+    sensor sensors probe probes device devices wearable
+    """.split()
+)
+
+_TARGET_ALIASES = {
+    "heart_rate": ("heart rate", "heart-rate"),
+    "blood_pressure": ("blood pressure", "blood-pressure"),
+    "respiration": ("respiration", "respiratory", "respiratory rate", "respiratory-rate", "breathing"),
+    "spo2": ("spo2", "oxygen saturation"),
+    "soil_moisture": ("soil moisture", "soil water"),
+}
+
+
 def _tokens(text: str) -> set[str]:
-    return {word for word in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
+    return {
+        word
+        for word in re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+        if word not in _CONTENT_STOP
+    }
 
 
 def normalize_doi(doi: str | None) -> str:
@@ -26,13 +74,179 @@ def normalize_doi(doi: str | None) -> str:
     return raw.strip().rstrip("/").lower()
 
 
+def _target_words(phrase: str) -> list[str]:
+    return [
+        word
+        for word in re.findall(r"[a-z0-9]+", (phrase or "").lower().replace("-", " "))
+        if len(word) >= 3
+    ]
+
+
+def is_measurement_target(phrase: str) -> bool:
+    """True when a phrase names a measurand rather than a sensor or method."""
+    key = (phrase or "").strip().lower()
+    if not key or key in _WEAK_TARGETS:
+        return False
+    if key in {name for name, _pattern in _TARGET_PATTERNS}:
+        return True
+    words = _target_words(key)
+    if not words:
+        return False
+    return any(word not in _NON_TARGET_WORDS and word not in _WEAK_TARGETS for word in words)
+
+
+def specific_targets(text: str) -> set[str]:
+    """Measurement targets that are more specific than the sample medium."""
+    found = research_targets(text)
+    specific = {item for item in found if is_measurement_target(item)}
+    return specific
+
+
+def intent_targets(intent: ResearchIntent) -> set[str]:
+    return specific_targets(
+        f"{intent.problem_statement} {intent.domain} {' '.join(intent.search_terms)}"
+    )
+
+
+def paper_target_text(paper: dict[str, Any]) -> str:
+    return f"{paper.get('title') or ''} {paper.get('abstract') or ''}"
+
+
+_MEASURE_NEAR = re.compile(
+    r"concentrat|estimat|determin|quantif|detect|measur|monitor|predict|analys|record|calibrat"
+)
+_REAGENT_BEFORE = re.compile(
+    r"\b(?:silver|copper|sodium|potassium|ammonium|lead|iron|zinc)\s+$"
+)
+
+
+def _target_phrases(target: str) -> tuple[str, ...]:
+    aliases = _TARGET_ALIASES.get(target, ())
+    return (target.replace("_", " ").replace("-", " "),) + aliases
+
+
+def _text_mentions_phrase(text: str, phrase: str) -> bool:
+    blob = (text or "").lower().replace("-", " ").replace("_", " ")
+    folded = phrase.replace("-", " ")
+    if folded and folded in blob:
+        return True
+    tokens = _tokens(blob)
+    parts = [part for part in folded.split() if len(part) >= 3 and part not in _CONTENT_STOP]
+    return bool(parts) and all(part in tokens or part in blob for part in parts)
+
+
+def paper_addresses_target(paper: dict[str, Any], targets: set[str]) -> bool:
+    """True when the paper is about measuring the asked target, not a passing mention."""
+    if not targets:
+        return False
+    title = str(paper.get("title") or "")
+    abstract = str(paper.get("abstract") or "")
+    # The measurement cue must sit with the target. A paper that only names the
+    # chemical, then discusses an unrelated measurement, is not a direct match.
+    for sentence in [title, *re.split(r"(?<=[.!?])\s+", abstract)]:
+        low = sentence.lower()
+        if not _MEASURE_NEAR.search(low):
+            continue
+        for target in targets:
+            for phrase in _target_phrases(target):
+                folded = phrase.replace("-", " ").replace("_", " ")
+                start = low.replace("-", " ").find(folded)
+                if start < 0:
+                    continue
+                if _REAGENT_BEFORE.search(low.replace("-", " ")[:start]):
+                    continue
+                return True
+    return False
+
+
+def paper_mentions_target(paper: dict[str, Any], targets: set[str]) -> bool:
+    if not targets:
+        return False
+    blob = paper_target_text(paper).lower().replace("-", " ").replace("_", " ")
+    tokens = _tokens(blob)
+    for target in targets:
+        aliases = _TARGET_ALIASES.get(target, ())
+        phrases = (target.replace("_", " ").replace("-", " "),) + aliases
+        for phrase in phrases:
+            folded = phrase.replace("-", " ")
+            if folded in blob:
+                return True
+            parts = [part for part in folded.split() if len(part) >= 3 and part not in _CONTENT_STOP]
+            if parts and all(part in tokens or part in blob for part in parts):
+                return True
+    return False
+
+
+_GENERIC_OVERLAP = frozenset(
+    """
+    sensor sensors probe system based using data study paper studies result
+    results method methods approach analysis research work machine learning
+    computer vision model models smartphone camera low cost cheap
+    """.split()
+)
+
+
+def _measurement_context_terms(intent: ResearchIntent) -> list[str]:
+    from .research_intent import _MEASUREMENT_CUE, _sample_terms
+
+    terms = _sample_terms(f"{intent.problem_statement} {' '.join(intent.search_terms)}")
+    for term in intent.search_terms + intent.sensors_or_technologies:
+        key = term.lower()
+        if key in {"measurement", "measurements", "estimation", "imaging"}:
+            continue
+        if _MEASUREMENT_CUE.search(key) or key in intent.sensors_or_technologies or key in {
+            "smartphone",
+            "smartphone-based",
+            "camera",
+            "photographs",
+            "photography",
+            "colorimetric",
+            "reflectance",
+        }:
+            if key not in terms:
+                terms.append(key)
+    return terms
+
+
+def _paper_shares_measurement_context(paper: dict[str, Any], intent: ResearchIntent) -> bool:
+    terms = _measurement_context_terms(intent)
+    if not terms:
+        return True
+    blob = paper_target_text(paper).lower()
+    return any(term in blob for term in terms)
+
+
+def _paper_matches_asked_sample(paper: dict[str, Any], intent: ResearchIntent) -> bool:
+    from .research_intent import _sample_terms
+
+    samples = _sample_terms(f"{intent.problem_statement} {' '.join(intent.search_terms)}")
+    if not samples:
+        return True
+    blob = paper_target_text(paper).lower()
+    return any(re.search(rf"\b{re.escape(sample)}\b", blob) for sample in samples)
+
+
+def _scientific_needles(intent: ResearchIntent) -> set[str]:
+    """Problem words that are more specific than a shared method or instrument."""
+    needles = problem_needles(intent) | {
+        word
+        for target in intent_targets(intent)
+        for word in _target_words(target)
+    }
+    return {
+        word
+        for word in needles
+        if word not in _GENERIC_OVERLAP and word not in _NON_TARGET_WORDS and len(word) >= 4
+    }
+
+
 def problem_needles(intent: ResearchIntent) -> set[str]:
     return _tokens(
         " ".join(
             intent.search_terms
             + intent.sensors_or_technologies
             + intent.methods_named
-            + [intent.problem_statement or ""]
+            + sorted(intent_targets(intent))
         )
     )
 
@@ -57,12 +271,26 @@ def paper_passes_topic_gate(
     overlap alone is enough when the student named those sensors.
     """
     hits = topic_overlap(paper, intent)
-    if hits >= min_hits:
+    targets = intent_targets(intent)
+    blob_text = paper_target_text(paper)
+    blob = _tokens(blob_text)
+    if targets and paper_mentions_target(paper, targets) and hits >= 1:
         return True
-    # Single strong sensor/modality hit is enough when the pool names that sensor.
-    sensors = _tokens(" ".join(intent.sensors_or_technologies))
-    blob = _tokens(f"{paper.get('title') or ''} {paper.get('abstract') or ''}")
-    if sensors and (sensors & blob):
+    if hits >= min_hits and (not targets or paper_mentions_target(paper, targets)):
+        return True
+    # A named method or sensor can keep a method neighbour, but generic
+    # machine-learning overlap alone is not enough when a target was asked.
+    sensors = _tokens(" ".join(intent.sensors_or_technologies + intent.methods_named))
+    scientific = _scientific_needles(intent)
+    if targets:
+        if scientific and (scientific & blob) and hits >= 1:
+            return True
+        if sensors and (sensors & blob) and scientific and (scientific & blob):
+            return True
+        return False
+    if sensors and (sensors & blob) and hits >= 1:
+        return True
+    if hits >= min_hits:
         return True
     return False
 
@@ -138,7 +366,11 @@ def _remember_target(found: set[str], phrase: str) -> None:
         if pattern.search(cleaned):
             found.add(name)
             return
-    words = [word for word in re.findall(r"[a-z0-9\-]{3,}", cleaned) if word not in _TARGET_STOP]
+    words = [
+        word
+        for word in re.findall(r"[a-z0-9\-]{3,}", cleaned)
+        if word not in _TARGET_STOP and word not in {"estimate", "predict", "measure", "detect", "classify", "monitor", "quantify"}
+    ]
     if not words:
         return
     found.add(words[-1])
@@ -156,7 +388,10 @@ def research_targets(text: str) -> set[str]:
     found: set[str] = set()
     contrast = [
         match.span()
-        for match in re.finditer(r"\b(?:rather than|instead of|as opposed to)\b[^,.?;]*", low)
+        for match in re.finditer(
+            r"\b(?:rather than|instead of|as opposed to|don't want|do not want|not another)\b[^,.?;]*",
+            low,
+        )
     ]
 
     def contrasted(position: int) -> bool:
@@ -168,22 +403,31 @@ def research_targets(text: str) -> set[str]:
                 found.add(name)
     verb = (
         r"(?:estimate|estimation of|predict|prediction of|measure|measurement of|"
-        r"detect|detection of|classify|classification of|monitor|quantify)"
+        r"detect|detection of|classify|classification of|monitor|quantify|"
+        r"determine|determination of|quantify|quantification of)"
     )
     for match in re.finditer(
         rf"\b{verb}\s+(?:the\s+|a\s+|an\s+)?([a-z][a-z0-9\-]*(?:\s+[a-z][a-z0-9\-]*){{0,3}})",
         low,
     ):
-        if not contrasted(match.start(1)):
-            _remember_target(found, match.group(1))
+        captured = match.group(1)
+        if not contrasted(match.start(1)) and not captured.startswith(("whether", "if ", "that ")):
+            _remember_target(found, captured)
     for match in re.finditer(
         r"\b([a-z][a-z0-9\-]*(?:\s+[a-z][a-z0-9\-]*){0,2})\s+"
-        r"(?:estimation|prediction|measurement|detection|classification|concentration)\b",
+        r"(?:estimation|prediction|measurement|detection|classification|"
+        r"concentration|determination|quantification)\b",
         low,
     ):
         if not contrasted(match.start(1)):
             _remember_target(found, match.group(1))
-    return found
+    return {
+        item
+        for item in found
+        if item not in {"estimate", "can", "whether"}
+        and not item.startswith(("can ", "whether "))
+        and is_measurement_target(item)
+    }
 
 
 def _targets(text: str) -> set[str]:
@@ -192,13 +436,12 @@ def _targets(text: str) -> set[str]:
 
 def _target_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
     """A paper whose title names a different measurement target is not direct."""
-    intent_text = f"{intent.problem_statement} {intent.domain} {' '.join(intent.search_terms)}".lower()
-    wanted = research_targets(intent_text)
+    wanted = intent_targets(intent)
     # A bare sensor name is not a measurement target. Do not assume heart rate.
     if not wanted:
         return False
     # Use the title. An abstract aside about another target is not the paper's target.
-    found = research_targets(str(paper.get("title") or ""))
+    found = specific_targets(str(paper.get("title") or ""))
     if not found:
         return False
     return wanted.isdisjoint(found)
@@ -206,8 +449,8 @@ def _target_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
 
 def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> RelevanceClass:
     """Label how closely a paper matches the student's measurement question."""
-    blob = _tokens(f"{paper.get('title') or ''} {paper.get('abstract') or ''}")
-    problem = _tokens(" ".join(intent.search_terms + [intent.problem_statement or ""]))
+    blob = _tokens(paper_target_text(paper))
+    problem = problem_needles(intent)
     methods = _tokens(" ".join(intent.methods_named + intent.sensors_or_technologies))
     # Exclude ultra-generic tokens so "sensor" alone is not "direct".
     generic = {"sensor", "sensors", "probe", "system", "based", "using", "data", "study"}
@@ -219,12 +462,30 @@ def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> Relevan
         return "irrelevant"
     if _placement_mismatch(paper, intent) or _target_mismatch(paper, intent):
         return "methodological" if method_hits or problem_hits else "background"
-    intent_text = f"{intent.problem_statement} {' '.join(intent.search_terms)}"
-    wanted = research_targets(intent_text)
-    found = research_targets(str(paper.get("title") or ""))
-    if wanted and found and not wanted.isdisjoint(found) and problem_hits >= 1:
-        return "direct"
-    if problem_hits >= 2 and method_hits >= 1:
+    wanted = intent_targets(intent)
+    mentions_target = paper_addresses_target(paper, wanted)
+    scientific_hits = len(_scientific_needles(intent) & blob)
+    # Direct requires the paper to address the asked measurement target.
+    # A reagent mention or generic overlap is not enough.
+    if wanted:
+        sample_ok = _paper_matches_asked_sample(paper, intent)
+        title_hit = paper_mentions_target(
+            {"title": paper.get("title") or "", "abstract": ""},
+            wanted,
+        )
+        if (
+            mentions_target
+            and not _target_mismatch(paper, intent)
+            and (title_hit or sample_ok)
+            and _paper_shares_measurement_context(paper, intent)
+        ):
+            return "direct"
+        if scientific_hits and (method_hits or problem_hits):
+            return "methodological"
+        if method_hits or problem_hits:
+            return "background"
+        return "irrelevant"
+    if method_hits >= 1 and problem_hits >= 1:
         return "direct"
     if method_hits >= 1 or problem_hits >= 2:
         return "methodological"

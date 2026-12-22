@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
-from typing import Any
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Callable
 
 from pydantic import BaseModel
 
-from .research_intent import ResearchIntent
+from .research_intent import ResearchIntent, scientific_query_core
 
 
 class DatasetEntry(BaseModel):
@@ -109,15 +115,166 @@ def is_allowlisted_dataset_url(url: str) -> bool:
     return match.group(1) in _ALLOWLIST_HOSTS
 
 
+_RECORD_FETCHER: Callable[[str], list[dict[str, Any]]] | None = None
+_RECORD_CACHE: dict[str, list[dict[str, Any]]] = {}
+
+
+def set_dataset_record_fetcher(
+    fetcher: Callable[[str], list[dict[str, Any]]] | None,
+) -> None:
+    """Test hook. Production uses the public record APIs."""
+    global _RECORD_FETCHER
+    _RECORD_FETCHER = fetcher
+    _RECORD_CACHE.clear()
+
+
+def _http_json(url: str, timeout: float = 4.0) -> dict[str, Any] | None:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "ResearchFlow/1.0", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        json.JSONDecodeError,
+        ValueError,
+        OSError,
+    ):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _record_matches(intent: ResearchIntent, title: str, description: str) -> bool:
+    """A verified record must mention the asked measurement target when one exists."""
+    from .doi_verify import intent_targets, paper_mentions_target
+
+    blob = f"{title} {description}".lower()
+    targets = intent_targets(intent)
+    if targets:
+        # A passing mention in a long description is not a verified record of that target.
+        if not paper_mentions_target({"title": title, "abstract": ""}, targets):
+            return False
+        from .doi_verify import _measurement_context_terms
+
+        context = _measurement_context_terms(intent)
+        if not context:
+            return True
+        blob = f"{title} {description}".lower()
+        return any(term in blob for term in context)
+    core = scientific_query_core(intent).lower().split()
+    needles = [
+        term
+        for term in core[:6]
+        if len(term) >= 4 and term not in {"machine", "learning", "computer", "vision", "smartphone"}
+    ]
+    if not needles:
+        needles = [term for term in intent.search_terms[:6] if len(term) >= 4]
+    if not needles:
+        return False
+    hits = sum(1 for term in needles if term in blob)
+    return hits >= 2
+
+
+def _zenodo_records(query: str) -> list[dict[str, Any]]:
+    params = urllib.parse.urlencode({"q": query, "size": "5", "sort": "bestmatch"})
+    payload = _http_json(f"https://zenodo.org/api/records?{params}")
+    hits = ((payload or {}).get("hits") or {}).get("hits") or []
+    records: list[dict[str, Any]] = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        meta = hit.get("metadata") if isinstance(hit.get("metadata"), dict) else {}
+        links = hit.get("links") if isinstance(hit.get("links"), dict) else {}
+        url = str(links.get("self_html") or links.get("html") or "").strip()
+        title = str(meta.get("title") or "").strip()
+        if not title or not url.startswith("http"):
+            continue
+        description = re.sub(r"<[^>]+>", " ", str(meta.get("description") or ""))
+        keywords = meta.get("keywords") or []
+        license_info = meta.get("license")
+        if isinstance(license_info, dict):
+            license_id = str(license_info.get("id") or "").strip()
+        else:
+            license_id = str(license_info or "").strip()
+        doi = str(hit.get("doi") or meta.get("doi") or "").strip()
+        records.append(
+            {
+                "name": title,
+                "url": url,
+                "publisher": "Zenodo",
+                "identifier": str(hit.get("id") or doi or url),
+                "doi": doi,
+                "license": license_id,
+                "description": description[:400],
+                "labels": ", ".join(str(item) for item in keywords[:6]),
+                "verification_status": "verified_record",
+            }
+        )
+    return records
+
+
+def _live_dataset_lookup_enabled() -> bool:
+    flag = os.getenv("DATASET_RECORD_LOOKUP", "").strip().lower()
+    if flag in {"0", "off", "false", "no"}:
+        return False
+    if flag in {"1", "on", "true", "yes"}:
+        return True
+    # Unit tests must stay offline unless a fixture fetcher is installed.
+    return "unittest" not in sys.modules
+
+
+def lookup_dataset_records(intent: ResearchIntent) -> list[dict[str, Any]]:
+    """Return record-level matches. Portal roots are never treated as records."""
+    query = scientific_query_core(intent) or " ".join(intent.search_terms[:6])
+    if not query:
+        return []
+    if query in _RECORD_CACHE:
+        return list(_RECORD_CACHE[query])
+    if _RECORD_FETCHER is not None:
+        found = list(_RECORD_FETCHER(query) or [])
+    elif _live_dataset_lookup_enabled():
+        found = _zenodo_records(query)
+    else:
+        found = []
+    verified = [
+        record
+        for record in found
+        if record.get("url")
+        and record.get("name")
+        and _record_matches(intent, str(record.get("name") or ""), str(record.get("description") or ""))
+    ]
+    _RECORD_CACHE[query] = verified
+    return list(verified)
+
+
 def render_verified_datasets(intent: ResearchIntent) -> str:
-    terms = " ".join(intent.search_terms[:6]) or intent.problem_statement[:80]
+    terms = scientific_query_core(intent) or " ".join(intent.search_terms[:6]) or intent.problem_statement[:80]
+    records = lookup_dataset_records(intent)
     lines = [
         "## Dataset sources",
-        "These portal roots are verified search entry points.",
-        "A named dataset is a verified record only after its own page is opened and cited.",
-        "Dataset names mentioned in retrieved papers stay paper mentions until that check.",
+        "Portal roots are search entry points. They are not verified dataset records.",
         f"Suggested search terms: {terms}",
     ]
+    if records:
+        lines.append("Verified dataset records:")
+        for record in records[:5]:
+            labels = record.get("labels") or "variables not stated in the record"
+            identifier = record.get("identifier") or record.get("doi") or "identifier not stated in the record"
+            license_id = record.get("license") or "license not stated in the record"
+            evidence = record.get("description") or "relevance evidence not stated in the record"
+            lines.append(
+                f"- {record.get('name')}: {record.get('url')} "
+                f"[status=verified_record; identifier: {identifier}; "
+                f"license: {license_id}; variables: {labels}; "
+                f"relevance: {str(evidence)[:180]}]"
+            )
+    else:
+        lines.append("No suitable verified dataset record was found.")
+    lines.append("Search entry points:")
     for entry in VERIFIED_PORTALS:
         lines.append(
             f"- {entry.name} ({entry.publisher}): {entry.url} "

@@ -55,6 +55,43 @@ def _cell(value: str) -> str:
     return re.sub(r"[|\n]+", " ", value or "").strip()
 
 
+def publishable_papers(
+    papers: list[dict[str, Any]],
+    intent: ResearchIntent | None = None,
+) -> list[dict[str, Any]]:
+    """Verified tables may contain only papers that match the scientific ask."""
+    from .doi_verify import classify_relevance
+
+    kept: list[dict[str, Any]] = []
+    for paper in papers:
+        if paper.get("topic_relevant") is False:
+            continue
+        label = paper.get("relevance_class")
+        if intent is not None:
+            label = classify_relevance(paper, intent)
+            from .doi_verify import _target_mismatch
+
+            if _target_mismatch(paper, intent):
+                continue
+        elif not label:
+            label = "direct" if paper.get("topic_relevant") else "irrelevant"
+        if label != "direct":
+            continue
+        kept.append(paper)
+    return kept
+
+
+def render_retrieval_limitation() -> str:
+    return "\n".join(
+        [
+            "## Literature retrieval limitation",
+            "Directly relevant literature was not retrieved for this question.",
+            "Unrelated papers are not listed as verified literature or citations.",
+            "Novelty remains unverified until relevant prior work is retrieved and examined.",
+        ]
+    )
+
+
 def render_literature_table(papers: list[dict[str, Any]]) -> str:
     rows = [
         "| Paper | DOI | Year | Method | Metric | Value | Quote |",
@@ -153,18 +190,23 @@ def render_evaluation(papers: list[dict[str, Any]]) -> str:
 def build_fact_block(intent: ResearchIntent, papers: list[dict[str, Any]]) -> str:
     sections = set(intent.requested_sections)
     parts: list[str] = []
-    relevant = [p for p in papers if p.get("topic_relevant") is not False]
-    if relevant and sections.intersection(
-        {"literature", "methods", "evaluation", "implement", "paper", "compare"}
-    ):
+    relevant = publishable_papers(papers, intent)
+    literature_asked = bool(
+        sections.intersection({"literature", "methods", "evaluation", "implement", "paper", "compare"})
+    )
+    if relevant and literature_asked:
         table = render_literature_table(relevant)
         if table:
             parts.append(table)
         cites = render_citations(relevant)
         if cites:
             parts.append(cites)
+    elif literature_asked:
+        parts.append(render_retrieval_limitation())
     if relevant and "evaluation" in sections:
         parts.append(render_evaluation(relevant))
+    elif "evaluation" in sections:
+        parts.append(render_evaluation([]))
     if "datasets" in sections:
         parts.append(render_dataset_urls(intent))
     if "timeline" in sections:
@@ -252,7 +294,11 @@ def _asks_for_human_collection(intent: ResearchIntent) -> bool:
 
 def _forbids_unverified_novelty(intent: ResearchIntent) -> bool:
     blob = f"{intent.problem_statement} {intent.user_intent}".lower()
-    return "unverified novelty" in blob or "without claiming unverified" in blob
+    return (
+        "unverified novelty" in blob
+        or "without claiming unverified" in blob
+        or ("novel" in blob and ("do not declare" in blob or "not declare" in blob))
+    )
 
 
 def _paper_keys(paper: dict[str, Any]) -> list[str]:
@@ -617,23 +663,156 @@ def _enforce_report_contract(
     ):
         out = f"Research question: {intent.research_questions[0]}\n\n{out}"
     if intent.search_terms:
-        terms = " ".join(intent.search_terms[:6])
+        from .research_intent import scientific_query_core
+
+        terms = scientific_query_core(intent) or " ".join(intent.search_terms[:6])
         out = re.sub(r"(?im)^Suggested search terms:.*$", f"Suggested search terms: {terms}", out)
-    if papers and "## Literature overlap" not in out and out.count("## ") >= 2:
+    if (
+        {"literature", "methods", "evaluation", "paper"} & set(intent.requested_sections)
+        and not publishable_papers(papers, intent)
+        and "Literature retrieval limitation" not in out
+    ):
+        out = out.rstrip() + "\n\n" + render_retrieval_limitation()
+    out = _separate_proposed_targets(out, papers)
+    out = _reconcile_experimental_ranges(out)
+    out = _label_methodology_support(out, papers, intent)
+    direct = []
+    from .doi_verify import classify_relevance
+
+    direct = [paper for paper in papers if classify_relevance(paper, intent) == "direct"]
+    if (papers or "novelty" in intent.requested_sections or "literature" in intent.requested_sections) and (
+        "## Literature overlap" not in out and (out.count("## ") >= 2 or not direct)
+    ):
         claim = (
             intent.research_questions[0]
             if intent.research_questions
             else intent.problem_statement
         )
-        from .doi_verify import classify_relevance
-
-        checked = [
-            paper
-            for paper in papers
-            if classify_relevance(paper, intent) == "direct"
-        ] or papers
-        out = out.rstrip() + "\n\n" + render_overlap_section(claim, checked)
+        if direct:
+            out = out.rstrip() + "\n\n" + render_overlap_section(claim, direct)
+        else:
+            out = out.rstrip() + "\n\n" + render_overlap_section(claim, [])
+            if "novelty remains unverified" not in out.lower():
+                out += "\n\nNovelty remains unverified because relevant prior work was not retrieved and examined."
+    elif not direct and "novelty remains unverified" not in out.lower() and (
+        "novel" in out.lower() or "novelty" in intent.requested_sections
+    ):
+        out = out.rstrip() + (
+            "\n\nNovelty remains unverified because relevant prior work was not retrieved and examined."
+        )
+    if not direct:
+        out = re.sub(
+            r"(?im)^(?:###\s*)?Novelty Sentence\s*\n+.*$",
+            "Novelty remains unverified because relevant prior work was not retrieved and examined.",
+            out,
+        )
+    out = re.sub(
+        r"(?i)\b(?:the|this|my)\s+idea\s+is\s+novel\b\.?",
+        "Novelty remains unverified.",
+        out,
+    )
+    if ("novelty" in intent.requested_sections or "novel" in out.lower()) and (
+        "novelty remains unverified" not in out.lower()
+    ):
+        out = out.rstrip() + (
+            "\n\nNovelty remains unverified until overlap with retrieved papers is checked."
+        )
     return out.strip()
+
+
+def _extracted_numbers(papers: list[dict[str, Any]]) -> set[str]:
+    found: set[str] = set()
+    for paper in papers:
+        evidence = paper.get("_evidence") or extract_paper_evidence(paper)
+        for item in evidence.results:
+            if item.value:
+                found.add(str(item.value))
+    return found
+
+
+def _separate_proposed_targets(text: str, papers: list[dict[str, Any]]) -> str:
+    """A suggested RMSE, MAE, or performance band is a proposal unless a paper stated it."""
+    published = _extracted_numbers(papers)
+    lines = []
+    for line in (text or "").splitlines():
+        metric = re.search(r"\b(RMSE|MAE)\b", line, re.I)
+        threshold = re.search(r"(?:≤|>=|<=|<|>)\s*\d+(?:\.\d+)?", line)
+        band = re.search(r"\b(?:weak|acceptable|strong)\b", line, re.I) and metric
+        if (metric and threshold) or band:
+            numbers = re.findall(r"\d+(?:\.\d+)?", line)
+            supported = bool(numbers) and all(number in published for number in numbers)
+            if not supported and "proposed" not in line.lower():
+                line = (
+                    f"{line.rstrip()} "
+                    "(Proposed experimental target, not a published result. "
+                    "Assumption: no retrieved abstract stated this threshold. "
+                    "Justification: use it only as a coaching target until a cited source supports it.)"
+                )
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _reconcile_experimental_ranges(text: str) -> str:
+    """Conflicting numeric ranges stay visible, but the range is marked unverified."""
+    ranges = re.findall(
+        r"(\d+(?:\.\d+)?)\s*(?:to|-|–)\s*(\d+(?:\.\d+)?)\s*([A-Za-zµμ/%]+(?:/[A-Za-z]+)?)",
+        text or "",
+    )
+    uppers: dict[str, set[str]] = {}
+    for _low, high, unit in ranges:
+        uppers.setdefault(unit.lower(), set()).add(high)
+    for match in re.finditer(
+        r"((?:\d+(?:\.\d+)?\s*,\s*)+(?:and\s+)?\d+(?:\.\d+)?)\s*([A-Za-zµμ/%]+(?:/[A-Za-z]+)?)",
+        text or "",
+    ):
+        values = re.findall(r"\d+(?:\.\d+)?", match.group(1))
+        if len(values) >= 3:
+            uppers.setdefault(match.group(2).lower(), set()).add(max(values, key=float))
+    conflict = any(len(values) > 1 for values in uppers.values())
+    if conflict and "experimental range is unverified" not in (text or "").lower():
+        return (
+            (text or "").rstrip()
+            + "\n\nExperimental range is unverified and unresolved because the reply states conflicting ranges or units."
+        )
+    return text
+
+
+def _label_methodology_support(
+    text: str,
+    papers: list[dict[str, Any]],
+    intent: ResearchIntent,
+) -> str:
+    if "methods" not in intent.requested_sections and "implement" not in intent.requested_sections:
+        return text
+    if "literature-supported" in (text or "").lower() and "proposed adaptation" in (text or "").lower():
+        return text
+    direct_papers = []
+    from .doi_verify import classify_relevance
+
+    for paper in papers:
+        if classify_relevance(paper, intent) == "direct":
+            direct_papers.append(paper)
+    sources = "; ".join(
+        f"{paper.get('title') or 'Untitled'} ({paper.get('doi') or paper.get('id') or 'no DOI'})"
+        for paper in direct_papers[:4]
+    )
+    note = (
+        "## Methodology support\n"
+        "Literature-supported steps are only those stated in retrieved direct papers"
+        + (f": {sources}. " if sources else ". ")
+        + "Other calibration, validation, and acquisition steps are proposed adaptations, "
+        "assumptions, or recommendations and still need justification."
+    )
+    if not direct_papers:
+        note = (
+            "## Methodology support\n"
+            "No retrieved direct paper supports a methodology step. "
+            "The calibration, validation, and acquisition advice below is a proposed adaptation, "
+            "assumption, or recommendation, not a literature-supported method."
+        )
+    if "## Methodology support" in (text or ""):
+        return text
+    return (text or "").rstrip() + "\n\n" + note
 
 
 def apply_deterministic_facts(

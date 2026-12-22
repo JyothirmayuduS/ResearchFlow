@@ -113,8 +113,9 @@ def render_verified_datasets(intent: ResearchIntent) -> str:
     terms = " ".join(intent.search_terms[:6]) or intent.problem_statement[:80]
     lines = [
         "## Dataset sources",
-        "Search these verified portals with the problem terms. Portal roots are verified;",
-        "specific dataset records are not claimed until you open and cite them.",
+        "These portal roots are verified search entry points.",
+        "A named dataset is a verified record only after its own page is opened and cited.",
+        "Dataset names mentioned in retrieved papers stay paper mentions until that check.",
         f"Suggested search terms: {terms}",
     ]
     for entry in VERIFIED_PORTALS:

@@ -245,6 +245,84 @@ def _facts_preserved(reply: str, papers: list[dict[str, Any]], intent: ResearchI
     return has_marker
 
 
+def _asks_for_human_collection(intent: ResearchIntent) -> bool:
+    joined = " ".join(intent.dataset_requirements).lower()
+    return "student-collected" in joined
+
+
+def _forbids_unverified_novelty(intent: ResearchIntent) -> bool:
+    blob = f"{intent.problem_statement} {intent.user_intent}".lower()
+    return "unverified novelty" in blob or "without claiming unverified" in blob
+
+
+def _reconcile_source_years(text: str, papers: list[dict[str, Any]]) -> str:
+    """Citation years come from the retrieved record, not from a guessed year."""
+    lines = []
+    for line in (text or "").splitlines():
+        updated = line
+        for paper in papers:
+            doi = str(paper.get("doi") or "").strip()
+            year = str(paper.get("year") or "").strip()
+            if not doi or not year or doi not in updated:
+                continue
+            protected = updated.replace(doi, "@@DOI@@")
+            protected = re.sub(r"\((?:19|20)\d{2}\)", f"({year})", protected)
+            protected = re.sub(r"\|\s*(?:19|20)\d{2}\s*\|", f"| {year} |", protected)
+            updated = protected.replace("@@DOI@@", doi)
+        lines.append(updated)
+    return "\n".join(lines)
+
+
+def _student_report_present(text: str) -> bool:
+    return any(
+        marker in (text or "")
+        for marker in ("## Closely Related", "## Research Problem", "## Methods Comparison")
+    )
+
+
+def _drop_second_literature_dump(text: str) -> str:
+    """A finished student report must not be followed by a second evidence dump."""
+    if not _student_report_present(text):
+        return text
+    cleaned = re.sub(
+        r"(?ms)^## (?:Verified literature|Citations|Evaluation from retrieved abstracts)\n.*?(?=^## |\Z)",
+        "",
+        text or "",
+    )
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def _enforce_report_contract(
+    text: str,
+    intent: ResearchIntent,
+    papers: list[dict[str, Any]],
+) -> str:
+    """Correct reply defects the saved PPG failure showed, without inventing evidence."""
+    out = _reconcile_source_years(text, papers)
+    out = _drop_second_literature_dump(out)
+    if _forbids_unverified_novelty(intent):
+        out = re.sub(
+            r"(?im)^(?:###\s*Contribution Statement\s*\n+)?We propose .+$",
+            "Any candidate gap stays unverified until it is checked against the retrieved papers.",
+            out,
+        )
+        if "unverified" not in out.lower():
+            out = out.rstrip() + "\n\nNovelty remains unverified until overlap with retrieved papers is checked."
+    if not _asks_for_human_collection(intent):
+        out = re.sub(
+            r"(?im)^.*\bRecord at least \d+ subjects\b.*$",
+            "Start with public recordings. Do not require new human collection unless the student asked for it and ethics review allows it.",
+            out,
+        )
+    if (
+        intent.research_questions
+        and "research question" not in out.lower()
+        and out.count("## ") >= 2
+    ):
+        out = f"Research question: {intent.research_questions[0]}\n\n{out}"
+    return out.strip()
+
+
 def apply_deterministic_facts(
     reply: str,
     intent: ResearchIntent | None,
@@ -258,9 +336,24 @@ def apply_deterministic_facts(
     block = build_fact_block(intent, papers)
     if not block:
         cleaned = scrub_dataset_urls(strip_fact_markers(text), intent)
-        return cleaned
+        return _enforce_report_contract(cleaned, intent, papers)
     if _facts_preserved(text, papers, intent):
-        return scrub_dataset_urls(strip_fact_markers(text), intent)
+        return _enforce_report_contract(
+            scrub_dataset_urls(strip_fact_markers(text), intent),
+            intent,
+            papers,
+        )
     prose = scrub_dataset_urls(_strip_fact_block(text), intent)
+    reply_has_table = bool(re.search(r"(?m)^\|.+\|$", text)) or FACT_START in text or _LEGACY_FACT_START in text
+    if not reply_has_table or _student_report_present(prose):
+        # Keep one student-facing report. Do not append a second literature dump
+        # onto ordinary coaching prose or onto a report that already has its own table.
+        extras: list[str] = []
+        if "datasets" in intent.requested_sections and "Dataset sources" not in prose:
+            extras.append(render_dataset_urls(intent))
+        if "timeline" in intent.requested_sections and "Requested timeline" not in prose:
+            extras.append(render_timeline(intent))
+        merged = (prose + ("\n\n" + "\n\n".join(extras) if extras else "")).strip()
+        return _enforce_report_contract(strip_fact_markers(merged), intent, papers)
     merged = (prose + "\n\n" + block).strip()
-    return strip_fact_markers(merged)
+    return _enforce_report_contract(strip_fact_markers(merged), intent, papers)

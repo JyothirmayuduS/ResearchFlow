@@ -64,8 +64,56 @@ def paper_passes_topic_gate(
     return False
 
 
+# Site phrases only. Bare "ear" is omitted so it cannot match inside "heart".
+_SITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("wrist", re.compile(r"\bwrist(?:[- ]worn)?\b")),
+    ("in-ear", re.compile(r"\bin[- ]ear\b|\bear[- ]?canal\b|\bearlobe\b")),
+    ("finger", re.compile(r"\bfinger(?:[- ]worn)?\b")),
+    ("chest", re.compile(r"\bchest\b")),
+    ("forehead", re.compile(r"\bforehead\b")),
+    ("ankle", re.compile(r"\bankle\b")),
+    ("arm", re.compile(r"\b(?:upper[- ]?)arm\b")),
+)
+
+
+def _sites(text: str) -> set[str]:
+    low = (text or "").lower()
+    return {name for name, pattern in _SITE_PATTERNS if pattern.search(low)}
+
+
+def _placement_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
+    """A paper whose title names a different measurement site is not direct."""
+    wanted = _sites(
+        " ".join(
+            [
+                intent.problem_statement or "",
+                " ".join(intent.search_terms),
+                " ".join(intent.sensors_or_technologies),
+            ]
+        )
+    )
+    if not wanted:
+        return False
+    # Use the title. An abstract aside about another site is not the paper's site.
+    found = _sites(str(paper.get("title") or ""))
+    if not found:
+        return False
+    return wanted.isdisjoint(found)
+
+
+def _target_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
+    intent_text = f"{intent.problem_statement} {intent.domain}".lower()
+    title = str(paper.get("title") or "").lower()
+    wants_heart_rate = bool(re.search(r"heart[- ]rate|\bppg\b", intent_text))
+    if not wants_heart_rate:
+        return False
+    title_has_heart_rate = bool(re.search(r"heart[- ]rate|\bhr\b", title))
+    other_target = bool(re.search(r"blood pressure|respiratory|respiration|breathing", title))
+    return other_target and not title_has_heart_rate
+
+
 def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> RelevanceClass:
-    """Explainable label for audit logs — not a keep/drop rule by itself."""
+    """Label how closely a paper matches the student's measurement question."""
     blob = _tokens(f"{paper.get('title') or ''} {paper.get('abstract') or ''}")
     problem = _tokens(" ".join(intent.search_terms + [intent.problem_statement or ""]))
     methods = _tokens(" ".join(intent.methods_named + intent.sensors_or_technologies))
@@ -77,6 +125,8 @@ def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> Relevan
     method_hits = len(method_core & blob)
     if not paper_passes_topic_gate(paper, intent):
         return "irrelevant"
+    if _placement_mismatch(paper, intent) or _target_mismatch(paper, intent):
+        return "methodological" if method_hits or problem_hits else "background"
     if problem_hits >= 2 and method_hits >= 1:
         return "direct"
     if method_hits >= 1 or problem_hits >= 2:
@@ -136,11 +186,14 @@ def verify_paper(paper: dict[str, Any], intent: ResearchIntent) -> dict[str, Any
         item.get("id") or item.get("openalex_id") or item.get("url") or item.get("title") or ""
     )
     item["provider"] = str(item.get("source") or item.get("provider") or "")
+    abstract_ok = bool(str(item.get("abstract") or "").strip())
     item["verification_status"] = (
-        "verified"
-        if doi_ok and relevant
-        else "topic_rejected"
+        "topic_rejected"
         if not relevant
+        else "abstract_available"
+        if doi_ok and abstract_ok
+        else "doi_syntax_ok"
+        if doi_ok
         else "doi_missing"
         if not source_ok
         else "partial"

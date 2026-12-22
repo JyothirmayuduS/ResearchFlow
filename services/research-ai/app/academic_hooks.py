@@ -209,8 +209,8 @@ GENERAL_ACCURACY_PRIORS = (
 )
 
 PPG_DATASET_PACK = (
-    "FREE DATASETS (name these in the student reply; verify access terms; still collect "
-    "your own wristband recordings against a chest reference):\n"
+    "FREE DATASETS (name these in the student reply; verify access terms; "
+    "do not require new human collection unless the student asked for it):\n"
     "1. PPG-DaLiA — https://archive.ics.uci.edu/dataset/495/ppg+dalia "
     "(wrist PPG + accelerometer, daily activities; good for pretraining and "
     "leave-one-subject-out checks, not a clean walk/jog protocol on your sensor).\n"
@@ -218,9 +218,8 @@ PPG_DATASET_PACK = (
     "(treadmill walk/jog with chest ECG; closest public match to a walk/jog study).\n"
     "3. IEEE SPC 2015 wrist PPG — search the original IEEE Signal Processing Cup 2015 "
     "release (running benchmark used by classical TROIKA/JOSS papers; small subject set).\n"
-    "4. Collect your own: several subjects, walk and jog at more than one speed, "
-    "synchronized chest-strap ECG, strap tightness and motion notes, subject-held-out "
-    "evaluation. Report walk and jog separately.\n"
+    "4. Use the public recordings first. Do not require new human collection unless "
+    "the student asked to collect data and ethics review allows it.\n"
 )
 
 # Back-compat alias used by older imports/tests.
@@ -1323,7 +1322,13 @@ def _rank_and_trim(
         if float(p.get("relevance") or 0) < 0.4
     ]
     # Drop junk entirely — empty is better than an irrelevant DOI.
-    kept = (on_topic + weak)[:limit]
+    # Presentation prefers direct matches when the verified pool contains them.
+    direct = [
+        paper
+        for paper in (on_topic + weak)
+        if (paper.get("relevance_class") or classify_relevance(paper, intent)) == "direct"
+    ]
+    kept = (direct or (on_topic + weak))[:limit]
     if funnel is not None:
         funnel["raw_unique"] = len(papers)
         funnel["after_verify_topic"] = len(verified)

@@ -52,6 +52,7 @@ _STOP = frozenset(
     hey hi hello dear please our show guide panicked thin idea ping even sure
     watch when goes bad wardens warden
     study did don cite has project
+    develop objective analyse analyze thoroughly identify recommend provide
     """.split()
 )
 
@@ -70,6 +71,9 @@ _SECTION_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "doi",
             "already did",
             "already done",
+            "academic research",
+            "related academic",
+            "closely related",
         ),
     ),
     (
@@ -272,6 +276,44 @@ def _has_any(text: str, phrases: Iterable[str]) -> bool:
     return any(phrase in text for phrase in phrases)
 
 
+_METHOD_PREFIX = re.compile(
+    r"^(?:to|with|for|and|the|a|an|of|improve|compared|conventional|wrist|ppg|"
+    r"heart-rate|heart rate)\s+"
+)
+
+
+def _clean_method_phrase(phrase: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (phrase or "").strip().lower())
+    while True:
+        nxt = _METHOD_PREFIX.sub("", cleaned).strip()
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+    return cleaned
+
+
+def _question_from_intent(problem: str, methods: list[str], low: str) -> str:
+    """Turn a stated research objective into one question grounded in that text."""
+    sentences = [
+        sentence
+        for sentence in _sentences(problem)
+        if not re.match(r"^\d+\.", sentence.strip())
+    ]
+    focus = sentences[0] if sentences else (problem or "")
+    objective = next((sentence for sentence in sentences if "objective" in sentence.lower()), "")
+    parts = [focus.rstrip(".")]
+    if objective and objective.lower() not in focus.lower():
+        parts.append(objective.rstrip("."))
+    statement = re.sub(r"\s+", " ", ". ".join(part for part in parts if part)).strip()
+    statement = re.split(r"\bplease\s+analys[ea]\b", statement, flags=re.I)[0].strip(" .")
+    comparator = next((name for name in methods if name and name in low), "")
+    if comparator and comparator not in statement.lower():
+        statement = f"{statement}, compared with {comparator}"
+    if statement:
+        return f"What evidence answers this research problem: {statement}?"
+    return "What is the research question in this prompt?"
+
+
 def parse_research_intent(
     message: str,
     *,
@@ -337,7 +379,15 @@ def parse_research_intent(
     dataset_requirements: list[str] = []
     if "datasets" in sections:
         dataset_requirements.append("public or free data matching this problem")
-        dataset_requirements.append("student-collected measurements where public data is not enough")
+        if re.search(
+            r"\b(?:collect(?:ing)? (?:my|our|new|primary) (?:data|measurements)|"
+            r"student-collected|recruit(?:ing)? (?:subjects|participants)|"
+            r"public data is not enough)\b",
+            low,
+        ):
+            dataset_requirements.append(
+                "student-collected measurements where public data is not enough"
+            )
 
     sensors = [term for term in terms if any(tech in term or term in tech for tech in _TECH)]
     for tech in _TECH:
@@ -345,6 +395,26 @@ def parse_research_intent(
             sensors.append(tech)
 
     methods = [name for name in _METHODS if name in low]
+    for match in re.finditer(
+        r"\b([a-z][a-z0-9-]+(?:\s+[a-z][a-z0-9-]+){0,2}\s+"
+        r"(?:detection|filtering|regression|calibration|subtraction|estimation))\b",
+        low,
+    ):
+        phrase = _clean_method_phrase(match.group(1))
+        if (
+            phrase
+            and phrase not in methods
+            and phrase not in {"estimation", "detection", "filtering"}
+            and not phrase.startswith(("heart-rate ", "heart rate "))
+        ):
+            methods.append(phrase)
+    if "peak detection" in low and "peak detection" not in methods:
+        methods.append("peak detection")
+    if not questions and re.search(
+        r"\b(?:research problem|research objective|research question|research idea)\b",
+        low,
+    ):
+        questions = [_question_from_intent(problem, methods, low)]
     domain = (domain_hint or "").strip()
     if not domain:
         domain = " ".join(terms[:4]) or "general"

@@ -77,7 +77,7 @@ _KNOWN_UNIT = (
 # Normalization only. A metric absent from this map can still be extracted.
 _METRIC_SYNONYMS: tuple[tuple[str, str], ...] = (
     ("nRMSE", r"\bn(?:ormalized\s+)?rmse\b|\bnrmse\b"),
-    ("MAEP", r"\bmaep\b|mean absolute error percentage|mean absolute percentage error"),
+    ("MAEP", r"\bmaep\b|mean absolute error percentage"),
     ("MAPE", r"\bmape\b|mean absolute percentage error"),
     ("RMSE", r"(?<![A-Za-z])rmse\b|root[- ]mean[- ]square(?:d)? error"),
     ("MAE", r"(?<![A-Za-z])mae\b|mean absolute errors?"),
@@ -511,7 +511,7 @@ def _parse_number_unit(window: str) -> tuple[str, str | None, str] | None:
     immediate = re.search(
         rf"^[\s:=,]*(?:of|was|were|is|at|to|from|by)?\s*"
         rf"({_NUMBER})(?:\s*[±]\s*({_NUMBER}))?(?:\s*({_KNOWN_UNIT}))?"
-        rf"(?:\s+to\s+({_NUMBER})\s*({_KNOWN_UNIT})?)?",
+        rf"(?:\s*(?:to|[-–])\s*({_NUMBER})\s*({_KNOWN_UNIT})?)?",
         window,
         re.I,
     )
@@ -535,6 +535,17 @@ def _parse_number_unit(window: str) -> tuple[str, str | None, str] | None:
         if unit and unit.lower() in _UNIT_STOP:
             unit = None
         return f"{from_to.group(1)} to {from_to.group(2)}", _canon_unit(unit), ""
+    hyphen = re.search(
+        rf"({_NUMBER})\s*[-–]\s*({_NUMBER})\s*({_KNOWN_UNIT})?",
+        window,
+        re.I,
+    )
+    if hyphen and hyphen.group(1) != hyphen.group(2):
+        return (
+            f"{hyphen.group(1)} to {hyphen.group(2)}",
+            _canon_unit(hyphen.group(3)),
+            "",
+        )
     match = re.search(
         rf"({_NUMBER})(?:\s*[±]\s*({_NUMBER}))?\s*({_KNOWN_UNIT})?",
         window,
@@ -660,15 +671,13 @@ def associate_method(
     """Associate a result with a method only when the source supports the link."""
     anchor = value_at if value_at is not None else metric_start
     before = _method_hits(sentence[:anchor], methods, aliases)
-    compared = re.search(
-        r"\b(?:for|versus|compared with|against)\s+(?:the\s+)?(.+?)(?:\s+baseline)?(?:[.,]|$)",
-        sentence[max(0, anchor - 24) :],
-        re.I,
-    )
-    if compared:
-        hits = _method_hits(compared.group(0), methods, aliases)
+    comparison = re.search(r"\b(?:versus|compared with|against)\b", sentence, re.I)
+    # A comparison names the later baseline. It must not relabel a value that
+    # appears before that clause.
+    if comparison and anchor > comparison.start():
+        hits = _method_hits(sentence[comparison.start() :], methods, aliases)
         if hits:
-            return hits[0][1], "baseline", "high"
+            return hits[-1][1], "baseline", "high"
     if before:
         method = before[-1][1]
         role = "baseline" if re.search(rf"{re.escape(method)}\s+baseline", sentence, re.I) else "unknown"
@@ -694,6 +703,14 @@ def _dataset_for(sentence: str, paper_datasets: list[str]) -> str:
     if paper_datasets:
         return paper_datasets[0]
     return ""
+
+
+def _quote_for(sentence: str, value: str, unit: str | None) -> str:
+    """Keep the source sentence. If normalization dropped units from a range, keep that value too."""
+    if not value or value in sentence:
+        return sentence
+    normalized = value if not unit else f"{value} {unit}"
+    return f"{sentence} [{normalized}]"
 
 
 def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResult]:
@@ -759,7 +776,7 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                         value=compared.group(1),
                         unit="%",
                         source_id=source_id,
-                        quote=sentence,
+                        quote=_quote_for(sentence, compared.group(1), "%"),
                         dataset=local_dataset,
                         role="baseline",
                         confidence="high",
@@ -776,7 +793,7 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                     value=value,
                     unit=unit,
                     source_id=source_id,
-                    quote=sentence,
+                    quote=_quote_for(sentence, value, unit),
                     verified=False,
                     dataset=local_dataset,
                     protocol=_protocol_near(sentence, value_at if value_at >= 0 else start, sentence),

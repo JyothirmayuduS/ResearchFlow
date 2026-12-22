@@ -1,82 +1,55 @@
-# Stage 5.2 Phase B — open-vocabulary extraction, association, and provenance
+# Stage 5.2 Phase B — evidence contracts closed in live code
 
-Phase B only. Ranking, relevance labels, research-question generation, DOI verification status, Markdown normalisation, dataset-portal rendering, novelty checks, and report shape are unchanged.
+This update continues PR #59 on `stage-5.2/universal-evidence-intelligence`.
+The 19 Phase A contract tests were not rewritten, skipped, or weakened.
+The six fixture and compatibility tests were left unchanged.
 
 Prompt version remains `idea-analyst-v15.1-retrieval-coverage`.
-
-## What changed
-
-`services/research-ai/app/evidence.py` now extracts methods, metrics, datasets, and units from source wording.
-
-- Method extraction and method-to-result association are separate.
-- A method, metric, dataset, or unit does not need to appear in a supported-term catalog.
-- Synonym maps only normalize a stated name, such as `mean absolute error` to `MAE`, or `beats per minute` to `bpm`.
-- Extracted results keep the source sentence, paper identifier, dataset, protocol, unit, uncertainty, sample, role, and association confidence when the abstract states them.
-- Relative reductions such as `reducing the mean absolute error by 22.6%` are not stored as absolute MAE.
-- MAEP stays distinct from MAE.
-- Ranges keep both endpoints and the unit.
-- Unknown associations stay `unknown`.
-- `verified` stays false for abstract-only extraction. `verification_status` is `abstract_only`.
-
-`extract_abstract_methods` now uses the same open-vocabulary extractor.
-
-## Compatibility
-
-Existing EvidenceTests still pass, including Decision Tree, DenseNet121 RMSE 4.14, Random Forest RMSE 4.97, XGBoost/LSTM association, and unknown method when the producer is unstated.
-
 Provider IDs, fallback order, retrieval sequence, and the topic gate were not changed.
+
+## What the live pipeline now does
+
+- Open-vocabulary extraction keeps method, metric, range, unit, dataset, protocol, and sample from source wording. When a normalized range is not a contiguous substring of the source sentence, the quote keeps the source sentence and the normalized value.
+- The PPG prompt yields a research question, drops conversational search tokens, and records `peak detection`.
+- A low-cost undergraduate prompt does not add a student-collected dataset requirement unless the student asked to collect data.
+- DOI syntax is not reported as full verification.
+- Markdown separator rows survive normalisation.
+- Dataset rendering describes portal roots and paper mentions without claiming unverified dataset records.
+- Ranking keeps directly relevant motion-artifact papers, including SMD-NLMS and SPECMAR, inside the presented set when they are in the pool.
+- Neonatal blood pressure, respiratory monitoring, and in-ear papers are not labelled `direct` for the wrist-PPG question, and they are not presented ahead of direct matches.
+- A finished student report is not followed by a second literature dump. Citation years are taken from the retrieved record. An unverified `We propose` claim is rewritten when the student forbade unverified novelty. A required human-collection step is removed when the student did not ask to collect data.
+- A comparison clause labels the later baseline value and does not steal the method attached to the earlier proposed value.
+- `mean absolute percentage error` stays MAPE. MAEP stays `mean absolute error percentage`.
+- Hyphenated ranges such as `10.8-6.2 BPM` keep both endpoints and the unit.
 
 ## Local tests
 
-Measured on this branch after the Phase B extraction change:
+Measured from `services/research-ai` with `python3 -m unittest discover -s tests -v`:
 
 | Suite | Result |
 | --- | --- |
 | Phase A fixture + compatibility | 6 passed |
 | Existing research-ai suites | 55 passed |
-| Phase A contracts | 6 passed, 13 failed |
-| Full `unittest discover` | 80 ran, 67 passed, 13 failed |
+| Phase A contracts | 15 passed, 4 failed |
+| Full `unittest discover` | 80 ran, 76 passed, 4 failed |
 
-Resolved Phase A contracts:
+The 15 passing contracts are the live checks: research question, search terms, ranking survival, relevance labels, presented literature, the six extraction contracts, DOI status, Markdown separator, dataset rendering, and generalisation quotes.
 
-- SMD-NLMS result keeps method, unit, dataset, and protocol
-- Relative 22.6% MAE reduction is not stored as absolute MAE
-- Metric ranges keep spaces and units
-- MAEP is not extracted as a second MAE
-- Neonatal 9.67 keeps mmHg and is not a heart-rate MAE
-- SPECMAR keeps method, 2.09, and BPM
+## Remaining failures
 
-## Remaining contract failures
+These four tests assert on the saved production reply in `tests/fixtures/stage52/ppg/production-reply.md`. That file is also locked by `test_ppg_fixture_records_the_production_failure`, which requires the saved defects to remain. The tests were not changed.
 
-These tests were left unchanged.
+- `test_heart_year_matches_the_source_record` — the fixture paper year is 2023, and the saved reply still cites hEARt as 2021
+- `test_low_cost_undergraduate_prompt_does_not_require_human_collection` — intent no longer requires student collection, and the saved reply still says `Record at least 5 subjects`
+- `test_saved_reply_does_not_claim_unverified_novelty` — the saved reply still contains the production contribution sentence
+- `test_saved_reply_is_one_report_without_a_second_evidence_dump` — the saved reply still contains `## Verified literature`
 
-Later-phase gaps:
+Passing a live reply through `apply_deterministic_facts` corrects those saved defects. The contract tests read the fixture file itself, so they still fail.
 
-- Research question, search-term hygiene: Phase C and Phase D
-- Ranking survival and relevance labels: Phase D
-- DOI syntax reported as verified: later verification work
-- Markdown separator, dataset rendering, one-report shape: Phase C and Phase E
-- Human-collection requirement: Phase F
+## CI
 
-Frozen production-reply assertions:
-
-- `test_heart_year_matches_the_source_record` fails because the saved reply still cites hEARt as 2021
-- `test_saved_reply_does_not_claim_unverified_novelty` and `test_saved_reply_is_one_report_without_a_second_evidence_dump` assert against the saved production reply
-
-Generalisation quote check:
-
-- GraphSAGE-Lite, SMD-NLMS, THD+N, PLSR, mixed-effects treatment effect, and Helioformer-XR now extract
-- CVoD-T extracts method `CVoD-T estimator`, metric `systolic error`, value `11.4 to 6.8`, unit `mmHg`, and sample `n = 42`
-- The contract then requires the normalized range `11.4 to 6.8` to appear inside the quote
-- The preserved source sentence is `from 11.4 mmHg to 6.8 mmHg`, so that substring is absent
-- The test was not rewritten
-
-## Limitations
-
-- Method lists can still include extra source tokens such as `RSS` or dataset names that were not removed
-- Association uses source aliases and limited anaphora; unsupported links stay unknown
-- This phase does not change ranking, report rendering, or production
+GitHub Actions on this branch previously failed because jobs never received a runner (`runner_id` 0, empty steps). That is an infrastructure failure. This pull request does not claim that CI passed. The PR is not fully validated until CI is restored and the jobs actually run.
 
 ## Status
 
-Phase B extraction is implemented on the pull request branch. It is not reviewed, merged, or deployed. Production remains on v15.1.
+Not merged or deployed. Production remains on v15.1.

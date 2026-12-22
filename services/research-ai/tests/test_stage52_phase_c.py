@@ -172,6 +172,21 @@ class MetricIntegrityTests(unittest.TestCase):
         self.assertEqual(f1.value, "0.81")
         self.assertEqual(accuracy.value, "0.90")
 
+    def test_comma_separated_metric_does_not_take_the_next_metric_value(self) -> None:
+        cases = (
+            ("The classifier reached F1, accuracy of 0.91.", "F1", "accuracy", "0.91"),
+            ("The classifier reached F1, loss of 0.12.", "F1", "loss", "0.12"),
+            ("The classifier reached F1 (macro), accuracy of 0.91.", "F1", "accuracy", "0.91"),
+            ("The model reached precision, recall of 0.79.", "precision", "recall", "0.79"),
+            ("The detector reached recall, accuracy of 0.88.", "recall", "accuracy", "0.88"),
+        )
+        for sentence, earlier, later, value in cases:
+            rows = extract_results(sentence)
+            stolen = [row for row in rows if earlier in row.metric.lower() and row.value == value]
+            self.assertEqual(stolen, [], sentence)
+            hit = next(row for row in rows if later in row.metric.lower())
+            self.assertEqual(hit.value, value, sentence)
+
     def test_value_before_a_metric_is_not_replaced_by_a_later_comparison(self) -> None:
         rows = extract_results("The model reached 0.93 MAE compared with a baseline of 1.2.")
         mae = next(row for row in rows if row.metric == "MAE")

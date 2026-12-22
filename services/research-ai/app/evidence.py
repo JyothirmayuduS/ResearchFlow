@@ -664,21 +664,32 @@ def _skip_glosses(text: str) -> str:
 
 
 _METRIC_CONTINUATION = re.compile(
-    r"^\s*(?:errors?|accuracy|correlation|score|index|loss|bias)\b",
+    r"^\s+(?:errors?|accuracy|correlation|score|index|loss|bias)\b",
     re.I,
 )
 
 
-def _next_metric_at(text: str) -> int | None:
+def _continues_metric_name(raw_after: str) -> bool:
+    """A head continues the current name only when no list separator comes first."""
+    return bool(_METRIC_CONTINUATION.match(raw_after or ""))
+
+
+def _next_metric_at(text: str, *, continuation: bool = False) -> int | None:
     """Index of the next metric name, so a later metric cannot donate its number."""
     search = text or ""
     offset = 0
     # A head that immediately continues the current metric, as in "F1 score",
     # is part of that name rather than the start of a later metric.
-    continuation = _METRIC_CONTINUATION.match(search)
+    # A comma or similar separator means the head belongs to the next metric.
     if continuation:
-        offset = continuation.end()
-        search = search[offset:]
+        head = re.match(
+            r"^\s*(?:errors?|accuracy|correlation|score|index|loss|bias)\b",
+            search,
+            re.I,
+        )
+        if head:
+            offset = head.end()
+            search = search[offset:]
     earliest: int | None = None
     for _, pattern in _METRIC_SYNONYMS:
         match = re.search(pattern, search, re.I)
@@ -710,13 +721,15 @@ def _adjacent_before(sentence: str, start: int) -> tuple[str, str | None, str] |
 
 
 def _value_near(sentence: str, start: int, end: int) -> tuple[str, str | None, str] | None:
-    after = re.split(r",\s+and\s+|;\s+", sentence[end : end + 220], maxsplit=1)[0]
-    after = _skip_glosses(after)
+    raw_after = re.split(r",\s+and\s+|;\s+", sentence[end : end + 220], maxsplit=1)[0]
+    # Decide continuation before gloss skipping removes the comma in "F1, accuracy".
+    continuation = _continues_metric_name(raw_after)
+    after = _skip_glosses(raw_after)
     after = re.sub(r"^[\s)]*", "", after)
     # A number immediately before the metric belongs to that metric when the
     # following text names another metric before any number of its own.
     adjacent = _adjacent_before(sentence, start)
-    cut = _next_metric_at(after)
+    cut = _next_metric_at(after, continuation=continuation)
     window = after if cut is None else after[:cut]
     # Keep a value written immediately after or immediately before this metric.
     # A later number in the same clause belongs to another comparison or metric.

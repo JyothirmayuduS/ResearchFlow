@@ -1,6 +1,6 @@
 # research-ai hosting and Stage 3 production AI foundation
 
-This document covers FastAPI deploy, Vercel wiring, and the Stage 3 fail-closed AI path. Stage 4 product work is out of scope.
+This document covers FastAPI deploy, Vercel wiring, and the Stage 3 fail-closed AI path. Stage 5 CI and deploy verification live in [`docs/CI.md`](CI.md) and [`docs/DEPLOYMENT_VERIFICATION.md`](DEPLOYMENT_VERIFICATION.md).
 
 ## Status
 
@@ -55,7 +55,7 @@ Free Render instances sleep when idle. The first request after wake can take ten
 | `HF_MODEL` | `Qwen/Qwen2.5-7B-Instruct` | Do not change for Stage 3 |
 | `RESEARCH_AI_CORS_ORIGINS` | prod + localhost | Optional |
 
-`GET /health` remains public. It reports `service_auth=configured|missing` and `live_ready=yes|no`. `live_ready` means at least one provider key is present; it does not prove a model is available. The health response never returns the token.
+`GET /health` remains public. It reports process availability, `service_auth=configured|missing`, `ai_mode`, per-provider key presence, and `provider_availability=unverified`. `live_ready=yes` means at least one provider key is present; it does not prove a model is available. `/health` never calls vendors. Authenticated `GET /v1/diagnostics/providers` is a separate, rate-limited models-list probe. Neither response returns secrets.
 
 ## Vercel (Next.js) env — production
 

@@ -150,7 +150,7 @@ Regression on the same change set:
 
 ## Remaining limitations
 
-- PR #56 is not merged yet, so the live Vercel app still runs the pre-Stage 4 profile form. Saving a profile without changing `role` still works because the trigger only rejects a changed role. A user who tries to self-assign faculty on the old form now gets a database error until the Stage 4 app code is deployed.
+- PR #56 is merged. The live Vercel app includes the Stage 4 profile form. Role remains display-only and cannot be self-assigned.
 - The app still has no invite UI. Membership rows other than the owner exist only if inserted by an owner or by SQL.
 - Any project member can still write Idea Analyst rows and approve briefs. Faculty-only approval is not implemented.
 - Authenticated callers can still use `is_project_member` / `is_project_owner` as boolean oracles for a guessed UUID. Anonymous execute is revoked by the grant migration.

@@ -25,7 +25,12 @@ from app.datasets import (  # noqa: E402
     validated_dataset_record_url,
 )
 from app import datasets as dataset_module  # noqa: E402
-from app.doi_verify import classify_relevance, intent_targets, paper_passes_topic_gate  # noqa: E402
+from app.doi_verify import (  # noqa: E402
+    _paper_matches_asked_sample,
+    classify_relevance,
+    intent_targets,
+    paper_passes_topic_gate,
+)
 from app.render import apply_deterministic_facts  # noqa: E402
 from app.research_intent import parse_research_intent, search_context_from_intent  # noqa: E402
 
@@ -849,6 +854,41 @@ class WaterSampleSpecificityTests(unittest.TestCase):
         relation = classify_relevance(self.sea_asv, intent)
         self.assertNotEqual(relation, "direct")
         self.assertIn(relation, {"methodological", "background"})
+
+    def test_groundwater_title_with_soil_still_matches_the_asked_sample(self) -> None:
+        prompt = "Measure nitrate in groundwater with a portable colorimetric sensor."
+        intent = parse_research_intent(prompt)
+        mixed = {
+            "title": "Nitrate in groundwater beneath agricultural soil",
+            "abstract": (
+                "A portable colorimetric sensor measures nitrate in groundwater "
+                "beneath agricultural soil."
+            ),
+            "doi": "10.1000/n.gw.soil",
+        }
+        groundwater_only = {
+            "title": "Nitrate in groundwater with a portable colorimetric sensor",
+            "abstract": "A portable colorimetric sensor measures nitrate in groundwater.",
+            "doi": "10.1000/n.gw.only",
+        }
+        soil_only = {
+            "title": "Nitrate in agricultural soil",
+            "abstract": "A portable colorimetric sensor measures nitrate in agricultural soil.",
+            "doi": "10.1000/n.soil.only",
+        }
+        food_only = {
+            "title": "Nitrate in leafy food samples",
+            "abstract": "A portable colorimetric sensor measures nitrate in leafy food samples.",
+            "doi": "10.1000/n.food.only",
+        }
+        self.assertTrue(_paper_matches_asked_sample(mixed, intent))
+        self.assertEqual(classify_relevance(mixed, intent), "direct")
+        self.assertTrue(_paper_matches_asked_sample(groundwater_only, intent))
+        self.assertEqual(classify_relevance(groundwater_only, intent), "direct")
+        self.assertFalse(_paper_matches_asked_sample(soil_only, intent))
+        self.assertNotEqual(classify_relevance(soil_only, intent), "direct")
+        self.assertFalse(_paper_matches_asked_sample(food_only, intent))
+        self.assertNotEqual(classify_relevance(food_only, intent), "direct")
 
 
 class RetrievalBlockerTests(unittest.TestCase):

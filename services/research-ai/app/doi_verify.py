@@ -494,6 +494,16 @@ def _term_in_blob(term: str, blob: str) -> bool:
     return any(re.search(rf"\b{re.escape(alias)}\b", blob) for alias in aliases)
 
 
+def _title_names_water_matrix(title: str) -> bool:
+    """True when a title names a water sample, including compound tokens.
+
+    A whole-word match for water does not catch groundwater, freshwater, or seawater.
+    """
+    if re.search(r"\b(?:water|waters)\b", title):
+        return True
+    return any(_term_in_blob(sample, title) for sample in _SPECIFIC_WATER_SAMPLES)
+
+
 def _method_families_in(text: str) -> set[str]:
     low = (text or "").lower()
     found: set[str] = set()
@@ -571,7 +581,9 @@ def _paper_matches_asked_sample(paper: dict[str, Any], intent: ResearchIntent) -
             # mentions the water assay it was adapted from.
             if name in {"blood", "saliva"}:
                 return False
-            if not re.search(r"\b(?:water|waters|wastewater|stormwater)\b", title):
+            # A title that already names a water matrix is not soil-only or
+            # food-only, even when it also mentions soil or food.
+            if not _title_names_water_matrix(title):
                 return False
 
     water_asked = [sample for sample in samples if sample in _WATER_SAMPLES]

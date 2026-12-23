@@ -138,6 +138,16 @@ class ServiceAuthTests(unittest.TestCase):
 
 
 class ProviderReliabilityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from app.provider_router import get_router
+
+        get_router().reset()
+
+    def tearDown(self) -> None:
+        from app.provider_router import get_router
+
+        get_router().reset()
+
     def test_status_classification(self) -> None:
         self.assertEqual(classify_http_status(401), "auth")
         self.assertEqual(classify_http_status(403), "auth")

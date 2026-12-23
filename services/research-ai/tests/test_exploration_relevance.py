@@ -36,9 +36,11 @@ class ExplorationTests(unittest.TestCase):
                             "irrelevant")
 
     def test_broad_chat_does_not_call_external_search(self):
+        import os
         request = ChatRequest(raw_idea=STUDENT, user_message=STUDENT)
         payload = {"output": {"reply": "Explore crop health and irrigation prediction."}}
-        with patch("app.provider._literature_block_for_user") as lookup, \
+        with patch.dict(os.environ, {"UNIVERSAL_INTELLIGENCE_MODE": "off"}, clear=False), \
+             patch("app.provider._literature_block_for_user") as lookup, \
              patch("app.provider._llm_json", return_value=payload) as llm:
             response = run_chat(request)
         lookup.assert_not_called()
@@ -60,9 +62,11 @@ class ExplorationTests(unittest.TestCase):
         self.assertIsNone(parse_research_intent("Study plant growth for 4 weeks").timeline)
 
     def test_normal_research_turn_keeps_retrieval(self):
+        import os
         request = ChatRequest(raw_idea=STUDENT, user_message="Which papers compare crop yield prediction using satellite images?")
         payload = {"output": {"reply": "Compare same-task studies."}}
-        with patch("app.provider._literature_block_for_user", return_value=("Evidence", 0)) as lookup, \
+        with patch.dict(os.environ, {"UNIVERSAL_INTELLIGENCE_MODE": "off"}, clear=False), \
+             patch("app.provider._literature_block_for_user", return_value=("Evidence", 0)) as lookup, \
              patch("app.provider._llm_json", return_value=payload):
             run_chat(request)
         lookup.assert_called_once()

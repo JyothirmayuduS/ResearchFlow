@@ -513,6 +513,9 @@ _TITLE_WATER_SAMPLE_NAMES = (
     "waste-water",
     "waste water",
     "wastewater",
+    "sewage",
+    "effluent",
+    "potable water",
     "wetlands",
     "wetland",
     "streams",
@@ -525,7 +528,6 @@ _TITLE_WATER_SAMPLE_NAMES = (
     "water",
 )
 _TITLE_NON_SAMPLE_WATER_ALIASES = (
-    "potable water",
     "tap water",
     "borehole",
     "aquifer",
@@ -537,8 +539,9 @@ def _title_names_water_matrix(title: str) -> bool:
     """True when a title itself names a water sample, including compound tokens.
 
     A whole-word match for water does not catch groundwater, freshwater, or seawater.
-    Location or process aliases such as borehole, aquifer, runoff, and tap water
-    do not count as naming a water sample.
+    True sample synonyms such as sewage, effluent, and potable water count as
+    naming a water sample. Location or process aliases such as borehole,
+    aquifer, runoff, and tap water do not.
     """
     cleaned = title
     for alias in _TITLE_NON_SAMPLE_WATER_ALIASES:

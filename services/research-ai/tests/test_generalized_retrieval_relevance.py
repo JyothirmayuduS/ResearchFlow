@@ -939,6 +939,71 @@ class WaterSampleSpecificityTests(unittest.TestCase):
         self.assertFalse(_paper_matches_asked_sample(food_tap, drink_intent))
         self.assertNotEqual(classify_relevance(food_tap, drink_intent), "direct")
 
+    def test_wastewater_synonym_titles_with_soil_still_match_the_asked_sample(self) -> None:
+        ww_intent = parse_research_intent(
+            "Measure nitrate in wastewater with a portable colorimetric sensor."
+        )
+        wastewater_soil = {
+            "title": "Nitrate in wastewater beneath agricultural soil",
+            "abstract": (
+                "A portable colorimetric sensor measures nitrate in wastewater "
+                "beneath agricultural soil."
+            ),
+            "doi": "10.1000/n.ww.soil",
+        }
+        sewage_soil = {
+            "title": "Nitrate in sewage beneath agricultural soil",
+            "abstract": (
+                "A portable colorimetric sensor measures nitrate in sewage "
+                "beneath agricultural soil."
+            ),
+            "doi": "10.1000/n.ww.sewage.soil",
+        }
+        effluent_soil = {
+            "title": "Nitrate in effluent beside agricultural soil",
+            "abstract": (
+                "A portable colorimetric sensor measures nitrate in effluent "
+                "beside agricultural soil."
+            ),
+            "doi": "10.1000/n.ww.effluent.soil",
+        }
+        soil_only = {
+            "title": "Nitrate in agricultural soil",
+            "abstract": "A portable colorimetric sensor measures nitrate in agricultural soil.",
+            "doi": "10.1000/n.ww.soil.only",
+        }
+        drink_intent = parse_research_intent(
+            "Measure nitrate in drinking water with a portable colorimetric sensor."
+        )
+        potable_soil = {
+            "title": "Nitrate in potable water beside urban soil",
+            "abstract": (
+                "A portable colorimetric sensor measures nitrate in potable water "
+                "beside urban soil."
+            ),
+            "doi": "10.1000/n.drink.potable.soil",
+        }
+        food_tap = {
+            "title": "Nitrate in leafy food rinsed with tap water",
+            "abstract": (
+                "A portable colorimetric sensor measures nitrate in leafy food "
+                "rinsed with tap water."
+            ),
+            "doi": "10.1000/n.drink.tap.soil",
+        }
+        self.assertTrue(_paper_matches_asked_sample(wastewater_soil, ww_intent))
+        self.assertEqual(classify_relevance(wastewater_soil, ww_intent), "direct")
+        self.assertTrue(_paper_matches_asked_sample(sewage_soil, ww_intent))
+        self.assertEqual(classify_relevance(sewage_soil, ww_intent), "direct")
+        self.assertTrue(_paper_matches_asked_sample(effluent_soil, ww_intent))
+        self.assertEqual(classify_relevance(effluent_soil, ww_intent), "direct")
+        self.assertFalse(_paper_matches_asked_sample(soil_only, ww_intent))
+        self.assertNotEqual(classify_relevance(soil_only, ww_intent), "direct")
+        self.assertTrue(_paper_matches_asked_sample(potable_soil, drink_intent))
+        self.assertEqual(classify_relevance(potable_soil, drink_intent), "direct")
+        self.assertFalse(_paper_matches_asked_sample(food_tap, drink_intent))
+        self.assertNotEqual(classify_relevance(food_tap, drink_intent), "direct")
+
 
 class RetrievalBlockerTests(unittest.TestCase):
     def tearDown(self) -> None:

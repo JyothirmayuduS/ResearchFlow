@@ -89,6 +89,16 @@ class CrossDisciplineBenchmark(unittest.TestCase):
         self.assertIn("Timeline: 4 weeks", prompt)
         self.assertIn("CURRENT RESEARCH SCOPE", prompt)
 
+    def test_wide_verified_evidence_table_is_not_corrupted(self):
+        from app.provider import _normalize_student_markdown
+        from app.render import render_literature_table
+        text = render_literature_table([{"title":"Example study", "doi":"10.1000/test", "year":2026,
+            "abstract":"A CNN achieved accuracy of 97%."}])
+        self.assertIn("| --- |", text)
+        actual = _normalize_student_markdown(text)
+        self.assertEqual(actual, text)
+        self.assertEqual(_normalize_student_markdown(actual), text)
+
     def test_resource_only_has_no_search_terms(self):
         for ask in ("I have a laptop and phone.", "I have no GPU and no funding.",
                     "I can spend ₹500 and have four weeks."):

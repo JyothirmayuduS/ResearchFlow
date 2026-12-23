@@ -194,32 +194,31 @@ function messageForCategory(
   category: AiFailureCategory,
   path: string,
   status: number | null,
-  detail: string,
+  _detail: string,
 ): string {
-  const suffix = detail ? `: ${detail}` : "";
   switch (category) {
     case "not_configured":
-      return `Research AI is not configured${suffix}`;
+      return "Research AI is not configured";
     case "auth":
-      return `Research AI authentication failed (${status ?? "auth"})${suffix}`;
+      return `Research AI authentication failed (${status ?? "auth"})`;
     case "rate_limit":
-      return `Research AI rate limited the request${suffix}`;
+      return "Research AI rate limited the request";
     case "timeout":
-      return `Research AI request timed out. The reply was not saved. You can retry.${suffix}`;
+      return "Research AI request timed out. The reply was not saved. You can retry.";
     case "not_found":
-      return `Research AI endpoint ${path} was not found${suffix}`;
+      return `Research AI endpoint ${path} was not found`;
     case "invalid_response":
-      return `Research AI returned a malformed response${suffix}`;
+      return "Research AI returned a malformed response";
     case "model_unavailable":
-      return `Research AI model unavailable${suffix}`;
+      return "Research AI model unavailable. The reply was not saved. You can retry.";
     case "client_cancelled":
-      return `Research AI request was cancelled. The reply was not saved.${suffix}`;
+      return "Research AI request was cancelled. The reply was not saved.";
     case "internal_error":
-      return `Research AI internal error${suffix}`;
+      return "Research AI internal error";
     case "unavailable":
-      return `Research AI upstream failure (${status ?? "5xx"})${suffix}`;
+      return `Research AI upstream failure (${status ?? "5xx"})`;
     default:
-      return `research-ai ${path} failed${status ? `: ${status}` : ""}${suffix}`;
+      return `research-ai ${path} failed${status ? `: ${status}` : ""}`;
   }
 }
 

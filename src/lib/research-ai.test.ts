@@ -232,6 +232,27 @@ describe("research-ai live path", () => {
     );
   });
 
+  it("does not show groq model ids when a live timeout includes provider detail", async () => {
+    process.env.RESEARCH_AI_URL = "http://research-ai.test";
+    process.env.RESEARCH_AI_SERVICE_TOKEN = "live-token";
+    globalThis.fetch = (async () =>
+      jsonResponse(504, {
+        detail:
+          "All configured live providers failed. [model_unavailable] groq: HTTP 404 The model `llama-3.1-8b-instant` does not exist | [timeout] request deadline exhausted",
+        failure_category: "timeout",
+      })) as typeof fetch;
+    await assert.rejects(
+      () => runChat(chatInput),
+      (err: unknown) =>
+        err instanceof ResearchAiError &&
+        err.category === "timeout" &&
+        /timed out/.test(err.message) &&
+        !/llama-3\.1-8b-instant/.test(err.message) &&
+        !/HTTP 404/.test(err.message) &&
+        !/deadline exhausted/.test(err.message),
+    );
+  });
+
   it("rejects fixture results from a live production URL", async () => {
     process.env.RESEARCH_AI_URL = "http://research-ai.test";
     process.env.RESEARCH_AI_SERVICE_TOKEN = "live-token";

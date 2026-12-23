@@ -22,11 +22,13 @@ from app.errors import (  # noqa: E402
 from app.llm import LlmHttpError, parse_json_content  # noqa: E402
 from app.main import app  # noqa: E402
 from app.provider import (  # noqa: E402
+    GROQ_UNAVAILABLE_MODELS,
     PROVIDER_MODEL_FALLBACKS,
     PROVIDER_SPECS,
     LiveProviderError,
     _call_provider,
     _models_to_try,
+    live_http_error,
 )
 
 
@@ -216,6 +218,35 @@ class ProviderReliabilityTests(unittest.TestCase):
                 "meta-llama/Meta-Llama-3.1-8B-Instruct",
             ),
         )
+        self.assertEqual(
+            PROVIDER_MODEL_FALLBACKS["groq"],
+            (
+                "openai/gpt-oss-20b",
+                "openai/gpt-oss-120b",
+            ),
+        )
+        self.assertNotIn("llama-3.1-8b-instant", PROVIDER_MODEL_FALLBACKS["groq"])
+        self.assertIn("llama-3.1-8b-instant", GROQ_UNAVAILABLE_MODELS)
+
+    def test_groq_skips_enterprise_model_even_when_env_pins_it(self) -> None:
+        with patch.dict(os.environ, {"GROQ_MODEL": "llama-3.1-8b-instant"}, clear=False):
+            models = _models_to_try("groq")
+        self.assertNotIn("llama-3.1-8b-instant", models)
+        self.assertGreaterEqual(len(models), 1)
+        self.assertEqual(models[0], "openai/gpt-oss-20b")
+
+    def test_student_error_hides_groq_model_ids(self) -> None:
+        exc = LiveProviderError(
+            "All configured live providers failed. "
+            "[model_unavailable] groq: HTTP 404 The model `llama-3.1-8b-instant` "
+            "does not exist or you do not have access to it. | "
+            "[timeout] request deadline exhausted"
+        )
+        http = live_http_error(exc)
+        self.assertNotIn("llama-3.1-8b-instant", str(http.detail))
+        self.assertNotIn("HTTP 404", str(http.detail))
+        self.assertNotIn("deadline exhausted", str(http.detail).lower())
+        self.assertIn("retry", str(http.detail).lower())
 
     def test_malformed_json_is_invalid_response(self) -> None:
         with self.assertRaises(LlmHttpError) as ctx:

@@ -1,0 +1,170 @@
+"""Fine-tune an open-weights Hugging Face model for ResearchFlow (SFT + optional DPO).
+
+Supports:
+  - CUDA (Colab T4 / Kaggle GPU): 4-bit QLoRA with `Qwen/Qwen2.5-7B-Instruct` (or 3B)
+  - Apple Silicon MPS / CPU: standard LoRA with `Qwen/Qwen2.5-0.5B-Instruct`
+
+Prerequisites:
+    pip install torch transformers datasets peft trl accelerate huggingface_hub
+    # On CUDA for 4-bit QLoRA:
+    pip install bitsandbytes
+
+Usage:
+    python training/train_hf_lora.py --model Qwen/Qwen2.5-7B-Instruct --sft-data training/data/sft_train.jsonl
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+
+
+def _pick_default_model() -> str:
+    import torch
+
+    if torch.cuda.is_available():
+        return "Qwen/Qwen2.5-7B-Instruct"
+    return "Qwen/Qwen2.5-0.5B-Instruct"
+
+
+def main() -> None:
+    try:
+        import torch
+        from datasets import load_dataset
+        from peft import LoraConfig
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from trl import DPOConfig, DPOTrainer, SFTConfig, SFTTrainer
+    except ImportError as exc:
+        raise SystemExit(
+            f"Missing ML dependency ({exc}). Install with:\n"
+            "  pip install torch transformers datasets peft trl accelerate huggingface_hub"
+        ) from exc
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="", help="Hugging Face model ID")
+    parser.add_argument("--sft-data", default="training/data/sft_train.jsonl")
+    parser.add_argument("--dpo-data", default="training/data/dpo_train.jsonl")
+    parser.add_argument("--run-dpo", action="store_true", help="Run DPO after SFT")
+    parser.add_argument("--output-dir", default="training/checkpoints/researchflow-lora")
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--grad-accum", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--max-seq-len", type=int, default=2048)
+    parser.add_argument("--push-to-hub", default="", help="Optional HF repo id (e.g. user/researchflow-qwen)")
+    args = parser.parse_args()
+
+    model_id = args.model.strip() or _pick_default_model()
+    use_cuda = torch.cuda.is_available()
+    use_mps = (not use_cuda) and getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()
+
+    print(f"[train] model={model_id} | cuda={use_cuda} | mps={use_mps}")
+
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    model_kwargs: dict = {"trust_remote_code": True}
+    if use_cuda:
+        try:
+            from transformers import BitsAndBytesConfig
+
+            model_kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+                bnb_4bit_use_double_quant=True,
+            )
+            model_kwargs["device_map"] = "auto"
+        except ImportError:
+            model_kwargs["torch_dtype"] = torch.float16
+            model_kwargs["device_map"] = "auto"
+    elif use_mps:
+        model_kwargs["torch_dtype"] = torch.float16
+    else:
+        model_kwargs["torch_dtype"] = torch.float32
+
+    model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
+
+    lora_config = LoraConfig(
+        r=16,
+        lora_alpha=32,
+        lora_dropout=0.05,
+        bias="none",
+        task_type="CAUSAL_LM",
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+    )
+
+    sft_ds = load_dataset("json", data_files=args.sft_data, split="train")
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    sft_args = SFTConfig(
+        output_dir=str(out_dir / "sft"),
+        num_train_epochs=args.epochs,
+        per_device_train_batch_size=args.batch_size,
+        gradient_accumulation_steps=args.grad_accum,
+        learning_rate=args.lr,
+        logging_steps=5,
+        save_strategy="epoch",
+        fp16=bool(use_cuda and not torch.cuda.is_bf16_supported()),
+        bf16=bool(use_cuda and torch.cuda.is_bf16_supported()),
+        max_length=args.max_seq_len,
+        report_to="none",
+    )
+
+    sft_trainer = SFTTrainer(
+        model=model,
+        processing_class=tokenizer,
+        train_dataset=sft_ds,
+        peft_config=lora_config,
+        args=sft_args,
+    )
+    sft_trainer.train()
+    sft_final = out_dir / "sft_final"
+    sft_trainer.save_model(str(sft_final))
+    tokenizer.save_pretrained(str(sft_final))
+    print(f"[train] SFT saved to {sft_final}")
+
+    final_dir = sft_final
+    if args.run_dpo and Path(args.dpo_data).exists():
+        dpo_ds = load_dataset("json", data_files=args.dpo_data, split="train")
+        dpo_args = DPOConfig(
+            output_dir=str(out_dir / "dpo"),
+            num_train_epochs=1,
+            per_device_train_batch_size=args.batch_size,
+            gradient_accumulation_steps=args.grad_accum,
+            learning_rate=5e-5,
+            beta=0.1,
+            logging_steps=5,
+            report_to="none",
+        )
+        dpo_trainer = DPOTrainer(
+            model=sft_trainer.model,
+            ref_model=None,
+            processing_class=tokenizer,
+            train_dataset=dpo_ds,
+            args=dpo_args,
+        )
+        dpo_trainer.train()
+        dpo_final = out_dir / "dpo_final"
+        dpo_trainer.save_model(str(dpo_final))
+        tokenizer.save_pretrained(str(dpo_final))
+        final_dir = dpo_final
+        print(f"[train] DPO saved to {dpo_final}")
+
+    if args.push_to_hub:
+        from huggingface_hub import HfApi
+
+        token = os.getenv("HF_TOKEN", "").strip()
+        if not token:
+            raise SystemExit("Set HF_TOKEN to push to Hugging Face Hub.")
+        api = HfApi(token=token)
+        api.create_repo(args.push_to_hub, exist_ok=True)
+        api.upload_folder(folder_path=str(final_dir), repo_id=args.push_to_hub)
+        print(f"[train] Pushed model to https://huggingface.co/{args.push_to_hub}")
+
+
+if __name__ == "__main__":
+    main()

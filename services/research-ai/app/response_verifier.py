@@ -44,7 +44,7 @@ class VerificationReport(BaseModel):
     sanitized: bool = False
 
 
-_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\])>,;\"']+)", re.I)
+_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\])>,;\"'`]+)", re.I)
 
 _META_LEAK_PATTERNS = (
     re.compile(r"\[\[/?researchflow-verified-facts\]\]", re.I),

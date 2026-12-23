@@ -76,7 +76,7 @@ _TASK_METRIC_MISMATCH_RE = re.compile(
 )
 _BINARIZATION_CAVEAT_RE = re.compile(r"\b(?:binariz|threshold(?:ed|ing)|discretiz|not\s+appropriate|instead\s+use|mae|rmse)\b", re.I)
 
-_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\])>,;\"']+)", re.I)
+_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\])>,;\"'`]+)", re.I)
 
 # 8. Unsupported published/baseline numeric claims not grounded in accepted evidence.
 _BASELINE_OR_PUBLISHED_PCT_RE = re.compile(
@@ -331,8 +331,9 @@ def run_scientific_reasoning_checks(
             right_candidates = [idx for idx in (text.find(".", m.end()), text.find("\n", m.end())) if idx != -1]
             right = min(right_candidates) if right_candidates else len(text)
             sentence = text[left + 1 : right]
-            # Ignore verbatim inventory lines that explicitly state method=unknown.
-            if re.search(r"\bmethod\s*=\s*unknown\b", sentence, re.I):
+            # Ignore verbatim inventory lines that explicitly state method=unknown,
+            # or cautionary warnings telling the reader NOT to attribute without full text.
+            if re.search(r"\bmethod\s*=\s*unknown\b|\b(?:before\s+attributing|do\s+not\s+attribute|not\s+attributed|cannot\s+be\s+attributed)\b", sentence, re.I):
                 continue
             named_methods = {_canonical_method_name(x) for x in _COMMON_METHOD_RE.findall(sentence)}
             if not named_methods:

@@ -2,6 +2,7 @@ import {
   BriefOutputSchema,
   ChatOutputSchema,
   ClarifyOutputSchema,
+  ContextOutputSchema,
   QuestionsOutputSchema,
   fixtureBrief,
   fixtureChat,
@@ -11,24 +12,32 @@ import {
   type BriefOutput,
   type ChatOutput,
   type ClarifyOutput,
+  type ContextOutput,
   type QuestionsOutput,
+  type ResearchContextBody,
 } from "@/lib/idea-contracts";
+
+export type { ResearchContextBody };
 
 type ClarifyRequest = {
   raw_idea: string;
   domain?: string | null;
   project_title?: string | null;
+  prior_context?: ResearchContextBody | null;
 };
 
 type BriefRequest = {
   raw_idea: string;
   domain?: string | null;
   answers: { question: string; answer: string }[];
+  prior_context?: ResearchContextBody | null;
 };
 
 type QuestionsRequest = {
   brief_title: string;
   brief_body: BriefBody;
+  prior_context?: ResearchContextBody | null;
+  raw_idea?: string | null;
 };
 
 type ChatRequest = {
@@ -37,6 +46,16 @@ type ChatRequest = {
   project_title?: string | null;
   messages: { role: "user" | "assistant"; content: string }[];
   user_message: string;
+  prior_context?: ResearchContextBody | null;
+};
+
+type ContextRequest = {
+  text: string;
+  idea?: string;
+  history?: string[];
+  domain?: string | null;
+  prior_context?: ResearchContextBody | null;
+  artifact_text?: string | null;
 };
 
 export type AiFailureCategory =
@@ -492,5 +511,29 @@ export async function runQuestions(
     "questions",
     () => fixtureQuestions(input.brief_title, input.brief_body),
     "idea-questions-fixture-v1",
+  );
+}
+
+export async function runContext(
+  input: ContextRequest,
+): Promise<RunResult<ContextOutput>> {
+  return runLiveOrFixture(
+    "/v1/idea/context",
+    input,
+    ContextOutputSchema,
+    "context",
+    () => ({
+      status: "ok",
+      evidence_refs: [],
+      warnings: [
+        "Fixture context refresh skipped — stored project context was left unchanged.",
+      ],
+      confidence: 0.4,
+      output: { research_context: input.prior_context || {} },
+      ...(input.prior_context
+        ? { research_context: input.prior_context }
+        : {}),
+    }),
+    "idea-context-fixture-v1",
   );
 }

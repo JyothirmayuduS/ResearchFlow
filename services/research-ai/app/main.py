@@ -33,9 +33,16 @@ from .provider import (
     run_chat,
     run_chat_compare,
     run_clarify,
+    run_context,
     run_questions,
 )
-from .schemas import BriefRequest, ChatRequest, ClarifyRequest, QuestionsRequest
+from .schemas import (
+    BriefRequest,
+    ChatRequest,
+    ClarifyRequest,
+    ContextRequest,
+    QuestionsRequest,
+)
 
 app = FastAPI(
     title="ResearchFlow research-ai",
@@ -247,3 +254,12 @@ def idea_questions(
     _: None = Depends(verify_token),
 ):
     return _run_protected("/v1/idea/questions", lambda: run_questions(req))
+
+
+@app.post("/v1/idea/context")
+def idea_context(
+    req: ContextRequest,
+    _: None = Depends(verify_token),
+):
+    """Extract or merge project research context without generating student-facing prose."""
+    return _run_protected("/v1/idea/context", lambda: run_context(req))

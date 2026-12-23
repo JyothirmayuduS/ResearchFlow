@@ -14,6 +14,11 @@ import {
   runQuestions,
   wakeResearchAi,
 } from "@/lib/research-ai";
+import {
+  loadProjectContext,
+  persistReturnedContext,
+  refreshProjectContext,
+} from "@/lib/project-context";
 
 export type IdeaActionState = {
   error?: string;
@@ -97,6 +102,13 @@ export async function saveIdea(
     return { error: projectError.message };
   }
 
+  await refreshProjectContext(supabase, projectId, {
+    text: rawIdea,
+    idea: rawIdea,
+    domain: domainHint || null,
+    changeNote: "Idea saved",
+  });
+
   await writeAudit(supabase, user.id, projectId, "idea.input_saved");
   revalidateIdeaPaths(projectId);
   return { success: "Idea saved." };
@@ -164,12 +176,19 @@ export async function startClarification(
   }
 
   try {
+    const priorContext = await loadProjectContext(supabase, projectId);
     const { result, provider, model, prompt_version, latency_ms, request_id } =
       await runClarify({
         raw_idea: rawIdea,
         domain: project.domain,
         project_title: project.title,
+        prior_context: priorContext?.body ?? null,
       });
+    await persistReturnedContext(supabase, projectId, result, "Clarification generated", {
+      text: rawIdea,
+      idea: rawIdea,
+      domain: project.domain,
+    });
 
     const { data: aiRun } = await supabase
       .from("ai_runs")
@@ -281,6 +300,20 @@ export async function submitClarificationAnswers(
     if (error) return { error: error.message };
   }
 
+  const answered = items
+    .map((item) => {
+      const answer = String(formData.get(`answer_${item.id}`) || "").trim();
+      return answer ? `${item.question}\n${answer}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+  if (answered) {
+    await refreshProjectContext(supabase, projectId, {
+      text: answered,
+      changeNote: "Clarification answers saved",
+    });
+  }
+
   await writeAudit(supabase, user.id, projectId, "idea.clarify.answered");
   revalidateIdeaPaths(projectId);
   return { success: "Answers saved. You can generate a research brief." };
@@ -382,6 +415,7 @@ export async function sendIdeaChatMessage(
               turn.content === userMessage
             ),
         );
+    const priorContext = await loadProjectContext(supabase, projectId);
     const { result, provider, model, prompt_version, latency_ms, request_id } =
       await runChat({
         raw_idea: rawIdea,
@@ -389,7 +423,14 @@ export async function sendIdeaChatMessage(
         project_title: project.title,
         messages: modelHistory,
         user_message: userMessage,
+        prior_context: priorContext?.body ?? null,
       });
+    await persistReturnedContext(supabase, projectId, result, "Chat context updated", {
+      text: userMessage,
+      idea: rawIdea,
+      history: modelHistory.filter((turn) => turn.role === "user").map((turn) => turn.content),
+      domain: project.domain,
+    });
 
     await supabase.from("ai_runs").insert({
       project_id: projectId,
@@ -578,12 +619,19 @@ export async function generateBrief(
   }
 
   try {
+    const priorContext = await loadProjectContext(supabase, projectId);
     const { result, provider, model, prompt_version, latency_ms, request_id } =
       await runBrief({
         raw_idea: rawIdea,
         domain: project.domain,
         answers,
+        prior_context: priorContext?.body ?? null,
       });
+    await persistReturnedContext(supabase, projectId, result, "Brief context updated", {
+      text: `${rawIdea}\n${answers.map((item) => `${item.question}\n${item.answer}`).join("\n")}`,
+      idea: rawIdea,
+      domain: project.domain,
+    });
 
     const { data: aiRun } = await supabase
       .from("ai_runs")
@@ -958,11 +1006,32 @@ export async function generateQuestions(
   }
 
   try {
+    const priorContext = await loadProjectContext(supabase, projectId);
+    const { data: latestInput } = await supabase
+      .from("project_inputs")
+      .select("raw_idea")
+      .eq("project_id", projectId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
     const { result, provider, model, prompt_version, latency_ms, request_id } =
       await runQuestions({
         brief_title: brief.title || "Research brief",
         brief_body: body,
+        prior_context: priorContext?.body ?? null,
+        raw_idea: latestInput?.raw_idea || null,
       });
+    await persistReturnedContext(
+      supabase,
+      projectId,
+      result,
+      "Questions context updated from approved brief",
+      {
+        text: latestInput?.raw_idea || brief.title || "Research brief",
+        idea: latestInput?.raw_idea || "",
+        artifact_text: `${brief.title || ""}\n${JSON.stringify(body)}`,
+      },
+    );
 
     const { data: aiRun } = await supabase
       .from("ai_runs")

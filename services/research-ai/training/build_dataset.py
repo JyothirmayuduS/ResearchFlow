@@ -28,15 +28,19 @@ from app.conversation_memory import (  # noqa: E402
 from app.response_verifier import run_deterministic_checks  # noqa: E402
 from app.retrieval_intelligence import EvaluatedPaper, EvidencePackage  # noqa: E402
 from app.semantic_planner import build_deterministic_plan  # noqa: E402
+from app.llm import system_text  # noqa: E402
+from app.provider import ADAPTIVE_CHAT_SCHEMA  # noqa: E402
+from training.curriculum import authored_scenarios  # noqa: E402
+from training.stage55_corpus import TARGET_COUNTS, generate_stage55_scenarios  # noqa: E402
 
 
-def _as_json_reply(reply: str, evidence_refs: list[str] | None = None, warnings: list[str] | None = None) -> str:
+def _as_json_reply(reply: str, evidence_refs: list[str] | None = None, warnings: list[str] | None = None, confidence: float = 0.78) -> str:
     return json.dumps(
         {
             "status": "ok",
             "evidence_refs": evidence_refs or [],
             "warnings": warnings or [],
-            "confidence": 0.78,
+            "confidence": confidence,
             "output": {"reply": reply},
         },
         ensure_ascii=False,
@@ -310,12 +314,27 @@ def _seed_scenarios() -> list[dict[str, Any]]:
     ]
 
 
-def build_datasets(out_dir: Path) -> dict[str, int]:
+def build_datasets(out_dir: Path, profile: str = "stage55") -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     sft_rows: list[dict[str, Any]] = []
     dpo_rows: list[dict[str, Any]] = []
+    eval_rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    category_counts: dict[str, int] = {}
 
-    for sc in _seed_scenarios():
+    if profile == "seed":
+        train_scenarios = _seed_scenarios() + authored_scenarios("train")
+        eval_scenarios = authored_scenarios("eval")
+    elif profile == "stage55":
+        train_scenarios = generate_stage55_scenarios(split="train")
+        eval_scenarios = generate_stage55_scenarios(split="eval")
+    else:
+        raise ValueError(f"Unknown dataset profile: {profile}")
+
+    for split, sc in [("train", s) for s in train_scenarios] + [("eval", s) for s in eval_scenarios]:
+        if sc["id"] in seen_ids:
+            raise ValueError(f"duplicate scenario {sc['id']}")
+        seen_ids.add(sc["id"])
         history = sc["history"]
         mem = build_conversation_memory(history, sc["user_message"])
         res = resolve_references(sc["user_message"], mem)
@@ -344,12 +363,35 @@ def build_datasets(out_dir: Path) -> dict[str, int]:
                 f"Scenario {sc['id']} chosen_reply failed verifier: {[i.model_dump() for i in report.issues]}"
             )
 
-        chosen_json = _as_json_reply(sc["chosen_reply"], evidence_refs=ev.allowed_dois)
+        # Train exactly the system prompt delivered by the HTTP model client.
+        # Evidence references are populated by the pipeline, not invented by the model.
+        sys_p = system_text(sys_p, ADAPTIVE_CHAT_SCHEMA)
+        no_evidence = ev.retrieval_status in ("attempted_failed", "completed_empty")
+        chosen_json = _as_json_reply(sc["chosen_reply"],
+            warnings=["No verified literature available for this turn."] if no_evidence else [],
+            confidence=0.45 if no_evidence else sc.get("confidence", 0.78))
         rejected_json = _as_json_reply(sc["rejected_reply"])
 
+        if split == "eval":
+            eval_rows.append({
+                "id": sc["id"],
+                "category": sc.get("category", "seed"),
+                "topic_slug": sc.get("topic_slug", sc["id"]),
+                "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}],
+                "user_message": sc["user_message"],
+                "plan": plan.model_dump(mode="json"),
+                "evidence": ev.model_dump(mode="json"),
+                "reference": chosen_json,
+                "negative_example": rejected_json,
+            })
+            continue
+
+        cat = sc.get("category", "seed")
+        category_counts[cat] = category_counts.get(cat, 0) + 1
         sft_rows.append(
             {
                 "id": sc["id"],
+                "category": cat,
                 "messages": [
                     {"role": "system", "content": sys_p},
                     {"role": "user", "content": usr_p},
@@ -360,6 +402,7 @@ def build_datasets(out_dir: Path) -> dict[str, int]:
         dpo_rows.append(
             {
                 "id": sc["id"],
+                "category": cat,
                 "prompt": [
                     {"role": "system", "content": sys_p},
                     {"role": "user", "content": usr_p},
@@ -373,14 +416,26 @@ def build_datasets(out_dir: Path) -> dict[str, int]:
     dpo_path = out_dir / "dpo_train.jsonl"
     sft_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in sft_rows) + "\n", encoding="utf-8")
     dpo_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in dpo_rows) + "\n", encoding="utf-8")
-    return {"sft_count": len(sft_rows), "dpo_count": len(dpo_rows)}
+    (out_dir / "heldout_eval.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in eval_rows) + "\n", encoding="utf-8")
+    manifest = {
+        "profile": profile,
+        "sft_count": len(sft_rows),
+        "dpo_count": len(dpo_rows),
+        "heldout_count": len(eval_rows),
+        "category_counts": category_counts,
+        "target_counts": TARGET_COUNTS if profile == "stage55" else {},
+        "verifier_pass_rate": 1.0,
+    }
+    (out_dir / "dataset_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out-dir", default="training/data")
+    parser.add_argument("--profile", default="stage55", choices=["seed", "stage55"])
     args = parser.parse_args()
-    counts = build_datasets(Path(args.out_dir))
+    counts = build_datasets(Path(args.out_dir), profile=args.profile)
     print(json.dumps(counts, indent=2))
 
 

@@ -348,7 +348,13 @@ def build_conversation_memory(
 
 
 def _detect_operation(msg: str) -> OperationType:
-    if re.search(r"\b(?:switch|change|move|pivot)\s+(?:my\s+|the\s+)?(?:research\s+|project\s+)?topic\s+to\b|\bforget\s+(?:the|my)\s+(?:previous|old|earlier)\b", msg, re.I):
+    if re.search(
+        r"\b(?:switch|change|move|pivot)\s+(?:completely\s+)?(?:(?:my|the)\s+)?(?:(?:research|project)\s+)?topic\s+to\b"
+        r"|\bswitch\s+completely\s+to\b"
+        r"|\bforget\s+(?:all\s+(?:\d+\s+)?)?(?:(?:the|my|these|those)\s+)?(?:previous|old|earlier)\b",
+        msg,
+        re.I,
+    ):
         return "topic_change"
     if re.search(r"\b(?:shortlist|narrow\s+down|pick\s+(?:the\s+)?(?:best|top|\d+|one|two|three)|select\s+from)\b", msg, re.I):
         return "shortlist"

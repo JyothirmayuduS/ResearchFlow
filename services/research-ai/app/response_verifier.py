@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from .doi_verify import normalize_doi
 from .retrieval_intelligence import EvidencePackage
+from .scientific_verifier import run_scientific_reasoning_checks
 from .semantic_planner import ExecutionPlan
 
 IssueSeverity = Literal["minor", "major", "critical"]
@@ -278,7 +279,19 @@ def run_deterministic_checks(
     else:
         checks["no_empty_or_padded_lit_table"] = True
 
-    # 9. Verify non-empty citation claims are grounded when retrieval produced papers.
+    # 9. Generalized scientific reasoning & rejected-evidence lifecycle checks.
+    sci_issues, sci_checks = run_scientific_reasoning_checks(text, evidence)
+    checks.update(sci_checks)
+    for si in sci_issues:
+        issues.append(
+            VerificationIssue(
+                code=si["code"],
+                severity=si["severity"],  # type: ignore[arg-type]
+                message=si["message"],
+                repair_hint=si["repair_hint"],
+            )
+        )
+
     severity = _max_severity(issues)
     passed = severity in ("none", "minor")
     return VerificationReport(
@@ -309,6 +322,10 @@ VERIFIER_SYSTEM_PROMPT = (
     "5. Rigid/unrequested report templates, filler tables, or unnecessary sections.\n"
     "6. Ignored user constraints (budget, timeline, compute, hardware).\n"
     "7. Stale conversation context leaking into a new topic.\n"
+    "8. Scientific reasoning errors: threshold-vs-ranking-metric fallacies (e.g. claiming threshold tuning "
+    "improves PR-AUC/ROC-AUC when scores are unchanged), correlation overclaimed as causation, incompatible "
+    "metric comparisons, task-metric mismatches, inappropriate statistical tests, or unjustified sample sizes.\n"
+    "9. Rejected evidence reappearing as accepted literature or supporting citations.\n"
     "Output JSON only. Flag only genuine issues; leave issues=[] when the reply is solid."
 )
 
@@ -491,9 +508,15 @@ def verify_and_repair(
             pass
 
     # Final deterministic sanitization pass for any remaining unverified DOIs,
-    # meta leaks, or forced unwanted fact blocks.
+    # rejected evidence leaks, meta leaks, or forced unwanted fact blocks.
     if any(
-        i.code in ("internal_meta_leak", "unverified_doi", "forced_unwanted_structure", "padded_literature_table")
+        i.code in (
+            "internal_meta_leak",
+            "unverified_doi",
+            "rejected_evidence_leaked",
+            "forced_unwanted_structure",
+            "padded_literature_table",
+        )
         for i in report.issues
     ):
         cleaned, changed = sanitize_reply_deterministic(current_reply, plan, evidence)

@@ -2830,6 +2830,8 @@ def _evidence_to_legacy_papers(evidence: Any) -> list[dict[str, Any]]:
                 "url": p.url or "",
                 "abstract": p.abstract,
                 "topic_relevant": True,
+                "evidence_status": "accepted",
+                "relevance_type": p.relevance_type,
                 "_evidence": ev,
             }
         )
@@ -2875,9 +2877,20 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     remember_intent(compat_intent)
 
     # 2. Universal retrieval intelligence (ONLY when ExecutionPlan warrants it).
+    from .dataset_intelligence import format_datasets_for_prompt, retrieve_dataset_records
+
     evidence = _retrieve_evidence_for_plan(plan)
     legacy_papers = _evidence_to_legacy_papers(evidence) if (plan.include_literature_table and evidence.papers) else []
-    remember_papers(legacy_papers)
+    remember_papers(
+        legacy_papers,
+        rejected_dois=evidence.rejected_dois,
+        allowed_dois=evidence.allowed_dois,
+    )
+
+    dataset_block = ""
+    if plan.include_dataset_sources and plan.understanding.domain_specified and ai_mode() == "live":
+        ds_pkg = retrieve_dataset_records(plan)
+        dataset_block = format_datasets_for_prompt(ds_pkg)
 
     # 3. Adaptive prompt synthesis (no forced domain checklists or rigid templates).
     sys_prompt, usr_prompt = build_adaptive_prompts(
@@ -2888,6 +2901,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         project_title=req.project_title,
         domain_hint=req.domain,
         history=history_dicts,
+        dataset_block=dataset_block,
     )
 
     # 4. Minimum-sufficient generation via capability-aware free-provider router.
@@ -2937,13 +2951,20 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         out_obj = raw_payload.get("output")
         reply_text = str(out_obj.get("reply") or "") if isinstance(out_obj, dict) else ""
 
-    # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan.
+    # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan
+    # and strictly bounded by the accepted/rejected evidence lifecycle.
     if (
         (plan.include_literature_table and legacy_papers)
         or plan.include_dataset_sources
         or plan.include_timeline
     ):
-        reply_text = apply_deterministic_facts(reply_text, compat_intent, legacy_papers)
+        reply_text = apply_deterministic_facts(
+            reply_text,
+            compat_intent,
+            legacy_papers,
+            rejected_dois=set(evidence.rejected_dois),
+            allowed_dois=set(evidence.allowed_dois),
+        )
     reply_text = _normalize_student_markdown(reply_text)
 
     # 6. Independent response quality verification (+ at most 1 bounded targeted repair).

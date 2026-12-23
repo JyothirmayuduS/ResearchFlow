@@ -72,21 +72,17 @@ def _mode_guidance(plan: ExecutionPlan) -> str:
         )
         qs = "\n".join(f"- {q}" for q in u.clarification_questions[:2])
         return (
-            "RESPONSE STYLE — RESEARCH DISCOVERY / EXPLORATORY IDEAS:\n"
+            "RESPONSE STYLE — ADAPTIVE RESEARCH DISCOVERY (CONCISE, NOT A REPORT):\n"
             f"{domain_note}\n"
-            f"Provide {count} distinct, scientifically meaningful, feasible candidate directions "
-            "(not vague buzzwords and not a single locked project). "
-            "For each direction concisely cover:\n"
-            "- Core problem & testable hypothesis (what could actually be improved and WHY, not just 'better accuracy')\n"
-            "- Realistic simple baseline vs candidate improvement\n"
-            "- Likely data source/acquisition route (public repositories in general terms — do NOT invent dataset URLs or claim unverified paper metrics)\n"
-            "- Appropriate evaluation metric (explain briefly when accuracy alone is misleading)\n"
-            "- Implementation feasibility & key risks/confounders\n"
-            "Clearly label these as *promising candidate directions* — NOT verified novel gaps. "
-            "Do NOT fabricate existing accuracy numbers, DOIs, or participant recruitment counts "
-            "(never say 'recruit 200 students' as a presumed study). "
-            "Keep formatting crisp and scannable (use a compact summary table only if it clarifies comparison). "
-            "Close with 1–2 short narrowing questions so the user can choose a direction:\n"
+            f"Do NOT write a full research report. Do NOT add mandatory Literature, Verified Citations, "
+            "Dataset Portal Dump, Novelty Statement, or Implementation Timeline sections.\n"
+            f"Propose {count} specific, concrete, testable candidate directions (not vague category labels). "
+            "In 3–4 compact lines per direction, state:\n"
+            "- **Concrete problem & testable hypothesis** (specific bottleneck + falsifiable change, not just 'better accuracy')\n"
+            "- **Fair baseline vs proposed test & right metric** (note briefly when accuracy alone misleads)\n"
+            "- **Feasibility caveat & next check** (data/compute assumption; label as *candidate direction*, not verified novelty)\n"
+            "Do NOT fabricate existing accuracy numbers, DOIs, dataset URLs, or participant sample sizes. "
+            "Close with 1–2 short narrowing questions:\n"
             + (qs or "- Ask which direction/field appeals to them and what time/resource constraints apply.")
         )
 
@@ -136,6 +132,7 @@ def build_adaptive_prompts(
     project_title: str | None = None,
     domain_hint: str | None = None,
     history: list[dict[str, str]] | None = None,
+    dataset_block: str = "",
 ) -> tuple[str, str]:
     """Return (system_prompt, user_prompt) tailored to the ExecutionPlan."""
     u = plan.understanding
@@ -199,12 +196,13 @@ def build_adaptive_prompts(
 
     context_block = "\n".join(context_parts) or "(no extra project context)"
     evidence_block = format_evidence_for_prompt(evidence)
+    ds_section = f"\n\n{dataset_block}" if dataset_block.strip() else ""
 
     user_prompt = (
         f"CONTEXT:\n{context_block}\n\n"
         f"RECENT CONVERSATION:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_message.strip()}\n\n"
-        f"{evidence_block}\n\n"
+        f"{evidence_block}{ds_section}\n\n"
         "Respond directly to the USER MESSAGE following all integrity rules and the adaptive style guidance. "
         "Do not output internal planning metadata."
     )

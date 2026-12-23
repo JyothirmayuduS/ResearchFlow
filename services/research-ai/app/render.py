@@ -38,12 +38,70 @@ def remember_intent(intent: ResearchIntent | None) -> None:
     _TURN.set(current)
 
 
-def remember_papers(papers: list[dict[str, Any]] | None, query: str = "") -> None:
+def remember_papers(
+    papers: list[dict[str, Any]] | None,
+    query: str = "",
+    *,
+    rejected_dois: list[str] | None = None,
+    allowed_dois: list[str] | None = None,
+) -> None:
     current = dict(_TURN.get() or {})
     if current.get("intent") is None and query:
         current["intent"] = parse_research_intent(query)
     current["papers"] = list(papers or [])
+    if rejected_dois is not None:
+        current["rejected_dois"] = {
+            _norm_doi_for_gate(d) for d in rejected_dois if str(d or "").strip()
+        }
+    if allowed_dois is not None:
+        current["allowed_dois"] = {
+            _norm_doi_for_gate(d) for d in allowed_dois if str(d or "").strip()
+        }
     _TURN.set(current)
+
+
+def _norm_doi_for_gate(doi: str | None) -> str:
+    raw = str(doi or "").strip()
+    if not raw:
+        return ""
+    raw = re.sub(r"^https?://(dx\.)?doi\.org/", "", raw, flags=re.I)
+    return raw.strip().rstrip("/").lower()
+
+
+def _is_paper_accepted(
+    paper: dict[str, Any],
+    *,
+    rejected_dois: set[str] | None = None,
+    allowed_dois: set[str] | None = None,
+) -> bool:
+    """Fail-closed evidence lifecycle gate for rendering.
+
+    Rejected, irrelevant, or non-allowlisted papers must NEVER reappear in
+    Verified literature, Citations, or Evaluation sections.
+    """
+    if not isinstance(paper, dict):
+        return False
+    if paper.get("topic_relevant") is False:
+        return False
+    if str(paper.get("evidence_status") or "").lower() == "rejected":
+        return False
+    if str(paper.get("verification_status") or "").lower() in (
+        "topic_rejected",
+        "rejected",
+        "source_missing",
+    ):
+        return False
+    if str(paper.get("relevance_type") or "").lower() == "irrelevant":
+        return False
+    if str(paper.get("relevance_class") or "").lower() == "irrelevant":
+        return False
+    doi = _norm_doi_for_gate(paper.get("doi"))
+    if doi and rejected_dois and doi in rejected_dois:
+        return False
+    # If an explicit allowed_dois allowlist was recorded for this turn, enforce it.
+    if allowed_dois is not None and doi and doi not in allowed_dois:
+        return False
+    return True
 
 
 def current_turn() -> dict[str, Any] | None:
@@ -54,14 +112,19 @@ def _cell(value: str) -> str:
     return re.sub(r"[|\n]+", " ", value or "").strip()
 
 
-def render_literature_table(papers: list[dict[str, Any]]) -> str:
+def render_literature_table(
+    papers: list[dict[str, Any]],
+    *,
+    rejected_dois: set[str] | None = None,
+    allowed_dois: set[str] | None = None,
+) -> str:
     rows = [
         "| Paper | DOI | Year | Method | Metric | Value | Quote |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     added = 0
     for paper in papers[:8]:
-        if paper.get("topic_relevant") is False:
+        if not _is_paper_accepted(paper, rejected_dois=rejected_dois, allowed_dois=allowed_dois):
             continue
         evidence: PaperEvidence = paper.get("_evidence") or extract_paper_evidence(paper)
         title = _cell(str(paper.get("title") or "Untitled"))[:80]
@@ -97,10 +160,15 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
     return "## Verified literature\n\n" + "\n".join(rows)
 
 
-def render_citations(papers: list[dict[str, Any]]) -> str:
+def render_citations(
+    papers: list[dict[str, Any]],
+    *,
+    rejected_dois: set[str] | None = None,
+    allowed_dois: set[str] | None = None,
+) -> str:
     lines = ["## Citations"]
     for paper in papers[:8]:
-        if paper.get("topic_relevant") is False:
+        if not _is_paper_accepted(paper, rejected_dois=rejected_dois, allowed_dois=allowed_dois):
             continue
         title = _cell(str(paper.get("title") or "Untitled"))
         doi = str(paper.get("doi") or "").strip()
@@ -150,17 +218,34 @@ def render_evaluation(papers: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def build_fact_block(intent: ResearchIntent, papers: list[dict[str, Any]]) -> str:
+def build_fact_block(
+    intent: ResearchIntent,
+    papers: list[dict[str, Any]],
+    *,
+    rejected_dois: set[str] | None = None,
+    allowed_dois: set[str] | None = None,
+) -> str:
     sections = set(intent.requested_sections)
     parts: list[str] = []
-    relevant = [p for p in papers if p.get("topic_relevant") is not False]
+    turn = _TURN.get() or {}
+    eff_rejected = rejected_dois if rejected_dois is not None else turn.get("rejected_dois")
+    eff_allowed = allowed_dois if allowed_dois is not None else turn.get("allowed_dois")
+    relevant = [
+        p
+        for p in papers
+        if _is_paper_accepted(p, rejected_dois=eff_rejected, allowed_dois=eff_allowed)
+    ]
     if relevant and sections.intersection(
         {"literature", "methods", "evaluation", "implement", "paper", "compare"}
     ):
-        table = render_literature_table(relevant)
+        table = render_literature_table(
+            relevant, rejected_dois=eff_rejected, allowed_dois=eff_allowed
+        )
         if table:
             parts.append(table)
-        cites = render_citations(relevant)
+        cites = render_citations(
+            relevant, rejected_dois=eff_rejected, allowed_dois=eff_allowed
+        )
         if cites:
             parts.append(cites)
     if relevant and "evaluation" in sections:
@@ -249,13 +334,29 @@ def apply_deterministic_facts(
     reply: str,
     intent: ResearchIntent | None,
     papers: list[dict[str, Any]] | None,
+    *,
+    rejected_dois: set[str] | None = None,
+    allowed_dois: set[str] | None = None,
 ) -> str:
-    """Keep model coaching prose and restore verified facts when they changed."""
+    """Keep model coaching prose and restore verified facts when they changed.
+
+    Strictly enforces the accepted/rejected evidence lifecycle allowlist so
+    rejected papers can never reappear in rendered literature or citations.
+    """
     text = reply or ""
     if intent is None:
         return strip_fact_markers(scrub_dataset_urls(text))
-    papers = papers or []
-    block = build_fact_block(intent, papers)
+    turn = _TURN.get() or {}
+    eff_rejected = rejected_dois if rejected_dois is not None else turn.get("rejected_dois")
+    eff_allowed = allowed_dois if allowed_dois is not None else turn.get("allowed_dois")
+    papers = [
+        p
+        for p in (papers or [])
+        if _is_paper_accepted(p, rejected_dois=eff_rejected, allowed_dois=eff_allowed)
+    ]
+    block = build_fact_block(
+        intent, papers, rejected_dois=eff_rejected, allowed_dois=eff_allowed
+    )
     if not block:
         cleaned = scrub_dataset_urls(strip_fact_markers(text), intent)
         return cleaned

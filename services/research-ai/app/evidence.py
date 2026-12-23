@@ -13,6 +13,11 @@ class ExtractedResult(BaseModel):
     metric: str
     value: str
     unit: str | None = None
+    uncertainty: str = ""
+    dataset: str = "unknown"
+    protocol: str = "unknown"
+    condition: str = ""
+    relationship_confidence: str = "low"
     source_id: str = ""
     quote: str = ""
     verified: bool = True
@@ -164,6 +169,98 @@ def _value_near(sentence: str, start: int, end: int) -> tuple[str, str | None] |
     return value, unit
 
 
+_PROTOCOL_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("leave-one-subject-out", r"\bleave[- ]one[- ](?:subject|person|patient|user)[- ]out\b|\bloso\b"),
+    ("leave-one-site-out", r"\bleave[- ]one[- ](?:site|soil|location|group)[- ]out\b"),
+    ("time-blocked validation", r"\btime[- ]blocked\b|\bchronological split\b|\btemporal split\b"),
+    ("cross-validation", r"\b(?:\d+[- ]?fold\s+)?cross[- ]validation\b"),
+    ("held-out test set", r"\bheld[- ]out (?:test|validation|set|subjects?|split)\b"),
+    ("randomized controlled trial", r"\brandomized controlled trial\b|\brct\b"),
+    ("zero-shot", r"\bzero[- ]shot\b"),
+)
+
+_CONDITION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(under\s+(?:motion|noise|low[- ]light|occlusion|stress|drought|high\s+humidity|load|distribution\s+shift))\b", re.I),
+    re.compile(r"\b(during\s+(?:walking|jogging|running|exercise|rest|sleep|training|deployment))\b", re.I),
+    re.compile(r"\b(on\s+(?:imbalanced|noisy|shifted|cross[- ]domain|out[- ]of[- ]distribution)\s+(?:data|datasets?|sets?|benchmarks?))\b", re.I),
+    re.compile(r"\b(at\s+(?:rest|night|room\s+temperature))\b", re.I),
+)
+
+_DATASET_IN_CLAUSE_RE = re.compile(
+    r"\b(?:on|using|across|from|evaluated\s+on|tested\s+on|trained\s+on|validated\s+on)\s+"
+    r"(?:the\s+)?"
+    r"([A-Z][A-Za-z0-9+._/-]{1,28}(?:\s+[A-Z0-9][A-Za-z0-9+._/-]{0,20}){0,3})"
+    r"(?:\s+(?:dataset|benchmark|corpus|cohort|archive))?\b"
+)
+
+_NON_DATASET_HEADS = frozenset(
+    {
+        "the", "this", "that", "these", "those", "our", "we", "their", "a", "an",
+        "accuracy", "rmse", "mae", "mape", "nrmse", "f1", "precision", "recall",
+        "auc", "decision", "random", "xgboost", "lightgbm", "catboost", "lstm",
+        "cnn", "svm", "svr", "knn", "mlp", "densenet", "densenet121", "table",
+        "figure", "results", "data", "dataset", "benchmark", "test", "validation",
+        "held", "cross", "leave", "average", "mean", "median", "both", "all",
+    }
+)
+
+
+def _extract_protocol(sentence: str, full_text: str) -> str:
+    for label, pat in _PROTOCOL_PATTERNS:
+        if re.search(pat, sentence, re.I):
+            return label
+    # Fall back to whole abstract only for unambiguous validation protocols.
+    for label, pat in _PROTOCOL_PATTERNS:
+        if re.search(pat, full_text, re.I):
+            return label
+    return "unknown"
+
+
+def _extract_condition(sentence: str) -> str:
+    for pat in _CONDITION_PATTERNS:
+        m = pat.search(sentence)
+        if m:
+            return m.group(1).strip().lower()
+    return ""
+
+
+def _extract_dataset_for_clause(sentence: str, all_datasets: list[str]) -> str:
+    """Associate a benchmark/dataset name ONLY when explicitly stated in context."""
+    for ds in all_datasets:
+        if ds.lower() in sentence.lower():
+            return ds
+    for m in _DATASET_IN_CLAUSE_RE.finditer(sentence):
+        cand = m.group(1).strip(" .,;:")
+        first = cand.split()[0].lower()
+        if first in _NON_DATASET_HEADS or len(cand) < 3:
+            continue
+        # Require either explicit 'dataset/benchmark/corpus' suffix or an uppercase/numeric identifier.
+        matched_span = m.group(0).lower()
+        if (
+            any(k in matched_span for k in ("dataset", "benchmark", "corpus", "cohort", "archive"))
+            or re.search(r"[-_/0-9]|[A-Z]{2,}", cand)
+        ):
+            return cand
+    if len(all_datasets) == 1:
+        return all_datasets[0]
+    return "unknown"
+
+
+def _relationship_confidence(method: str, dataset: str, protocol: str) -> str:
+    score = 0
+    if method != "unknown":
+        score += 1
+    if dataset != "unknown":
+        score += 1
+    if protocol != "unknown":
+        score += 1
+    if score >= 2:
+        return "high"
+    if score == 1:
+        return "medium"
+    return "low"
+
+
 def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResult]:
     text = (
         (abstract or "")
@@ -175,10 +272,14 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
         return []
+    all_datasets = _datasets(text)
     found: list[ExtractedResult] = []
     seen: set[tuple[str, str, str]] = set()
     for sentence in _sentences(text):
         occupied: list[tuple[int, int]] = []
+        sent_protocol = _extract_protocol(sentence, text)
+        sent_condition = _extract_condition(sentence)
+        sent_dataset = _extract_dataset_for_clause(sentence, all_datasets)
         for metric, pattern in _METRIC_PATTERNS:
             for match in re.finditer(pattern, sentence, re.I):
                 if any(not (match.end() <= a or match.start() >= b) for a, b in occupied):
@@ -187,6 +288,9 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                 if not parsed:
                     continue
                 value, unit = parsed
+                uncertainty = ""
+                if " ± " in value:
+                    uncertainty = value.split(" ± ", 1)[1].strip()
                 key = (metric, value, sentence[:40])
                 if key in seen:
                     continue
@@ -196,12 +300,18 @@ def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResu
                 method = _producer_before(sentence, match.start())
                 if method == "DT" and re.search(r"decision tree", text, re.I):
                     method = "Decision Tree"
+                rel_conf = _relationship_confidence(method, sent_dataset, sent_protocol)
                 found.append(
                     ExtractedResult(
                         method=method,
                         metric=metric,
                         value=value,
                         unit=unit,
+                        uncertainty=uncertainty,
+                        dataset=sent_dataset,
+                        protocol=sent_protocol,
+                        condition=sent_condition,
+                        relationship_confidence=rel_conf,
                         source_id=source_id,
                         quote=quote,
                         verified=True,

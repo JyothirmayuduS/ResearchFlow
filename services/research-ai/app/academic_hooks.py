@@ -1652,7 +1652,16 @@ def search_literature(
     papers = [_enrich_paper(p, domain=domain) for p in papers]
     papers = _score_against_idea(papers, query, domain=domain)
     ranked = _rank_and_trim(papers, limit=n, query=query, funnel=funnel)
-    remember_papers(ranked)
+    rejected_dois = [
+        str(row.get("doi") or "")
+        for row in (
+            (funnel.get("topic_or_source_rejected") or [])
+            + (funnel.get("relevance_floor_rejected") or [])
+        )
+        if isinstance(row, dict) and row.get("doi")
+    ]
+    allowed_dois = [str(p.get("doi") or "") for p in ranked if p.get("doi")]
+    remember_papers(ranked, rejected_dois=rejected_dois, allowed_dois=allowed_dois)
     elapsed = round(time.monotonic() - t0, 3)
     _LAST_RETRIEVAL_PROVENANCE = {
         "intent_fingerprint": intent_fingerprint(intent),

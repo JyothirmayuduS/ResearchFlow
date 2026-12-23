@@ -53,9 +53,12 @@ class EvaluatedPaper(BaseModel):
 
 class EvidencePackage(BaseModel):
     retrieval_executed: bool = False
+    lifecycle_stage: str = "initialized"
     queries_used: list[str] = Field(default_factory=list)
     papers: list[EvaluatedPaper] = Field(default_factory=list)
     rejected_count: int = 0
+    rejected_dois: list[str] = Field(default_factory=list)
+    rejected_titles: list[str] = Field(default_factory=list)
     rejection_samples: list[dict[str, str]] = Field(default_factory=list)
     allowed_dois: list[str] = Field(default_factory=list)
     allowed_titles: list[str] = Field(default_factory=list)
@@ -392,25 +395,35 @@ def filter_and_package_evidence(
     seen_keys: set[str] = set()
     accepted: list[dict[str, Any]] = []
     rejected_samples: list[dict[str, str]] = []
+    rejected_dois: list[str] = []
+    rejected_titles: list[str] = []
     rejected_count = 0
+
+    def _record_reject(title_str: str, doi_str: str, reason_str: str) -> None:
+        nonlocal rejected_count
+        rejected_count += 1
+        if doi_str and doi_str not in rejected_dois:
+            rejected_dois.append(doi_str)
+        if title_str and title_str not in rejected_titles:
+            rejected_titles.append(title_str)
+        if len(rejected_samples) < 12:
+            rejected_samples.append({"title": title_str[:120], "doi": doi_str, "reason": reason_str})
 
     for paper in raw_papers:
         if not isinstance(paper, dict):
             continue
         title = str(paper.get("title") or "").strip()
-        if not title or title.lower().startswith(("table ", "figure ", "fig. ")):
-            rejected_count += 1
-            continue
         doi = normalize_doi(str(paper.get("doi") or ""))
+        if not title or title.lower().startswith(("table ", "figure ", "fig. ")):
+            _record_reject(title, doi, "non_paper_entry")
+            continue
         dedupe_key = f"doi:{doi}" if doi else f"title:{title.lower()}"
         if dedupe_key in seen_keys:
             continue
         seen_keys.add(dedupe_key)
 
         if not (has_stable_source_id(paper) or has_usable_publication_metadata(paper)):
-            rejected_count += 1
-            if len(rejected_samples) < 10:
-                rejected_samples.append({"title": title[:120], "reason": "missing_stable_source"})
+            _record_reject(title, doi, "missing_stable_source")
             continue
 
         score, rel_type, matched, reason = evaluate_document_relevance(
@@ -420,9 +433,7 @@ def filter_and_package_evidence(
             excluded_concepts=u.excluded_concepts,
         )
         if rel_type == "irrelevant":
-            rejected_count += 1
-            if len(rejected_samples) < 10:
-                rejected_samples.append({"title": title[:120], "doi": doi, "reason": reason})
+            _record_reject(title, doi, reason)
             continue
 
         item = dict(paper)
@@ -433,6 +444,7 @@ def filter_and_package_evidence(
         item["relevance_reason"] = reason
         item["matched_concepts"] = matched
         item["topic_relevant"] = True
+        item["evidence_status"] = "accepted"
         accepted.append(item)
 
     accepted.sort(
@@ -445,7 +457,7 @@ def filter_and_package_evidence(
 
     reranker_used = False
     if rerank_llm_call is not None and accepted:
-        before_count = len(accepted)
+        before_list = list(accepted)
         accepted, reranker_used = llm_rerank_candidates(
             accepted,
             user_goal=u.user_goal,
@@ -454,7 +466,18 @@ def filter_and_package_evidence(
             llm_call=rerank_llm_call,
         )
         if reranker_used:
-            rejected_count += max(0, before_count - len(accepted))
+            kept_keys = {
+                normalize_doi(str(x.get("doi") or "")) or str(x.get("title") or "").lower()
+                for x in accepted
+            }
+            for dropped in before_list:
+                dk = normalize_doi(str(dropped.get("doi") or "")) or str(dropped.get("title") or "").lower()
+                if dk not in kept_keys:
+                    _record_reject(
+                        str(dropped.get("title") or ""),
+                        normalize_doi(str(dropped.get("doi") or "")),
+                        "semantic_reranker_rejected",
+                    )
 
     final_raw = accepted[:max_papers]
     evaluated: list[EvaluatedPaper] = []
@@ -515,9 +538,12 @@ def filter_and_package_evidence(
     )
     return EvidencePackage(
         retrieval_executed=True,
+        lifecycle_stage="reranked" if reranker_used else "filtered",
         queries_used=list(queries_used or []),
         papers=evaluated,
         rejected_count=rejected_count,
+        rejected_dois=rejected_dois,
+        rejected_titles=rejected_titles,
         rejection_samples=rejected_samples,
         allowed_dois=allowed_dois,
         allowed_titles=allowed_titles,
@@ -567,11 +593,19 @@ def format_evidence_for_prompt(pkg: EvidencePackage) -> str:
         if p.extracted_methods:
             lines.append(f"   Methods named in abstract (inventory only): {', '.join(p.extracted_methods)}")
         if p.extracted_results:
-            metric_strs = [
-                f"method={r.get('method', 'unknown')} | {r.get('metric')} = {r.get('value')}"
-                + (f" {r['unit']}" if r.get('unit') else "")
-                for r in p.extracted_results[:6]
-            ]
+            metric_strs = []
+            for r in p.extracted_results[:6]:
+                unit_s = f" {r['unit']}" if r.get("unit") else ""
+                ctx_bits = [
+                    f"method={r.get('method', 'unknown')}",
+                    f"{r.get('metric')}={r.get('value')}{unit_s}",
+                    f"dataset={r.get('dataset') or 'unknown'}",
+                    f"protocol={r.get('protocol') or 'unknown'}",
+                ]
+                if r.get("condition"):
+                    ctx_bits.append(f"condition={r['condition']}")
+                ctx_bits.append(f"rel_conf={r.get('relationship_confidence') or 'low'}")
+                metric_strs.append(" | ".join(ctx_bits))
             lines.append(f"   Extracted abstract metrics: {' || '.join(metric_strs)}")
         else:
             lines.append(f"   Extracted abstract metrics: (none) — {p.missing_metrics_note}")

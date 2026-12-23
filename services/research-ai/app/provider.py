@@ -2624,25 +2624,48 @@ def _call_routed_json(
 
     errors: list[str] = []
     pin = pinned_provider() is not None
-    for provider in ranked:
-        ensure_request_active()
-        try:
-            raw, model = _call_provider(
-                provider,  # type: ignore[arg-type]
-                system,
-                user,
-                schema_hint,
-                timeout_cap=timeout_cap,
-            )
-            return raw, provider, model  # type: ignore[return-value]
-        except LiveProviderError as exc:
-            errors.append(str(exc))
-            if pin or request_stopped(exc) or deadline_exhausted():
-                break
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{provider}: {redact_secrets(str(exc))}")
-            if deadline_exhausted():
-                break
+    # One bounded outer backoff pass when every candidate reports rate_limit.
+    for wave in range(2):
+        wave_categories: list[str] = []
+        for provider in ranked:
+            ensure_request_active()
+            try:
+                raw, model = _call_provider(
+                    provider,  # type: ignore[arg-type]
+                    system,
+                    user,
+                    schema_hint,
+                    timeout_cap=timeout_cap,
+                )
+                return raw, provider, model  # type: ignore[return-value]
+            except LiveProviderError as exc:
+                err_str = str(exc)
+                errors.append(err_str)
+                if "[rate_limit]" in err_str.lower():
+                    wave_categories.append("rate_limit")
+                else:
+                    wave_categories.append("other")
+                if pin or request_stopped(exc) or deadline_exhausted():
+                    raise LiveProviderError(
+                        "All routed live providers failed. "
+                        + (" | ".join(errors) if errors else "No providers attempted.")
+                    ) from exc
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{provider}: {redact_secrets(str(exc))}")
+                wave_categories.append("other")
+                if deadline_exhausted():
+                    break
+        rem = remaining_budget_sec()
+        if (
+            wave == 0
+            and wave_categories
+            and all(c == "rate_limit" for c in wave_categories)
+            and (rem is None or rem >= 20.0)
+            and not request_cancelled()
+        ):
+            time.sleep(1.5)
+            continue
+        break
     raise LiveProviderError(
         "All routed live providers failed. "
         + (" | ".join(errors) if errors else "No providers attempted.")
@@ -2858,9 +2881,32 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     ]
 
     # 1. Universal semantic understanding & dynamic execution planning.
+    # Quota-safe default: run the deterministic planner first (0 LLM calls, <2ms).
+    # Invoke the LLM planner ONLY when multilingual input or ambiguous phrasing
+    # genuinely benefits from semantic disambiguation (or UNIVERSAL_LLM_PLANNER=always).
+    from .semantic_planner import build_deterministic_plan
+
+    det_plan = build_deterministic_plan(
+        req.user_message,
+        raw_idea=req.raw_idea or "",
+        history=history_dicts,
+        domain_hint=req.domain,
+        project_title=req.project_title,
+    )
+    llm_planner_policy = os.getenv("UNIVERSAL_LLM_PLANNER", "auto").strip().lower()
+    needs_llm_planner = (
+        llm_planner_policy == "always"
+        or (
+            llm_planner_policy != "off"
+            and (
+                det_plan.understanding.language != "en"
+                or (det_plan.understanding.ambiguity_level == "medium" and len(req.user_message.split()) >= 5)
+            )
+        )
+    )
     planner_llm = None
     rem = remaining_budget_sec()
-    if ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
+    if needs_llm_planner and ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
         def _planner_call(sys_p: str, usr_p: str, schema_h: str) -> dict[str, Any]:
             raw, _prov, _mod = _call_routed_json(
                 "fast", sys_p, usr_p, schema_h, timeout_cap=18.0
@@ -2869,13 +2915,17 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
         planner_llm = _planner_call
 
-    plan = plan_request(
-        user_message=req.user_message,
-        raw_idea=req.raw_idea or "",
-        history=history_dicts,
-        domain_hint=req.domain,
-        project_title=req.project_title,
-        llm_call=planner_llm,
+    plan = (
+        plan_request(
+            user_message=req.user_message,
+            raw_idea=req.raw_idea or "",
+            history=history_dicts,
+            domain_hint=req.domain,
+            project_title=req.project_title,
+            llm_call=planner_llm,
+        )
+        if planner_llm is not None
+        else det_plan
     )
     compat_intent = plan_to_compat_intent(plan)
     remember_intent(compat_intent)
@@ -2928,8 +2978,19 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     else:
         try:
             configured = live_cascade_order()
+            # Free-tier quota protection: do NOT fan out to all 4 providers on
+            # every complex turn unless UNIVERSAL_ALLOW_MULTI_DRAFT=1 is explicitly set.
+            # Deterministic P0/Stage 5.4 verification gates run unconditionally on
+            # every single-provider response and repair pass.
+            allow_multi_draft = os.getenv("UNIVERSAL_ALLOW_MULTI_DRAFT", "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            )
             if (
-                plan.use_multi_draft
+                allow_multi_draft
+                and plan.use_multi_draft
                 and orchestration_mode() == "debate"
                 and len(configured) >= 2
                 and (remaining_budget_sec() is None or (remaining_budget_sec() or 0.0) >= 60.0)

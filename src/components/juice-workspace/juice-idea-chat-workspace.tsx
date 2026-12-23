@@ -377,7 +377,21 @@ export function JuiceIdeaChatWorkspace({
 
   const showThinking = thinking || pending;
   const chatError = beginState.error || chatState.error || "";
-  const thread = pending || thinking ? heldChat : chatMessages;
+  // The mount effects can briefly clear heldChat before an auto-started
+  // action publishes its persisted turns. Keep the original project seed
+  // visible during that window, without creating an extra database turn.
+  const bootPreview: IdeaChatMessage[] = initialIdea.trim() && !chatMessages.length
+    ? [{
+        id: `boot-preview-${project.id}`,
+        project_id: project.id,
+        role: "user",
+        content: initialIdea.trim(),
+        created_at: project.created_at,
+      }]
+    : [];
+  const thread = showThinking
+    ? (heldChat.length ? heldChat : chatMessages.length ? chatMessages : bootPreview)
+    : chatMessages;
   const hasIdea = Boolean(initialIdea.trim() || projectInputs.length || thread.length);
   const isEmpty = !hasIdea && thread.length === 0;
   const showBriefInChat = Boolean(brief && briefBody);
@@ -509,7 +523,7 @@ export function JuiceIdeaChatWorkspace({
 
   function handleSend() {
     const text = draft.trim();
-    if (!text || pending || sendLockRef.current) return;
+    if (!text || showThinking || sendLockRef.current) return;
     sendLockRef.current = true;
     setDraft("");
     requestAnimationFrame(() => resizeComposer());
@@ -879,7 +893,7 @@ export function JuiceIdeaChatWorkspace({
               className="gpt-send"
               aria-label="Send message (Enter)"
               title="Enter to send · Shift+Enter for new line"
-              disabled={pending || !draft.trim()}
+              disabled={showThinking || !draft.trim()}
             >
               {pending ? (
                 <span className="send-spinner" aria-hidden="true" />

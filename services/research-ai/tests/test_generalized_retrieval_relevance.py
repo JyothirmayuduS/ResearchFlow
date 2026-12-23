@@ -751,9 +751,104 @@ ZINC_PROMPT = (
     "I want to measure dissolved zinc in stormwater by anodic stripping "
     "voltammetry. Include literature and datasets."
 )
+ZINC_SEAWATER_PROMPT = (
+    "I want to measure dissolved zinc in seawater by anodic stripping "
+    "voltammetry. Include literature and datasets."
+)
+GENERIC_WATER_NITRATE_PROMPT = (
+    "Estimate nitrate concentration in agricultural water samples using smartphone imaging. "
+    "Include literature."
+)
 CHLOROPHYLL_PROMPT = (
     "Estimate leaf chlorophyll from canopy reflectance with a cheap camera."
 )
+
+
+class WaterSampleSpecificityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.storm_asv = {
+            "title": "Anodic stripping voltammetry of dissolved zinc in stormwater",
+            "abstract": (
+                "Anodic stripping voltammetry measures dissolved zinc concentration "
+                "in stormwater samples."
+            ),
+            "doi": "10.1000/zn.asv.storm",
+        }
+        self.sea_asv = {
+            "title": "Anodic stripping voltammetry of zinc in seawater",
+            "abstract": (
+                "Anodic stripping voltammetry measures dissolved zinc concentration "
+                "in seawater samples."
+            ),
+            "doi": "10.1000/zn.asv.sea",
+        }
+        self.multi_water_asv = {
+            "title": "Anodic stripping voltammetry of zinc in stormwater and seawater",
+            "abstract": (
+                "Anodic stripping voltammetry measures dissolved zinc in stormwater "
+                "runoff and coastal seawater samples."
+            ),
+            "doi": "10.1000/zn.asv.multi",
+        }
+
+    def test_stormwater_question_rejects_seawater_only_paper(self) -> None:
+        intent = parse_research_intent(ZINC_PROMPT)
+        self.assertNotEqual(classify_relevance(self.sea_asv, intent), "direct")
+
+    def test_seawater_question_rejects_stormwater_only_paper(self) -> None:
+        intent = parse_research_intent(ZINC_SEAWATER_PROMPT)
+        self.assertNotEqual(classify_relevance(self.storm_asv, intent), "direct")
+
+    def test_stormwater_question_keeps_stormwater_paper_direct(self) -> None:
+        intent = parse_research_intent(ZINC_PROMPT)
+        self.assertEqual(classify_relevance(self.storm_asv, intent), "direct")
+
+    def test_stormwater_question_accepts_explicit_multi_water_paper(self) -> None:
+        intent = parse_research_intent(ZINC_PROMPT)
+        self.assertEqual(classify_relevance(self.multi_water_asv, intent), "direct")
+
+    def test_generic_water_question_keeps_legitimate_water_matches(self) -> None:
+        intent = parse_research_intent(GENERIC_WATER_NITRATE_PROMPT)
+        river = {
+            "title": "Smartphone imaging estimates nitrate in river water",
+            "abstract": "Nitrate concentration in river water was measured with a smartphone.",
+            "doi": "10.1000/nitrate.river",
+        }
+        marine = {
+            "title": "Nitrate in seawater monitored with smartphone colorimetry",
+            "abstract": "Nitrate concentration was estimated in seawater samples.",
+            "doi": "10.1000/nitrate.sea",
+        }
+        self.assertEqual(classify_relevance(river, intent), "direct")
+        self.assertEqual(classify_relevance(marine, intent), "direct")
+
+    def test_groundwater_and_wastewater_do_not_cross_match(self) -> None:
+        gw_intent = parse_research_intent(
+            "Measure nitrate in groundwater by voltammetry. Include literature."
+        )
+        ww_intent = parse_research_intent(
+            "Measure nitrate in wastewater by voltammetry. Include literature."
+        )
+        gw_paper = {
+            "title": "Voltammetry of nitrate in groundwater",
+            "abstract": "Nitrate concentration in groundwater aquifer samples was measured.",
+            "doi": "10.1000/n.gw",
+        }
+        ww_paper = {
+            "title": "Voltammetry of nitrate in municipal wastewater",
+            "abstract": "Nitrate concentration in wastewater effluent was measured.",
+            "doi": "10.1000/n.ww",
+        }
+        self.assertEqual(classify_relevance(gw_paper, gw_intent), "direct")
+        self.assertNotEqual(classify_relevance(ww_paper, gw_intent), "direct")
+        self.assertEqual(classify_relevance(ww_paper, ww_intent), "direct")
+        self.assertNotEqual(classify_relevance(gw_paper, ww_intent), "direct")
+
+    def test_cross_matrix_may_still_be_methodological_not_direct(self) -> None:
+        intent = parse_research_intent(ZINC_PROMPT)
+        relation = classify_relevance(self.sea_asv, intent)
+        self.assertNotEqual(relation, "direct")
+        self.assertIn(relation, {"methodological", "background"})
 
 
 class RetrievalBlockerTests(unittest.TestCase):

@@ -425,8 +425,13 @@ _WATER_SAMPLES = frozenset(
         "wetlands",
         "wastewater",
         "seawater",
+        "groundwater",
+        "freshwater",
+        "drinking",
     }
 )
+# Named water matrices: generic "water" must not satisfy a more specific ask.
+_SPECIFIC_WATER_SAMPLES = _WATER_SAMPLES - frozenset({"water", "waters"})
 _CONFLICTING_SAMPLES = (
     ("blood", re.compile(r"\b(?:blood|serum|plasma)\b")),
     ("saliva", re.compile(r"\b(?:saliva|salivary)\b")),
@@ -464,28 +469,24 @@ _CONTEXT_ALIASES = {
     "canopy": ("canopy", "canopies", "leaf", "leaves", "foliar"),
     "leaf": ("leaf", "leaves", "foliar", "canopy"),
     "foliar": ("foliar", "leaf", "leaves", "canopy"),
-    "water": (
-        "water",
-        "waters",
-        "aqueous",
-        "wastewater",
-        "stormwater",
-        "stream",
-        "streams",
-        "river",
-        "rivers",
-        "lake",
-        "lakes",
-        "wetland",
-        "wetlands",
-        "seawater",
-        "sea-water",
-        "estuary",
-    ),
-    "stormwater": ("stormwater", "water", "waters", "runoff"),
-    "stream": ("stream", "streams", "river", "rivers", "water", "waters"),
-    "streams": ("stream", "streams", "river", "rivers", "water", "waters"),
+    "water": ("water", "waters", "aqueous"),
+    "stormwater": ("stormwater", "runoff"),
+    "seawater": ("seawater", "sea-water", "ocean water", "marine water"),
+    "wastewater": ("wastewater", "sewage", "effluent"),
+    "groundwater": ("groundwater", "ground-water", "ground water", "aquifer", "borehole"),
+    "freshwater": ("freshwater", "fresh-water", "fresh water", "inland water", "inland waters"),
+    "drinking": ("drinking water", "drinking-water", "potable water", "tap water"),
+    "stream": ("stream", "streams", "river", "rivers", "inland water", "inland waters"),
+    "streams": ("stream", "streams", "river", "rivers", "inland water", "inland waters"),
+    "river": ("river", "rivers", "stream", "streams"),
+    "rivers": ("river", "rivers", "stream", "streams"),
+    "lake": ("lake", "lakes"),
+    "lakes": ("lake", "lakes"),
+    "wetland": ("wetland", "wetlands"),
+    "wetlands": ("wetland", "wetlands"),
 }
+# Generic "water" asks may still retrieve papers that name a specific matrix.
+_GENERIC_WATER_TYPE_ALIASES = _SPECIFIC_WATER_SAMPLES
 
 
 def _term_in_blob(term: str, blob: str) -> bool:
@@ -560,7 +561,7 @@ def _paper_matches_asked_sample(paper: dict[str, Any], intent: ResearchIntent) -
         return True
     blob = paper_target_text(paper).lower()
     title = str(paper.get("title") or "").lower()
-    asked_water = any(sample in _WATER_SAMPLES or sample == "water" for sample in samples)
+    asked_water = any(sample in _WATER_SAMPLES for sample in samples)
     # A title that names a different matrix is not direct evidence for the asked sample.
     if asked_water:
         for name, pattern in _CONFLICTING_SAMPLES:
@@ -572,11 +573,31 @@ def _paper_matches_asked_sample(paper: dict[str, Any], intent: ResearchIntent) -
                 return False
             if not re.search(r"\b(?:water|waters|wastewater|stormwater)\b", title):
                 return False
-    if any(_term_in_blob(sample, blob) for sample in samples):
-        return True
-    if asked_water and _term_in_blob("water", blob):
-        return True
-    return False
+
+    water_asked = [sample for sample in samples if sample in _WATER_SAMPLES]
+    non_water = [sample for sample in samples if sample not in _WATER_SAMPLES]
+
+    water_ok = False
+    if water_asked:
+        specific_water = [sample for sample in water_asked if sample in _SPECIFIC_WATER_SAMPLES]
+        if specific_water:
+            water_ok = any(_term_in_blob(sample, blob) for sample in specific_water)
+        elif any(_term_in_blob(sample, blob) for sample in water_asked):
+            water_ok = True
+        else:
+            water_ok = any(
+                _term_in_blob(sample, blob) for sample in _GENERIC_WATER_TYPE_ALIASES
+            )
+
+    non_water_ok = bool(non_water) and any(
+        _term_in_blob(sample, blob) for sample in non_water
+    )
+
+    if water_asked and non_water:
+        return water_ok or non_water_ok
+    if water_asked:
+        return water_ok
+    return non_water_ok
 
 
 def _scientific_needles(intent: ResearchIntent) -> set[str]:

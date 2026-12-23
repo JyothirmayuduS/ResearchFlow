@@ -698,11 +698,22 @@ def _sample_terms(text: str) -> list[str]:
         "wetlands",
         "wastewater",
         "seawater",
+        "groundwater",
+        "freshwater",
         "saliva",
     ):
         if re.search(rf"\b{sample}\b", low) and sample not in seen:
             seen.add(sample)
             found.append(sample)
+    if re.search(r"\bdrinking[- ]water\b", low) and "drinking" not in seen:
+        seen.add("drinking")
+        found.append("drinking")
+    if re.search(r"\bfresh[- ]water\b", low) and "freshwater" not in seen:
+        seen.add("freshwater")
+        found.append("freshwater")
+    if re.search(r"\bground[- ]water\b", low) and "groundwater" not in seen:
+        seen.add("groundwater")
+        found.append("groundwater")
     for match in re.finditer(
         r"\b(?:in|from)\s+([a-z][a-z\-]{2,})",
         low,

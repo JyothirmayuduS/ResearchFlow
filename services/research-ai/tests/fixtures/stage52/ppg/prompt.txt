@@ -1,0 +1,14 @@
+I want to develop a low-cost wearable wrist PPG heart-rate estimation system for walking and jogging.
+
+The research objective is to improve heart-rate estimation accuracy under motion artefacts compared with conventional peak detection.
+
+Please analyse this research idea thoroughly.
+
+1. Identify the actual research problem.
+2. Find closely related academic research.
+3. Compare existing methods, datasets and reported metrics.
+4. Identify possible research gaps without claiming unverified novelty.
+5. Recommend a feasible methodology and experimental plan.
+6. Identify limitations and risks for a final-year undergraduate project.
+
+Provide an evidence-based research analysis with relevant academic sources.

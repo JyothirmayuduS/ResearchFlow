@@ -1,0 +1,153 @@
+[
+  {
+    "id": "cs-graphsage-lite",
+    "domain": "computer_science",
+    "passage": "We propose GraphSAGE-Lite, a sampled neighborhood aggregator. On ogbn-arxiv, GraphSAGE-Lite reaches 71.4% test accuracy, compared with 69.8% for the GCN baseline.",
+    "expect": {
+      "methods": [
+        "GraphSAGE-Lite",
+        "GCN"
+      ],
+      "results": [
+        {
+          "method": "GraphSAGE-Lite",
+          "metric": "accuracy",
+          "value": "71.4",
+          "unit": "%",
+          "dataset": "ogbn-arxiv",
+          "role": "proposed"
+        },
+        {
+          "method": "GCN",
+          "metric": "accuracy",
+          "value": "69.8",
+          "unit": "%",
+          "dataset": "ogbn-arxiv",
+          "role": "baseline"
+        }
+      ]
+    }
+  },
+  {
+    "id": "signal-smd-nlms",
+    "domain": "signal_processing",
+    "passage": "Accurate heart rate estimation from single-channel photoplethysmography (PPG) remains challenging in wearable settings because motion artifacts corrupt the pulsatile waveform. Multi-sensor fusion and deep learning approaches mitigate these artifacts but impose additional hardware cost or computational burden unsuitable for resource-constrained edge devices. This paper proposes SMD-NLMS, a lightweight, model-free, sensor-less framework for single-channel PPG-based heart rate estimation during ambulatory motion. A motion-related noise reference is synthesized directly from the input PPG by aggregating delayed replicas using a root-sum-of-squares (RSS) operation, and this intrinsic reference drives a normalized least mean squares (NLMS) adaptive filter to suppress artifacts without auxiliary inertial sensors, and substituting a physical tri-axial accelerometer for it changes the primary-set error by less than 0.3 bpm. Heart rate tracking is stabilized by a maximal rate of heart rate increase (rHRI)-derived bounded search corridor (±18 bpm) integrated into spectral peak selection, enforcing physiological plausibility without post-smoothing latency. On the IEEE Signal Processing Cup 2015 dataset (22 subjects), SMD-NLMS achieves a mean absolute error (MAE) of 2.43 beats per minute on the 20-subject primary evaluation set—with the full 22-subject MAE of 3.35 bpm also reported for transparency—using approximately 130 multiply-accumulate operations per sample and a sub-kilobyte memory footprint, establishing an accuracy baseline for model-free, sensor-less single-channel PPG estimation while offering substantially lower computational cost and hardware complexity compared with multi-sensor and deep learning alternatives. Transferred without re-tuning to PPG-DaLiA’s daily-living recordings, the same configuration yields 16.55 bpm, bounding the validated envelope to structured, quasi-periodic exercise.",
+    "expect": {
+      "methods": [
+        "SMD-NLMS",
+        "NLMS"
+      ],
+      "results": [
+        {
+          "method": "SMD-NLMS",
+          "metric": "MAE",
+          "value": "2.43",
+          "unit": "bpm",
+          "dataset": "IEEE Signal Processing Cup 2015",
+          "protocol_contains": "20-subject"
+        },
+        {
+          "method": "SMD-NLMS",
+          "metric": "MAE",
+          "value": "3.35",
+          "unit": "bpm",
+          "dataset": "IEEE Signal Processing Cup 2015",
+          "protocol_contains": "22-subject"
+        }
+      ]
+    }
+  },
+  {
+    "id": "electronics-thd",
+    "domain": "electronics",
+    "passage": "The proposed Class-D audio amplifier achieves THD+N of 0.012% at 1 W into 8 ohm.",
+    "expect": {
+      "methods": [
+        "Class-D audio amplifier"
+      ],
+      "results": [
+        {
+          "method": "Class-D audio amplifier",
+          "metric": "THD+N",
+          "value": "0.012",
+          "unit": "%"
+        }
+      ]
+    }
+  },
+  {
+    "id": "environment-plsr",
+    "domain": "environmental_science",
+    "passage": "Leaf nitrogen was estimated by PLSR with RMSE of 0.18% dry mass on the NEON foliar dataset.",
+    "expect": {
+      "methods": [
+        "PLSR"
+      ],
+      "results": [
+        {
+          "method": "PLSR",
+          "metric": "RMSE",
+          "value": "0.18",
+          "unit": "% dry mass",
+          "dataset": "NEON foliar dataset"
+        }
+      ]
+    }
+  },
+  {
+    "id": "stats-mixed-effects",
+    "domain": "statistics",
+    "passage": "A mixed-effects model estimated a treatment effect of -1.7 mmHg (95% CI -2.4 to -1.0; p = 0.003).",
+    "expect": {
+      "methods": [
+        "mixed-effects model"
+      ],
+      "results": [
+        {
+          "method": "mixed-effects model",
+          "metric": "treatment effect",
+          "value": "-1.7",
+          "unit": "mmHg",
+          "uncertainty": "95% CI -2.4 to -1.0"
+        }
+      ]
+    }
+  },
+  {
+    "id": "unseen-helioformer",
+    "domain": "interdisciplinary",
+    "passage": "Helioformer-XR reports median absolute deviation of 0.42 micrometre on the held-out wafer lot.",
+    "expect": {
+      "methods": [
+        "Helioformer-XR"
+      ],
+      "results": [
+        {
+          "method": "Helioformer-XR",
+          "metric": "median absolute deviation",
+          "value": "0.42",
+          "unit": "micrometre"
+        }
+      ]
+    }
+  },
+  {
+    "id": "biomed-cvodot",
+    "domain": "biomedical_engineering",
+    "passage": "The wearable CVoD-T estimator reduced systolic error from 11.4 mmHg to 6.8 mmHg on the held-out cuff cohort (n = 42).",
+    "expect": {
+      "methods": [
+        "CVoD-T estimator"
+      ],
+      "results": [
+        {
+          "method": "CVoD-T estimator",
+          "metric": "systolic error",
+          "value": "11.4 to 6.8",
+          "unit": "mmHg",
+          "sample": "n = 42"
+        }
+      ]
+    }
+  }
+]

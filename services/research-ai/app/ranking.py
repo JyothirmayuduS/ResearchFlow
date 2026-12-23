@@ -24,8 +24,31 @@ class RankingWeights(BaseModel):
 DEFAULT_WEIGHTS = RankingWeights()
 
 
+def _fold(text: str) -> str:
+    """Normalize spelling so the same interference is one token."""
+    low = (text or "").lower()
+    low = low.replace("artefacts", "artifacts").replace("artefact", "artifact")
+    low = low.replace("photoplethysmography", "ppg").replace("photoplethysmographic", "ppg")
+    return low
+
+
 def _tokens(text: str) -> set[str]:
-    return {word for word in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
+    return {word for word in re.findall(r"[a-z0-9]{3,}", _fold(text))}
+
+
+def _interference_coverage(blob: str, intent: ResearchIntent) -> float:
+    """Reward papers that address the interference named in the question."""
+    asked = _fold(
+        " ".join(intent.search_terms + intent.research_questions + [intent.problem_statement or ""])
+    )
+    if "artifact" not in asked and "motion" not in asked:
+        return 0.0
+    found = _fold(blob)
+    if "motion" in found and "artifact" in found:
+        return 1.0
+    if "motion" in found or "artifact" in found:
+        return 0.35
+    return 0.0
 
 
 def _overlap(needles: set[str], haystack: set[str]) -> float:
@@ -43,7 +66,7 @@ def _modality_penalty(blob: str, intent: ResearchIntent) -> float:
     soil_ask = any(k in terms for k in ("soil", "vwc", "gravimetric", "capacitive"))
     air_ask = any(k in terms for k in ("pm2.5", "pm10", "air quality", "plantower"))
     water_ask = any(k in terms for k in ("water", "turbidity", "ph", "dissolved"))
-    ppg_ask = any(k in terms for k in ("ppg", "heart", "wearable"))
+    ppg_ask = any(k in terms for k in ("ppg", "heart rate", "heart-rate"))
     if not soil_ask and ("soil moisture" in low or "soil water content" in low):
         penalty += 4.0
     if not air_ask and ("pm2.5" in low or "air quality" in low):
@@ -65,7 +88,7 @@ def score_paper(
     evidence = evidence or extract_paper_evidence(paper)
     blob = f"{paper.get('title') or ''} {paper.get('abstract') or ''}"
     hay = _tokens(blob)
-    problem = _overlap(set(intent.search_terms), hay)
+    problem = _overlap(_tokens(" ".join(intent.search_terms)), hay)
     method_needles = _tokens(" ".join(intent.methods_named + intent.sensors_or_technologies))
     methods = _overlap(method_needles, hay) if method_needles else 0.0
     dataset_needles = _tokens(" ".join(intent.dataset_requirements) + " dataset")
@@ -85,16 +108,30 @@ def score_paper(
     except (TypeError, ValueError):
         cited = 0.0
     citations = min(1.0, cited / 200.0)
+    title_hay = _tokens(str(paper.get("title") or ""))
+    title_overlap = _overlap(_tokens(" ".join(intent.search_terms)), title_hay)
+    question_overlap = _overlap(_tokens(" ".join(intent.research_questions)), title_hay | hay)
     relevance = (
         weights.problem * problem
         + weights.methods * methods
         + weights.datasets * datasets
-        + weights.research_questions * questions
+        + weights.research_questions * max(questions, question_overlap)
         + weights.evidence_quality * quality
         + weights.recency * recency
         + weights.citations * citations
+        + 1.4 * title_overlap
+        + 1.3 * _interference_coverage(blob, intent)
         - _modality_penalty(blob, intent)
     )
+    from .doi_verify import classify_relevance
+
+    label = classify_relevance(paper, intent)
+    if label != "direct":
+        relevance -= 1.6
+    from .doi_verify import _target_mismatch
+
+    if _target_mismatch(paper, intent):
+        relevance -= 2.4
     return {
         "relevance": round(relevance, 4),
         "evidence_completeness": round(evidence_completeness(evidence), 4),

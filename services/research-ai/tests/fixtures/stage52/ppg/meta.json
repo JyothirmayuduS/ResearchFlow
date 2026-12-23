@@ -1,0 +1,16 @@
+{
+  "project_id": "8883cbb0-5eff-4c7f-b95b-6a5b8fe08789",
+  "saved_at_utc": "2026-12-22T15:32:10Z",
+  "saved_at_ist": "2026-12-22 21:02 IST",
+  "prompt_version": "idea-analyst-v15.1-retrieval-coverage",
+  "provider": "debate:gemini",
+  "model": "gemini-3.5-flash-lite",
+  "latency_ms": 47367,
+  "nlms_doi": "10.1109/access.2026.3730182",
+  "specmar_doi": "10.1007/s11517-018-1909-x",
+  "notes": [
+    "Production reply omitted SMD-NLMS.",
+    "Local v15.1 replay retrieved SMD-NLMS and SPECMAR, then trimmed both out of the presented eight.",
+    "OpenAlex returned no SPECMAR abstract; the fixture abstract is the Europe PMC passage."
+  ]
+}

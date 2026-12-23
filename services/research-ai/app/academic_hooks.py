@@ -23,6 +23,7 @@ from typing import Any, Callable, Literal
 
 from .doi_verify import (
     classify_relevance,
+    research_targets,
     filter_verified_papers,
     has_stable_source_id,
     has_usable_publication_metadata,
@@ -209,8 +210,8 @@ GENERAL_ACCURACY_PRIORS = (
 )
 
 PPG_DATASET_PACK = (
-    "FREE DATASETS (name these in the student reply; verify access terms; still collect "
-    "your own wristband recordings against a chest reference):\n"
+    "FREE DATASETS (name these in the student reply; verify access terms; "
+    "do not require new human collection unless the student asked for it):\n"
     "1. PPG-DaLiA — https://archive.ics.uci.edu/dataset/495/ppg+dalia "
     "(wrist PPG + accelerometer, daily activities; good for pretraining and "
     "leave-one-subject-out checks, not a clean walk/jog protocol on your sensor).\n"
@@ -218,9 +219,8 @@ PPG_DATASET_PACK = (
     "(treadmill walk/jog with chest ECG; closest public match to a walk/jog study).\n"
     "3. IEEE SPC 2015 wrist PPG — search the original IEEE Signal Processing Cup 2015 "
     "release (running benchmark used by classical TROIKA/JOSS papers; small subject set).\n"
-    "4. Collect your own: several subjects, walk and jog at more than one speed, "
-    "synchronized chest-strap ECG, strap tightness and motion notes, subject-held-out "
-    "evaluation. Report walk and jog separately.\n"
+    "4. Use the public recordings first. Do not require new human collection unless "
+    "the student asked to collect data and ethics review allows it.\n"
 )
 
 # Back-compat alias used by older imports/tests.
@@ -495,17 +495,10 @@ def _extract_abstract_metrics_legacy(abstract: str) -> list[str]:
 
 
 def extract_abstract_methods(abstract: str) -> list[str]:
-    """Detect method/model names that literally appear in the abstract (no invention)."""
+    """Detect method names from source wording. Unknown names stay extractable."""
     if not abstract or not abstract.strip():
         return []
-    low = abstract.lower()
-    found: list[str] = []
-    for needle, label in _METHOD_CATALOG:
-        if needle in low and label not in found and label != "uncalibrated baseline":
-            found.append(label)
-        if len(found) >= 8:
-            break
-    return found
+    return extract_paper_evidence({"abstract": abstract, "doi": "", "title": ""}).methods[:8]
 
 
 def detect_domain(query: str) -> DomainId:
@@ -1112,12 +1105,48 @@ def _focused_queries_for_domain(domain: DomainId) -> list[str]:
 def _modality_queries(query: str) -> list[str]:
     """Extra focused queries when the idea is wearable/PPG/etc. (general domain)."""
     low = (query or "").lower()
-    if any(k in low for k in ("ppg", "photoplethysmograph", "heart rate", "wearable")):
-        return [
-            "PPG heart rate estimation motion artifact MAE bpm wearable",
-            "photoplethysmography IMU fusion heart rate RMSE during exercise",
-            "wrist PPG DaLiA heart rate deep learning MAE",
-        ]
+    heart = "heart rate" in low or "heart-rate" in low
+    blood = bool(re.search(r"blood[- ]pressure", low))
+    respiratory = bool(re.search(r"respiratory[- ]rate|respiration|breathing rate", low))
+    temperature = bool(re.search(r"\btemperature\b", low))
+    ppg = any(k in low for k in ("ppg", "photoplethysmograph", "heart rate", "heart-rate"))
+    focused: list[str] = []
+    if blood:
+        focused.extend(
+            [
+                "cuffless blood pressure estimation wrist PPG MAE mmHg",
+                "photoplethysmography blood pressure waveform features",
+            ]
+        )
+    if respiratory:
+        focused.extend(
+            [
+                "respiratory rate estimation wrist PPG breathing",
+                "photoplethysmography respiration rate MAE",
+            ]
+        )
+    # A passing temperature mention must not lead retrieval for a vital-sign ask.
+    if temperature and not heart and not blood and not respiratory:
+        focused.extend(
+            [
+                "wearable temperature logger greenhouse skin air temperature",
+                "low-cost temperature sensor calibration RMSE",
+            ]
+        )
+    # A named second target must not drop the heart-rate pack. A PPG question
+    # defaults to heart rate only when it names no other measurement target.
+    named = research_targets(query)
+    other_target = bool(named - {"heart_rate"})
+    if heart or (ppg and not other_target and not blood and not respiratory and not temperature):
+        focused.extend(
+            [
+                "PPG heart rate estimation motion artifact MAE bpm wearable",
+                "photoplethysmography IMU fusion heart rate RMSE during exercise",
+                "wrist PPG DaLiA heart rate deep learning MAE",
+            ]
+        )
+    if focused:
+        return focused
     if any(k in low for k in ("fall detection", "imu", "accelerometer")):
         return [
             "wearable IMU fall detection accuracy machine learning",
@@ -1177,6 +1206,9 @@ _IDEA_STOP = frozenset(
     undergraduate undergrad research paper write please coach mentor help
     literature previous papers methods datasets accuracy numbers novel novelty
     implement semester plan step short real multiline markdown tables stay
+    develop objective analyse analyze thoroughly identify recommend provide
+    improve compared conventional include actual problem find closely related
+    existing reported possible gaps feasible experimental limitations risks
     """.split()
 )
 
@@ -1252,6 +1284,11 @@ def _merge_papers(
     limit: int,
 ) -> list[dict[str, Any]]:
     seen = {_paper_dedupe_key(p) for p in primary if _paper_dedupe_key(p)}
+    seen_titles = {
+        re.sub(r"[^a-z0-9]+", " ", str(p.get("title") or "").lower()).strip()
+        for p in primary
+        if str(p.get("title") or "").strip()
+    }
     out = list(primary)
     for p in extra:
         item = dict(p)
@@ -1259,9 +1296,15 @@ def _merge_papers(
         if doi:
             item["doi"] = doi
         key = _paper_dedupe_key(item)
-        if key and key not in seen:
+        title_key = re.sub(r"[^a-z0-9]+", " ", str(item.get("title") or "").lower()).strip()
+        if (key and key in seen) or (title_key and title_key in seen_titles):
+            continue
+        if key or title_key:
             out.append(item)
-            seen.add(key)
+            if key:
+                seen.add(key)
+            if title_key:
+                seen_titles.add(title_key)
         if len(out) >= limit * 3:  # keep pool for ranking
             break
     return out
@@ -1330,7 +1373,22 @@ def _rank_and_trim(
         if float(p.get("relevance") or 0) < 0.4
     ]
     # Drop junk entirely — empty is better than an irrelevant DOI.
-    kept = (on_topic + weak)[:limit]
+    # Presentation prefers direct matches when the verified pool contains them.
+    direct = [
+        paper
+        for paper in (on_topic + weak)
+        if (paper.get("relevance_class") or classify_relevance(paper, intent)) == "direct"
+    ]
+    kept = (direct or (on_topic + weak))[:limit]
+    # Resolve only the papers that will be presented. Ranking does not need Crossref.
+    resolved_kept: list[dict[str, Any]] = []
+    for paper in kept:
+        item = verify_paper(paper, intent, resolve=True)
+        for key in ("relevance", "evidence_completeness", "recency", "cited_by"):
+            if key in paper:
+                item[key] = paper[key]
+        resolved_kept.append(item)
+    kept = resolved_kept
     if funnel is not None:
         funnel["raw_unique"] = len(papers)
         funnel["after_verify_topic"] = len(verified)

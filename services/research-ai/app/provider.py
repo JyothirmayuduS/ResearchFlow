@@ -1092,12 +1092,19 @@ def coaching_for_asks(message: str, idea: str = "") -> str:
             "tag. Name the gap relative to this idea. Give search queries the student can rerun."
         ),
         "novelty": (
-            "State one contribution sentence for THIS idea, then the enabling stack separately. "
-            "Say what is not novel. Do not borrow another field's novelty example."
+            "Do not claim unverified novelty. Name gaps only as unverified until they are "
+            "checked against retrieved papers. Say what is already known. Do not borrow "
+            "another field's novelty example."
+            if "unverified novelty" in (message or "").lower()
+            else (
+                "State one contribution sentence for THIS idea, then the enabling stack separately. "
+                "Say what is not novel. Do not borrow another field's novelty example."
+            )
         ),
         "datasets": (
-            "Name datasets that match THIS modality, with URLs, what each is good for, and "
-            "what the student must still collect. Do not list datasets from another field."
+            "Name datasets that match THIS modality, with URLs, and what each is good for. "
+            "Do not require new human collection unless the student asked to collect data. "
+            "Do not list datasets from another field."
         ),
         "methods": (
             "Recommend methods for THIS task, the simple baseline they must beat, and when "
@@ -1286,6 +1293,17 @@ def _normalize_student_markdown(text: str) -> str:
         return text if isinstance(text, str) else ""
 
     out = text.replace("\r\n", "\n").replace("\r", "\n")
+    protected: list[str] = []
+
+    def _protect_separator(match: re.Match[str]) -> str:
+        protected.append(match.group(0))
+        return f"@@RFSEP{len(protected) - 1}@@"
+
+    out = re.sub(
+        r"(?m)^\|(?:\s*:?-{3,}:?\s*\|)+\s*$",
+        _protect_separator,
+        out,
+    )
     # Ban common LaTeX that leaks into student replies.
     out = re.sub(r"\$\\le\s*\$", "≤", out)
     out = re.sub(r"\$\\ge\s*\$", "≥", out)
@@ -1328,6 +1346,10 @@ def _normalize_student_markdown(text: str) -> str:
         return line
 
     out = re.sub(r"^[^\n]*\|[^\n]*---[^\n]*\|[^\n]*$", _break_oneline_table, out, flags=re.M)
+    # Restore separators before blank-line repair. A placeholder is not a pipe
+    # row, so leaving it in place inserts a blank line before the first body row.
+    for index, line in enumerate(protected):
+        out = out.replace(f"@@RFSEP{index}@@", line)
     # Remove accidental blank lines inside a pipe-table block (GFM smash)
     out = re.sub(r"(\|[^\n]*\|)\n[ \t]*\n+(?=\|)", r"\1\n", out)
     # Ensure a blank line before a table that starts right after prose

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
+import urllib.error
+import urllib.request
 from typing import Any, Literal
 
 from .research_intent import ResearchIntent
@@ -64,8 +67,145 @@ def paper_passes_topic_gate(
     return False
 
 
+# Site phrases only. Bare "ear" is omitted so it cannot match inside "heart".
+_SITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("wrist", re.compile(r"\bwrist(?:[- ]worn)?\b")),
+    ("in-ear", re.compile(r"\bin[- ]ear\b|\bear[- ]?canal\b|\bearlobe\b")),
+    ("finger", re.compile(r"\bfinger(?:[- ]worn)?\b")),
+    ("chest", re.compile(r"\bchest\b")),
+    ("forehead", re.compile(r"\bforehead\b")),
+    ("ankle", re.compile(r"\bankle\b")),
+    ("arm", re.compile(r"\b(?:upper[- ]?)arm\b")),
+)
+
+
+def _sites(text: str) -> set[str]:
+    low = (text or "").lower()
+    return {name for name, pattern in _SITE_PATTERNS if pattern.search(low)}
+
+
+def _placement_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
+    """A paper whose title names a different measurement site is not direct."""
+    wanted = _sites(
+        " ".join(
+            [
+                intent.problem_statement or "",
+                " ".join(intent.search_terms),
+                " ".join(intent.sensors_or_technologies),
+            ]
+        )
+    )
+    if not wanted:
+        return False
+    # Use the title. An abstract aside about another site is not the paper's site.
+    found = _sites(str(paper.get("title") or ""))
+    if not found:
+        return False
+    return wanted.isdisjoint(found)
+
+
+_TARGET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("heart_rate", re.compile(r"heart[- ]rate|\bhr\b")),
+    ("blood_pressure", re.compile(r"blood[- ]pressure")),
+    ("respiration", re.compile(r"respiratory(?:[- ]rate)?|respiration|breathing")),
+    ("spo2", re.compile(r"\bspo2\b|oxygen saturation")),
+    ("temperature", re.compile(r"\btemperature\b")),
+    ("soil_moisture", re.compile(r"soil moisture|soil water")),
+    ("turbidity", re.compile(r"\bturbidity\b")),
+    ("ph", re.compile(r"\bph\b")),
+)
+
+
+_TARGET_STOP = frozenset(
+    """
+    the a an of and or for from with using during in on to by a low cost cheap
+    wearable wrist finger chest system method approach model sensor sensors probe
+    device data signal recordings recording accuracy estimation measurement
+    detection classification prediction monitoring analysis paper study
+    ppg ecg imu camera reflectance concentration mapping
+    rate error errors
+    """.split()
+)
+
+
+def _remember_target(found: set[str], phrase: str) -> None:
+    cleaned = re.sub(r"\s+", " ", (phrase or "").strip().lower())
+    cleaned = re.split(r"\b(?:from|with|using|during|for|in|on|rather|against|via|and)\b", cleaned)[0]
+    cleaned = re.sub(r"^(?:the|a|an|low-cost|cheap|wearable|wrist)\s+", "", cleaned).strip()
+    if not cleaned:
+        return
+    for name, pattern in _TARGET_PATTERNS:
+        if pattern.search(cleaned):
+            found.add(name)
+            return
+    words = [word for word in re.findall(r"[a-z0-9\-]{3,}", cleaned) if word not in _TARGET_STOP]
+    if not words:
+        return
+    found.add(words[-1])
+    if len(words) >= 2:
+        found.add(" ".join(words[-2:]))
+
+
+def research_targets(text: str) -> set[str]:
+    """Measurement targets named in the student's wording or a paper title.
+
+    Known phrases are normalized. Unfamiliar targets stay as the words the
+    source used. A contrasted alternative is not treated as the asked target.
+    """
+    low = (text or "").lower()
+    found: set[str] = set()
+    contrast = [
+        match.span()
+        for match in re.finditer(r"\b(?:rather than|instead of|as opposed to)\b[^,.?;]*", low)
+    ]
+
+    def contrasted(position: int) -> bool:
+        return any(start <= position < end for start, end in contrast)
+
+    for name, pattern in _TARGET_PATTERNS:
+        for match in pattern.finditer(low):
+            if not contrasted(match.start()):
+                found.add(name)
+    verb = (
+        r"(?:estimate|estimation of|predict|prediction of|measure|measurement of|"
+        r"detect|detection of|classify|classification of|monitor|quantify)"
+    )
+    for match in re.finditer(
+        rf"\b{verb}\s+(?:the\s+|a\s+|an\s+)?([a-z][a-z0-9\-]*(?:\s+[a-z][a-z0-9\-]*){{0,3}})",
+        low,
+    ):
+        if not contrasted(match.start(1)):
+            _remember_target(found, match.group(1))
+    for match in re.finditer(
+        r"\b([a-z][a-z0-9\-]*(?:\s+[a-z][a-z0-9\-]*){0,2})\s+"
+        r"(?:estimation|prediction|measurement|detection|classification|concentration)\b",
+        low,
+    ):
+        if not contrasted(match.start(1)):
+            _remember_target(found, match.group(1))
+    return found
+
+
+def _targets(text: str) -> set[str]:
+    return research_targets(text)
+
+
+def _target_mismatch(paper: dict[str, Any], intent: ResearchIntent) -> bool:
+    """A paper whose title names a different measurement target is not direct."""
+    intent_text = f"{intent.problem_statement} {intent.domain} {' '.join(intent.search_terms)}".lower()
+    wanted = research_targets(intent_text)
+    # A bare sensor name is not a measurement target. Do not assume heart rate.
+    if not wanted:
+        return False
+    # Use the title. An abstract aside about another target is not the paper's target.
+    found = research_targets(str(paper.get("title") or ""))
+    if not found:
+        return False
+    return wanted.isdisjoint(found)
+
+
 def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> RelevanceClass:
-    """Explainable label for audit logs — not a keep/drop rule by itself."""
+    """Label how closely a paper matches the student's measurement question."""
     blob = _tokens(f"{paper.get('title') or ''} {paper.get('abstract') or ''}")
     problem = _tokens(" ".join(intent.search_terms + [intent.problem_statement or ""]))
     methods = _tokens(" ".join(intent.methods_named + intent.sensors_or_technologies))
@@ -77,6 +217,13 @@ def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> Relevan
     method_hits = len(method_core & blob)
     if not paper_passes_topic_gate(paper, intent):
         return "irrelevant"
+    if _placement_mismatch(paper, intent) or _target_mismatch(paper, intent):
+        return "methodological" if method_hits or problem_hits else "background"
+    intent_text = f"{intent.problem_statement} {' '.join(intent.search_terms)}"
+    wanted = research_targets(intent_text)
+    found = research_targets(str(paper.get("title") or ""))
+    if wanted and found and not wanted.isdisjoint(found) and problem_hits >= 1:
+        return "direct"
     if problem_hits >= 2 and method_hits >= 1:
         return "direct"
     if method_hits >= 1 or problem_hits >= 2:
@@ -120,7 +267,57 @@ def has_usable_publication_metadata(paper: dict[str, Any]) -> bool:
     return has_stable_source_id(paper)
 
 
-def verify_paper(paper: dict[str, Any], intent: ResearchIntent) -> dict[str, Any]:
+_DOI_CACHE: dict[str, dict[str, Any] | None] = {}
+
+
+def resolve_doi(doi: str) -> dict[str, Any] | None:
+    """Resolve a DOI against Crossref. A failed lookup stays unresolved."""
+    key = normalize_doi(doi)
+    if not key or not re.match(r"^10\.\d{4,9}/\S+", key):
+        return None
+    if key in _DOI_CACHE:
+        return _DOI_CACHE[key]
+    request = urllib.request.Request(
+        f"https://api.crossref.org/works/{key}",
+        headers={"User-Agent": "ResearchFlow/1.0 (mailto:researchflow@local)"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=4) as resp:  # noqa: S310
+            payload = json.loads(resp.read().decode())
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        # A timeout is not a permanent miss. Leave the DOI unresolved and retry later.
+        return None
+    message = payload.get("message") or {}
+    title = ""
+    titles = message.get("title") or []
+    if titles:
+        title = str(titles[0])
+    year = None
+    issued = ((message.get("issued") or {}).get("date-parts") or [[]])[0]
+    if issued:
+        year = issued[0]
+    record = {"doi": key, "title": title, "year": year}
+    _DOI_CACHE[key] = record
+    return record
+
+
+def _titles_agree(left: str, right: str) -> bool:
+    def tokens(text: str) -> set[str]:
+        return {word for word in re.findall(r"[a-z0-9]{4,}", (text or "").lower())}
+
+    a, b = tokens(left), tokens(right)
+    if not a or not b:
+        return False
+    return len(a & b) >= min(3, len(a), len(b))
+
+
+def verify_paper(
+    paper: dict[str, Any],
+    intent: ResearchIntent,
+    *,
+    resolved_record: dict[str, Any] | None = None,
+    resolve: bool = False,
+) -> dict[str, Any]:
     """Attach verification fields. Preserve abstract and provider identifiers."""
     item = dict(paper)
     doi = normalize_doi(str(item.get("doi") or ""))
@@ -132,15 +329,41 @@ def verify_paper(paper: dict[str, Any], intent: ResearchIntent) -> dict[str, Any
     item["doi_verified"] = doi_ok
     item["topic_relevant"] = relevant
     item["relevance_class"] = classify_relevance(item, intent)
+    record = resolved_record
+    if record is None and resolve and doi_ok:
+        record = resolve_doi(doi)
+    if not doi_ok:
+        item["doi_resolution"] = "unresolved"
+    elif record:
+        title_ok = _titles_agree(str(item.get("title") or ""), str(record.get("title") or ""))
+        try:
+            year_ok = int(item.get("year") or 0) == int(record.get("year") or 0)
+        except (TypeError, ValueError):
+            year_ok = False
+        if title_ok and year_ok:
+            item["doi_resolution"] = "resolved"
+            item["resolved_year"] = record.get("year")
+            item["resolved_title"] = record.get("title")
+        else:
+            item["doi_resolution"] = "metadata_mismatch"
+            item["resolved_year"] = record.get("year")
+            item["resolved_title"] = record.get("title")
+    elif item.get("title") and item.get("year"):
+        item["doi_resolution"] = "metadata_matched"
+    else:
+        item["doi_resolution"] = "unresolved"
     item["source_id"] = doi or str(
         item.get("id") or item.get("openalex_id") or item.get("url") or item.get("title") or ""
     )
     item["provider"] = str(item.get("source") or item.get("provider") or "")
+    abstract_ok = bool(str(item.get("abstract") or "").strip())
     item["verification_status"] = (
-        "verified"
-        if doi_ok and relevant
-        else "topic_rejected"
+        "topic_rejected"
         if not relevant
+        else "abstract_available"
+        if doi_ok and abstract_ok
+        else "doi_syntax_ok"
+        if doi_ok
         else "doi_missing"
         if not source_ok
         else "partial"
@@ -165,15 +388,26 @@ def filter_verified_papers(
     kept: list[dict[str, Any]] = []
     seen: set[str] = set()
     for paper in papers:
+        prior_resolution = paper.get("doi_resolution")
+        prior_year = paper.get("resolved_year")
+        prior_title = paper.get("resolved_title")
         item = verify_paper(paper, intent)
+        if prior_resolution in {"resolved", "metadata_mismatch"}:
+            item["doi_resolution"] = prior_resolution
+            if prior_year is not None:
+                item["resolved_year"] = prior_year
+            if prior_title:
+                item["resolved_title"] = prior_title
         if not item.get("topic_relevant"):
             continue
         if not (has_stable_source_id(item) or has_usable_publication_metadata(item)):
             continue
-        key = normalize_doi(str(item.get("doi") or "")) or str(item.get("title") or "").lower()
-        if not key or key in seen:
+        doi_key = normalize_doi(str(item.get("doi") or ""))
+        title_key = re.sub(r"[^a-z0-9]+", " ", str(item.get("title") or "").lower()).strip()
+        keys = {part for part in (f"doi:{doi_key}" if doi_key else "", f"title:{title_key}" if title_key else "") if part}
+        if not keys or keys & seen:
             continue
-        seen.add(key)
+        seen.update(keys)
         kept.append(item)
     return kept
 

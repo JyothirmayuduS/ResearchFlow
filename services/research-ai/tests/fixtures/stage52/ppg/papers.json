@@ -1,0 +1,240 @@
+{
+  "10.1109/access.2026.3730182": {
+    "title": "Synthetic Multi-Delay NLMS for Single-Channel PPG: Motion Artifact Removal and rHRI-Based Heart Rate Estimation",
+    "doi": "10.1109/access.2026.3730182",
+    "year": 2026,
+    "authors": [
+      "Byungmu Kang",
+      "Joonsung Bae"
+    ],
+    "venue": "IEEE Access",
+    "cited_by_count": 0,
+    "abstract": "Accurate heart rate estimation from single-channel photoplethysmography (PPG) remains challenging in wearable settings because motion artifacts corrupt the pulsatile waveform. Multi-sensor fusion and deep learning approaches mitigate these artifacts but impose additional hardware cost or computational burden unsuitable for resource-constrained edge devices. This paper proposes SMD-NLMS, a lightweight, model-free, sensor-less framework for single-channel PPG-based heart rate estimation during ambulatory motion. A motion-related noise reference is synthesized directly from the input PPG by aggregating delayed replicas using a root-sum-of-squares (RSS) operation, and this intrinsic reference drives a normalized least mean squares (NLMS) adaptive filter to suppress artifacts without auxiliary inertial sensors, and substituting a physical tri-axial accelerometer for it changes the primary-set error by less than 0.3 bpm. Heart rate tracking is stabilized by a maximal rate of heart rate increase (rHRI)-derived bounded search corridor (±18 bpm) integrated into spectral peak selection, enforcing physiological plausibility without post-smoothing latency. On the IEEE Signal Processing Cup 2015 dataset (22 subjects), SMD-NLMS achieves a mean absolute error (MAE) of 2.43 beats per minute on the 20-subject primary evaluation set—with the full 22-subject MAE of 3.35 bpm also reported for transparency—using approximately 130 multiply-accumulate operations per sample and a sub-kilobyte memory footprint, establishing an accuracy baseline for model-free, sensor-less single-channel PPG estimation while offering substantially lower computational cost and hardware complexity compared with multi-sensor and deep learning alternatives. Transferred without re-tuning to PPG-DaLiA’s daily-living recordings, the same configuration yields 16.55 bpm, bounding the validated envelope to structured, quasi-periodic exercise.",
+    "url": "https://doi.org/10.1109/access.2026.3730182",
+    "source": "openalex",
+    "fixture_role": "direct_overlap"
+  },
+  "10.1007/s11517-018-1909-x": {
+    "title": "SPECMAR: fast heart rate estimation from PPG signal using a modified spectral subtraction scheme with composite motion artifacts reference generation",
+    "doi": "10.1007/s11517-018-1909-x",
+    "year": 2018,
+    "authors": [
+      "Mohammad Tariqul Islam",
+      "Sk. Tanvir Ahmed",
+      "Celia Shahnaz",
+      "Shaikh Anowarul Fattah"
+    ],
+    "venue": "Medical & Biological Engineering & Computing",
+    "cited_by_count": 33,
+    "abstract": "The task of heart rate estimation using photoplethysmographic (PPG) signal is challenging due to the presence of various motion artifacts in the recorded signals. In this paper, a fast algorithm for heart rate estimation based on modified SPEctral subtraction scheme utilizing Composite Motion Artifacts Reference generation (SPECMAR) is proposed using two-channel PPG and three-axis accelerometer signals. First, the preliminary noise reduction is obtained by filtering unwanted frequency components from the recorded signals. Next, a composite motion artifacts reference generation method is developed to be employed in the proposed SPECMAR algorithm for motion artifacts reduction. The heart rate is then computed from the noise and motion artifacts reduced PPG signal. Finally, a heart rate tracking algorithm is proposed considering neighboring estimates. The performance of the SPECMAR algorithm has been tested on publicly available PPG database. The average heart rate estimation error is found to be 2.09 BPM on 23 recordings. The Pearson correlation is 0.9907. Due to low computational complexity, the method is faster than the comparing methods. The low estimation error, smooth and fast heart rate tracking makes SPECMAR an ideal choice to be implemented in wearable devices.",
+    "url": "https://doi.org/10.1007/s11517-018-1909-x",
+    "source": "openalex",
+    "abstract_source": "europepmc",
+    "year_note": "OpenAlex year 2018; Europe PMC year 2019. Year must be reconciled, not guessed.",
+    "fixture_role": "direct_overlap_spectral"
+  },
+  "10.1109/jbhi.2025.3580474": {
+    "title": "Replacing Attention With Modality-Wise Convolution for Energy-Efficient PPG-Based Heart Rate Estimation Using Knowledge Distillation",
+    "doi": "10.1109/jbhi.2025.3580474",
+    "year": 2025,
+    "authors": [
+      "Panagiotis Kasnesis",
+      "Lazaros Toumanidis",
+      "Daniele Jahier Pagliari",
+      "Alessio Burrello"
+    ],
+    "venue": "IEEE Journal of Biomedical and Health Informatics",
+    "cited_by_count": 10,
+    "abstract": "Continuous monitoring of Hearth Rate (HR) based on photoplethysmography (PPG) sensors is an essential capability of nearly all wrist-worn devices. However, arm movements lead to the creation of Motion Artifacts (MA), affecting the accuracy of HR tracking using PPG sensors. This problem is commonly tackled by exploiting the recorded accelerometer data to correlate them with the PPG signal and eventually clean it. Thus, automatic fusion techniques based on Deep Learning (DL) algorithms have been proposed, but they are considered too large and complex to be deployed on wearable devices. The current work presents a novel and lightweight DL architecture, PULSE, improving sensor fusion by applying a multi-head cross-attention layer to the extracted temporal features. Moreover, we propose a relation-based knowledge distillation mechanism to pass PULSE's knowledge to a student network that uses modality-wise convolutions to replace the attention module and mimic the teacher's performance with 5× fewer parameters. The teacher and student are evaluated on two datasets: a) PPG-DaLiA the most extensive available dataset, with PULSE achieving close performance to the best state-of-the-art model, and b) WESAD with PULSE reducing the mean absolute error by 22.6%. The student model is further compressed using post-training quantization and deployed on two commercial-off-the-shelf microcontrollers, demonstrating its suitability for real-time execution, having a close-to-state-of-the-art MAE of 4.81 BPM (+0.40 BPM) on the PPG-DaLiA, but a 10.9× lower memory footprint of 37.9 kB, and consuming 45.9× lower energy (0.577 mJ).",
+    "url": "https://doi.org/10.1109/jbhi.2025.3580474",
+    "source": "openalex",
+    "fixture_role": "direct"
+  },
+  "10.1109/jbhi.2025.3561323": {
+    "title": "Weighted Iterative Complex Demodulation for High-Resolution Instantaneous Frequencies in Low-Frequency PPG Signals From Wearable Devices",
+    "doi": "10.1109/jbhi.2025.3561323",
+    "year": 2025,
+    "authors": [
+      "Seung‐Seok Lee",
+      "So‐Young Lee",
+      "Woocheol Jang",
+      "Jina Kim",
+      "Dong Keon Yon",
+      "Jinseok Lee"
+    ],
+    "venue": "IEEE Journal of Biomedical and Health Informatics",
+    "cited_by_count": 5,
+    "abstract": "In this study, we present the development and validation of an advanced signal processing algorithm, weighted iterative time-frequency complex demodulation (wi-TFCD), designed to enhance noise suppression and improve time-frequency resolution in low-frequency physiological signals. We evaluate wi-TFCD against traditional methods such as short-time Fourier transform (STFT), variable frequency complex demodulation (VFCDM), and the baseline iterative TFCD (i-TFCD), using both synthetic chirp signals contaminated with additive Gaussian white noise and real-world photoplethysmography (PPG) signals recorded during exercise. The results demonstrate that wi-TFCD consistently outperforms the other methods, achieving the lowest Rényi entropy and the highest Stanković concentration, which correspond to improved spectral compactness and clarity. For a sinusoidal chirp signal, wi-TFCD achieves a Rényi entropy that is 1.29 times lower than VFCDM and 1.27 times lower than i-TFCD, a Stanković concentration 3.62 times higher than VFCDM and 3.01 times higher than i-TFCD, and a mean square error (MSE) that is 1.29 times lower than VFCDM and 1.11 times lower than i-TFCD, demonstrating superior resolution and robustness under noise. In PPG-based heart rate (HR) estimation across 55 subjects, wi-TFCD achieves a mean absolute error (MAE) of 4.99 bpm, compared to 5.19 bpm for i-TFCD and 5.42 bpm for VFCDM. These findings confirm that wi-TFCD provides more precise signal representation and robust physiological monitoring, making it a promising tool for wearable health applications where motion artifacts and noise are prevalent.",
+    "url": "https://doi.org/10.1109/jbhi.2025.3561323",
+    "source": "openalex",
+    "fixture_role": "direct"
+  },
+  "10.1109/percom56429.2023.10099317": {
+    "title": "hEARt: Motion-resilient Heart Rate Monitoring with In-ear Microphones",
+    "doi": "10.1109/percom56429.2023.10099317",
+    "year": 2023,
+    "authors": [
+      "Kayla-Jade Butkow",
+      "Ting Dang",
+      "Andrea Ferlini",
+      "Dong Ma",
+      "Cecilia Mascolo"
+    ],
+    "venue": "IEEE International Conference on Pervasive Computing and Communications",
+    "cited_by_count": 86,
+    "abstract": "With the soaring adoption of in-ear wearables, the research community has started investigating suitable in-ear heart rate (HR) detection systems. HR is a key physiological marker of cardiovascular health and physical fitness. Continuous and reliable HR monitoring with wearable devices has therefore gained increasing attention in recent years. Existing HR detection systems in wearables mainly rely on photoplethysmography (PPG) sensors, however, these are notorious for poor performance in the presence of human motion. In this work, leveraging the occlusion effect that enhances low-frequency bone-conducted sounds in the ear canal, we investigate for the first time in-ear audio-based motion-resilient HR monitoring. We first collected HR-induced sounds in the ear canal leveraging an in-ear microphone under stationary and three different activities (i.e., walking, running, and speaking). Then, we devised a novel deep learning based motion artefact (MA) mitigation framework to denoise the in-ear audio signals, followed by an HR estimation algorithm to extract HR. With data collected from 20 subjects over four activities, we demonstrate that hEARt, our end-to-end approach, achieves a mean absolute error (MAE) of 3.02 $\\pm\\ \\boldsymbol{ 2.97}$ BPM, 8.12 $\\pm\\ \\boldsymbol{6.74}$ BPM, 11.23 $\\pm\\ \\boldsymbol{9.20}$ BPM and 9.39 $\\pm\\ \\boldsymbol{6.97}$ BPM for stationary, walking, running and speaking, respectively, opening the door to a new non-invasive and affordable HR monitoring with usable performance for daily activities. Not only does hEARt outperform previous in-ear HR monitoring work, but it outperforms reported in-ear PPG performance.",
+    "url": "https://doi.org/10.1109/percom56429.2023.10099317",
+    "source": "openalex",
+    "fixture_role": "methodological_or_background"
+  },
+  "10.3390/s22249955": {
+    "title": "Dual Wavelength Photoplethysmography Framework for Heart Rate Calculation",
+    "doi": "10.3390/s22249955",
+    "year": 2022,
+    "authors": [
+      "Ludvik Alkhoury",
+      "Jiwon Choi",
+      "Vishnu Deep Chandran",
+      "Gabriela B. De Carvalho",
+      "Saikat Pal",
+      "Moshe Kam"
+    ],
+    "venue": "Sensors",
+    "cited_by_count": 6,
+    "abstract": "The quality of heart rate (HR) measurements extracted from human photoplethysmography (PPG) signals are known to deteriorate under appreciable human motion. Auxiliary signals, such as accelerometer readings, are usually employed to detect and suppress motion artifacts. A 2019 study by Yifan Zhang and his coinvestigatorsused the noise components extracted from an infrared PPG signal to denoise a green PPG signal from which HR was extracted. Until now, this approach was only tested on \"micro-motion\" such as finger tapping. In this study, we extend this technique to allow accurate calculation of HR under high-intensity full-body repetitive \"macro-motion\". Our Dual Wavelength (DWL) framework was tested on PPG data collected from 14 human participants while running on a treadmill. The DWL method showed the following attributes: (1) it performed well under high-intensity full-body repetitive \"macro-motion\", exhibiting high accuracy in the presence of motion artifacts (as compared to the leading accelerometer-dependent HR calculation techniques TROIKA and JOSS); (2) it used only PPG signals; auxiliary signals such as accelerometer signals were not needed; and (3) it was computationally efficient, hence implementable in wearable devices. DWL yielded a Mean Absolute Error (MAE) of 1.22|0.57 BPM, Mean Absolute Error Percentage (MAEP) of 0.95|0.38%, and performance index (PI) (which is the frequency, in percent, of obtaining an HR estimate that is within ±5 BPM of the HR ground truth) of 95.88|4.9%. Moreover, DWL yielded a short computation period of 3.0|0.3 s to process a 360-second-long run.",
+    "url": "https://doi.org/10.3390/s22249955",
+    "source": "openalex",
+    "fixture_role": "methodological"
+  },
+  "10.1002/advs.76775": {
+    "title": "Soft, Multi‐Wavelength Photoplethysmography Enables Reliable Neonatal Blood Pressure Monitoring Via Error Stratification",
+    "doi": "10.1002/advs.76775",
+    "year": 2026,
+    "authors": [
+      "Wenqi Shi",
+      "Lanlan Mi",
+      "Jia‐Rong Chen",
+      "Biao Liu",
+      "Min Wang",
+      "Zisheng Dai"
+    ],
+    "venue": "Advanced Science",
+    "cited_by_count": 1,
+    "abstract": "Continuous noninvasive blood pressure monitoring is important for neonatal hemodynamic management. However, cuffless photoplethysmography (PPG) is still difficult to use clinically because acquisition-related errors and their effects on blood pressure estimation are not well understood. Most studies report only overall error, which can hide error patterns under different signal-quality and motion conditions. Here, we developed a soft multi-wavelength wearable that combines reflective and transmissive optical paths to record complementary PPG signals. We also built NEO-BP, a prospective clinical dataset containing synchronized multi-wavelength PPG and invasive arterial blood pressure waveforms from 42 neonates. In a held-out segment-level test set without excluding samples based on signal quality (n = 9378), the green-red-infrared (G+R+IR) model achieved mean absolute errors of 9.67 mmHg for systolic blood pressure and 6.17 mmHg for diastolic blood pressure. Using this dataset, we established a retrospective descriptive subgroup error profile by stratifying estimation deviations across measurable acquisition and physiological conditions. Estimation errors increased under lower signal quality and stronger motion. These results identify error-prone acquisition states, support quality-aware interpretation of segment-level cuffless blood pressure estimates, and provide a basis for future models that estimate the error risk of individual readings.",
+    "url": "https://doi.org/10.1002/advs.76775",
+    "source": "openalex",
+    "fixture_role": "background_out_of_scope"
+  },
+  "10.3390/bios16060306": {
+    "title": "Respiratory Monitoring in Motion: An Overview of Wearable Methods and Algorithmic Approaches for Reliable Assessment",
+    "doi": "10.3390/bios16060306",
+    "year": 2026,
+    "authors": [
+      "Michal Pečík",
+      "Erik Vavrinský",
+      "Diana Vitazkova",
+      "Helena Kosnacova",
+      "Juraj Nevřela",
+      "Erik Foltan"
+    ],
+    "venue": "Biosensors",
+    "cited_by_count": 5,
+    "abstract": "Advances in wearable device and sensor technologies progressively shift respiratory monitoring from the clinical setting to real-world conditions. This rapidly developing field allows for more accurate diagnostics. However, reliable monitoring during dynamic activities remains challenging due to artifacts caused by movement, postural changes, electrode drift, and variability in breathing patterns. Therefore, this review focuses on wearable methodologies capable of determining respiratory rate and potentially tidal volume during strenuous physical activities. Direct sensing approaches, including chest and abdominal belts, bioimpedance principles, and inertial sensing units, are complemented by indirect methods derived from ECG and PPG signals. Hybrid systems, which are also discussed, represent a very promising approach. Special attention is paid to signal processing, machine learning, and multimodal sensor fusion algorithms that improve robustness and reliability. By systematically analyzing hardware and software combinations, validation protocols, and current limitations, this article identifies emerging trends in adaptive respiratory monitoring. This review aims to guide the development of next-generation wearable systems.",
+    "url": "https://doi.org/10.3390/bios16060306",
+    "source": "openalex",
+    "fixture_role": "background_out_of_scope"
+  },
+  "10.1145/3810216": {
+    "title": "PPG-Sport: A Dataset for Reliable Heart Rate Monitoring from Wrist PPG Under Dynamic Sports Conditions",
+    "doi": "10.1145/3810216",
+    "year": 2026,
+    "authors": [
+      "Changshuo Hu",
+      "Huy Pham",
+      "Yiming Zhang",
+      "Guanru Yan",
+      "Xiao Ma",
+      "Yuezhong Wu"
+    ],
+    "venue": "Proceedings of the ACM on Interactive, Mobile, Wearable and Ubiquitous Technologies",
+    "cited_by_count": 4,
+    "abstract": "Photoplethysmography (PPG) has become a cornerstone of physiological sensing in wearable devices, enabling non-invasive monitoring of heart rate and related biomarkers. However, its reliability deteriorates sharply under dynamic, high-intensity, or non-periodic motions such as those in sports, where existing datasets fail to capture realistic wrist dynamics. To address this gap, we introduce PPG-Sport, the first large-scale dataset designed for heart rate monitoring from wrist-worn PPG under real sports conditions. The PPG-Sport dataset includes synchronized PPG, inertial measurement unit (IMU), and electrocardiography (ECG) recordings from both wrists of 30 participants across six representative activities: stationary, walking, running, badminton, table tennis, and basketball, amounting to 48 hours of multimodal data. PPG-Sport uniquely captures three critical properties absent in prior datasets: (1) non-periodicity, reflecting irregular and broadband motion patterns; (2) high intensity, with frequent, large-magnitude accelerations; and (3) bilateral asymmetry, caused by distinct functional roles of the dominant and non-dominant hands during sports. We further establish a deep-learning-based benchmark that combines both temporal and spectral representations of PPG and IMU signals to evaluate heart rate estimation performance. Experimental results show that models trained only on conventional periodic activities fail drastically in sports scenarios. Although incorporating sports data mitigates the degradation, significant errors remain. These findings highlight PPG-Sport as an essential and challenging benchmark for developing motion-robust physiological sensing algorithms during sports activities. Dataset and benchmark code are available at: https://github.com/LaserHu/PPG-Sport.",
+    "url": "https://doi.org/10.1145/3810216",
+    "source": "openalex",
+    "fixture_role": "direct"
+  },
+  "10.1109/tbme.2017.2676243": {
+    "title": "Accurate Heart Rate Monitoring During Physical Exercises Using PPG",
+    "doi": "10.1109/tbme.2017.2676243",
+    "year": 2017,
+    "authors": [
+      "Andriy Temko"
+    ],
+    "venue": "IEEE Transactions on Biomedical Engineering",
+    "cited_by_count": 351,
+    "abstract": "OBJECTIVE: The challenging task of heart rate (HR) estimation from the photoplethysmographic (PPG) signal, during intensive physical exercises, is tackled in this paper. METHODS: The study presents a detailed analysis of a novel algorithm (WFPV) that exploits a Wiener filter to attenuate the motion artifacts, a phase vocoder to refine the HR estimate and user-adaptive post-processing to track the subject physiology. Additionally, an offline version of the HR estimation algorithm that uses Viterbi decoding is designed for scenarios that do not require online HR monitoring (WFPV+VD). The performance of the HR estimation systems is rigorously compared with existing algorithms on the publically available database of 23 PPG recordings. RESULTS: On the whole dataset of 23 PPG recordings, the algorithms result in average absolute errors of 1.97 and 1.37 BPM in the online and offline modes, respectively. On the test dataset of 10 PPG recordings which were most corrupted with motion artifacts, WFPV has an error of 2.95 BPM on its own and 2.32 BPM in an ensemble with two existing algorithms. CONCLUSION: The error rate is significantly reduced when compared with the state-of-the art PPG-based HR estimation methods. SIGNIFICANCE: The proposed system is shown to be accurate in the presence of strong motion artifacts and in contrast to existing alternatives has very few free parameters to tune. The algorithm has a low computational cost and can be used for fitness tracking and health monitoring in wearable devices. The MATLAB implementation of the algorithm is provided online.",
+    "url": "https://doi.org/10.1109/tbme.2017.2676243",
+    "source": "openalex",
+    "fixture_role": "direct"
+  },
+  "10.1109/tim.2025.3606047": {
+    "title": "Heart Rate and HRV Estimation Using PPG Based on Superlet Transform and LSTM Network",
+    "doi": "10.1109/tim.2025.3606047",
+    "year": 2025,
+    "authors": [
+      "Alisha Gupta",
+      "Suresh R. Devasahayam",
+      "Badri Narayan Subudhi"
+    ],
+    "venue": "IEEE Transactions on Instrumentation and Measurement",
+    "cited_by_count": 5,
+    "abstract": "Photoplethysmography (PPG) is a widely used, non-invasive method for monitoring cardiovascular parameters in wearable devices. However, wrist-based PPG signals are often affected by motion artifacts and poor sensor contact, which can compromise heart rate (HR) estimation accuracy. This paper presents a novel algorithm that combines deep learning and spectro-temporal analysis to enhance HR estimation and heart rate variability (HRV) assessment from PPG signals. A Long Short-Term Memory (LSTM) network is employed to model temporal patterns in preprocessed signals, followed by spectral analysis to extract HR-relevant features. The method is evaluated on a custom dataset collected from 15 subjects under six motion conditions, including walking, climbing stairs, and hand movements. Experimental results show that the proposed approach achieves a mean absolute error (MAE) of 0.93 bpm, outperforming existing state-of-the-art methods with improvements ranging from 7.92% to 66.06% in MAE across all subjects. The method demonstrates consistently low absolute errors in diverse motion scenarios, with a minimum AE of 0.15 bpm, indicating high precision in HR estimation. Additionally, the proposed method aligns closely with ground truth in all HRV metrics, with an IBI mean difference of 0.051 s, SDNN difference of 0.063 s, and RMSSD difference of 0.127 s. In the frequency domain, LF and HF power differ by 0.01 normalized units (n.u.) each, while the LF/HF ratio differs by 0.13. Nonlinear measures also show close alignment, with approximate entropy (ApEn) and detrended fluctuation analysis (DFA) differing by just 0.031 and 0.07 , respectively. These findings highlight the method’s robustness in capturing both linear and nonlinear HRV characteristics and its effectiveness in improving the reliability of wearable PPG monitoring in real-world scenarios.",
+    "url": "https://doi.org/10.1109/tim.2025.3606047",
+    "source": "openalex",
+    "fixture_role": "direct"
+  },
+  "10.54392/bsr2613": {
+    "title": "Motion-Robust Heart-Rate Estimation from Wrist Photoplethysmography and Tri-Axial Acceleration: A Participant-Independent Evaluation on the PPG-DaLiA Dataset",
+    "doi": "10.54392/bsr2613",
+    "year": 2026,
+    "authors": [
+      "R. Kishore Kanna"
+    ],
+    "venue": "Bulletin of Scientific Research",
+    "cited_by_count": 0,
+    "abstract": "Continuous heart-rate (HR) monitoring from wrist-worn photoplethysmography (PPG) is central to consumer and clinical wearable devices, yet motion artefact remains the principal obstacle to reliable estimation during daily activity. This study develops and rigorously evaluates a motion-aware, feature-based machine-learning pipeline for HR estimation from synchronised wrist PPG and tri-axial accelerometry, using the publicly available PPG-DaLiA dataset (15 participants, Empatica E4 wrist sensor, ECG-derived reference HR). Eight-second, two-second-shifted windows were constructed from the deposited signals (64,697 windows retained), and eighteen spectral and time-domain descriptors were extracted from the PPG and acceleration-magnitude spectra. Three regression models (ridge regression, Extra-Trees, histogram-based gradient boosting) were compared under five-fold, participant-grouped cross-validation restricted to a development partition of ten participants, the Extra-Trees regressor was selected by out-of-fold participant-macro mean absolute error (MAE) and frozen before any exposure to the five held-out test participants. On the untouched test partition, the frozen model achieved an MAE of 14.12 bpm (95% participant-clustered bootstrap CI, reported in-text) against a deterministic spectral-peak baseline's MAE of 24.61 bpm, a mean improvement of 10.49 bpm (95% CI −18.41 to −4.02), with concordance correlation coefficient (CCC) of 0.567 versus 0.193 for the baseline. Permutation importance identified the dominant PPG spectral peak frequency, secondary PPG peak, and PPG spectral entropy as the leading predictors. An exploratory one-dimensional convolutional neural network (CNN), trained only for comparison and never permitted to replace the frozen classical model, achieved a lower test MAE of 10.93 bpm, suggesting head-room for representation-learning approaches while confirming that the engineered-feature pipeline provides a robust, computationally inexpensive, and fully auditable alternative. All modelling decisions were made without access to the test partition, and a leakage audit confirmed no participant overlap between partitions. These results quantify, with participant-independent rigour and calibrated uncertainty, the accuracy achievable by classical ensemble learning on engineered spectral features for wrist-PPG heart-rate estimation, and they identify motion artefact — rather than model capacity — as the primary remaining source of error.",
+    "url": "https://doi.org/10.54392/bsr2613",
+    "source": "openalex",
+    "fixture_role": "direct"
+  },
+  "10.83056/mmu.32483298": {
+    "title": "Wearable multi-wavelength photoplethysmography deep learning heart rate estimation",
+    "doi": "10.83056/mmu.32483298",
+    "year": 2026,
+    "authors": [
+      "Daniel Ray"
+    ],
+    "venue": "e-space (Manchester Metropolitan University)",
+    "cited_by_count": 1,
+    "abstract": "Wrist-worn photoplethysmography (PPG) has become a popular method for continuous and remote heart rate monitoring, but single-wavelength PPG faces limitations in accuracy, robustness, and generalisability. This study explores multi-wavelength PPG sensing to enhance heart rate estimation accuracy, robustness, and fairness across diverse populations, particularly for healthcare applications. A novel dataset comprising 26,442 samples from 20 participants with diverse skin types (Fitzpatrick I-VI) and varying heart rates and motion types was introduced, including blue, green, red, and infrared PPG wavelengths. Additionally, an uncertaintyaware deep learning method was developed for wrist-worn PPG heart rate estimation, optimised for single- and multi-wavelength PPG, using sensor fusion and LOSO crossvalidation. The pilot study analysed the impact of skin melanin, biological sex, and wavelength on PPG heart rate estimation. The blue-green-red-IR combination proved most effective. Significant differences in error distributions across wavelengths were observed for skin melanin and biological sex. High melanin content was associated with higher MAE (8.4 ± 2.1 BPM) compared to low melanin (6.1 ± 2.2 BPM). An uncertainty-aware postprocessing method demonstrated competitive performance, mitigating the effects of skin melanin content by equalising the MAE to 3.3 ± 0.9 BPM for high melanin and 3.3 ± 1.3 BPM for low melanin. The method recorded lowest MAE values on three existing single-wavelength datasets—1.3 ± 0.6 BPM on IEEE Train, 1.2 ± 0.4 BPM on BAMI 2, and 2.5 ± 0.9 BPM on PPG DaLiA-compared to existing deep learning methods. For the newly collected multi-wavelength dataset, the method achieved a MAE of 3.3 ± 1.1 BPM. The pilot study improved reliability through selective rejection of uncertain samples, despite lower retention rates. By investigating multi-wavelength PPG and introducing reliability indicators, this research aims to enhance accuracy and reliability of wristworn PPG heart rate monitoring across diverse populations, addressing disparities and improving healthcare applicability. These findings lay groundwork for further research advancing more inclusive and reliable wrist-worn PPG heart rate estimation methods.",
+    "url": "https://doi.org/10.83056/mmu.32483298",
+    "source": "openalex",
+    "fixture_role": "direct"
+  },
+  "arxiv:2607.18818": {
+    "title": "CITRUS: Candidate Inference and Temporal-tracking for Reliable, Unobtrusive Sensing of Wearable Heart Rate under Motion",
+    "doi": "",
+    "year": 2026,
+    "authors": [
+      "Unknown"
+    ],
+    "venue": "arXiv",
+    "cited_by_count": 0,
+    "abstract": "Wearable photoplethysmography (PPG) provides continuous heart-rate measurements, but its accuracy degrades under motion. In the ring-platform benchmark, the best supervised baseline reaches 5.33 BPM mean absolute error (MAE) on the overall heart-rate task. In the motion-focused ring-only audit, a supervised LSTM baseline reaches $14.39 \\pm 0.47$ BPM MAE on motion windows, and simple smoothing and ACC priors reduce this only to $13.00 \\pm 0.41$ BPM. This thesis addresses motion-corrupted HR estimation through three connected stages: candidate-frequency identification, temporal decoding, and reliability-aware reporting. The study first evaluates two wearable PPG ring variants against clinical references for heart rate, respiration, SpO$_2$, and blood pressure in 54 participants. The proposed system then uses two layers. The estimation layer converts each window into approximately 140 frequency candidates, scores candidates using agreement among independent estimators, and applies causal Viterbi decoding with a physiological transition penalty. The reporting layer estimates reliability and applies a learned accept/hold/reject policy. Reporting only the most-confident 50% of motion windows reduces motion MAE from 10.8 to 6.2 BPM. The heart-rate estimator uses fewer than 100k parameters and runs within a microcontroller-class compute budget. Additional PPG-DaLiA experiments evaluate the same candidate-selection and temporal-decoding estimator on an independent wrist-BVP cohort.",
+    "url": "https://arxiv.org/abs/2607.18818",
+    "id": "2607.18818",
+    "source": "arxiv",
+    "abstract_source": "arxiv",
+    "fixture_role": "direct"
+  }
+}

@@ -22,6 +22,7 @@ MIGRATIONS = [
     ROOT / "supabase/migrations/20261222000003_stage4_rls_isolation.sql",
     ROOT / "supabase/migrations/20261222000004_stage4_function_grants.sql",
     ROOT / "supabase/migrations/20261223000005_research_context.sql",
+    ROOT / "supabase/migrations/20261223000006_research_context_grants.sql",
 ]
 DB_NAME = os.environ.get("RF_RLS_TEST_DB", "researchflow_rls_test")
 PROTECTED_TABLES = [
@@ -182,6 +183,8 @@ def bootstrap() -> None:
         REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon;
         """
     )
+    # The harness grant above is broader than the hosted context-table grants.
+    psql_file(ROOT / "supabase/migrations/20261223000006_research_context_grants.sql")
 
 
 def as_user(user_id: str, sql: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -603,6 +606,19 @@ def main() -> int:
         f"SELECT count(*) FROM public.research_contexts WHERE project_id = '{project_id}';",
     )
     expect(scalar(member_context) == "1", "Authorized project member reads research context")
+
+    truncate_priv = psql(
+        """
+        SELECT has_table_privilege('authenticated', 'public.research_contexts', 'TRUNCATE')
+            OR has_table_privilege('authenticated', 'public.research_context_versions', 'TRUNCATE')
+            OR has_table_privilege('authenticated', 'public.research_context_versions', 'DELETE')
+            OR has_table_privilege('authenticated', 'public.research_context_versions', 'UPDATE');
+        """
+    )
+    expect(
+        scalar(truncate_priv) == "f",
+        "Authenticated role cannot truncate context tables or rewrite version history",
+    )
 
     print("All two-user isolation tests passed.")
     return 0

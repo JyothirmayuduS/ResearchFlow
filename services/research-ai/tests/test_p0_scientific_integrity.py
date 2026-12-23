@@ -133,6 +133,28 @@ class P0ScientificIntegrityTests(unittest.TestCase):
         self.assertNotIn("year 12 students", cleaned.lower())
         self.assertIn("Student Adaptation Levels", cleaned)
 
+    def test_catches_unsupported_published_decimal_metrics(self) -> None:
+        ev = EvidencePackage(retrieval_executed=True, papers=[])
+        bad = "| MFCC + SVM | Precision ≈ 0.80, Recall ≈ 0.75 |\n| ResNet-50 | F1 ≈ 0.89 |"
+        issues, checks = run_scientific_reasoning_checks(bad, ev)
+        self.assertFalse(checks["published_numeric_grounding"])
+        self.assertIn("unsupported_published_metric", {i["code"] for i in issues})
+
+    def test_whale_prompt_excludes_hardware_constraints_from_search_queries(self) -> None:
+        from app.retrieval_intelligence import build_scientific_queries
+
+        msg = (
+            "Compare published methods for underwater acoustic whale vocalization detection, "
+            "including datasets, evaluation metrics, limitations, and a realistic baseline "
+            "I can run on an 8 GB RAM laptop in 4 weeks."
+        )
+        plan = build_deterministic_plan(msg, raw_idea=msg)
+        queries = " ".join(build_scientific_queries(plan)).lower().split()
+        for tok in ("underwater", "acoustic", "whale", "vocalization"):
+            self.assertIn(tok, queries)
+        for noise in ("laptop", "ram", "gb", "realistic", "published"):
+            self.assertNotIn(noise, queries)
+
     def test_weaker_fallback_model_cannot_bypass_integrity_gate(self) -> None:
         """Even if a weak fallback model hallucinates on the live path, P0 gates catch & sanitize it."""
         get_router().reset()

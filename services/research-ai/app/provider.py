@@ -2451,6 +2451,16 @@ def _run_with_validate(
         return fixture_fn()
 
 
+ADAPTIVE_CHAT_SCHEMA = (
+    'Shape: {"status":"ok","evidence_refs":[],"warnings":[string],"confidence":0-1,'
+    '"output":{"reply":string}} . '
+    "Respond with a single valid JSON object. "
+    "reply must be clean GitHub-flavored markdown adapted to the user's actual request "
+    "(contiguous pipe tables without blank lines between rows when comparing options). "
+    "Cite ONLY retrieved verified papers/DOIs; never invent metrics, datasets, or DOIs. "
+    "If no verified papers were retrieved, state that clearly instead of inventing reported numbers."
+)
+
 CHAT_SCHEMA = (
     'Shape: {"status":"ok","evidence_refs":[],"warnings":[string],"confidence":0-1,'
     '"output":{"reply":string}} . '
@@ -3061,7 +3071,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
                     plan.model_tier,
                     sys_prompt,
                     usr_prompt,
-                    CHAT_SCHEMA,
+                    ADAPTIVE_CHAT_SCHEMA,
                 )
                 gen_provider = PROVIDER_SPECS[gen_provider_id].label
                 orch_label = f"universal:{plan.model_tier}"
@@ -3126,7 +3136,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
                     plan.model_tier,
                     sys_p,
                     usr_p,
-                    CHAT_SCHEMA,
+                    ADAPTIVE_CHAT_SCHEMA,
                     timeout_cap=35.0,
                 )
                 if isinstance(raw_r, dict) and isinstance(raw_r.get("output"), dict):

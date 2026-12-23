@@ -195,6 +195,7 @@ META_DISCOURSE_WORDS: frozenset[str] = frozenset(
     limitation limitations finding findings evidence compatible compatibility
     previously earlier original originally following each every between among
     one two three four five six seven eight nine ten
+    realistic practical minimal simple basic laptop desktop pc ram vram gb mb tb
     """.split()
 )
 

@@ -86,6 +86,11 @@ _BASELINE_OR_PUBLISHED_PCT_RE = re.compile(
     r"|(?:~(?P<tilde_val>\d+(?:\.\d+)?)\s*%\s*(?:to\s*~?\d+(?:\.\d+)?\s*%)?\s*(?:accuracy|f1|recall|precision|auc)?)",
     re.I,
 )
+_UNGROUNDED_DECIMAL_METRIC_RE = re.compile(
+    r"\b(?:precision|recall|f1(?:-score)?|roc[- ]?auc|pr[- ]?auc|auroc|auprc|r2|r²|rmse|mae|mape)\s*"
+    r"(?:of|at|around|is|was|=|:|~|≈)+\s*(?P<dval>0?\.\d{2,4}|\d+\.\d{1,4})\b",
+    re.I,
+)
 _HYPOTHETICAL_MARKER_RE = re.compile(
     r"\b(?:hypothes|target|example|illustrative|placeholder|rough|if you|for instance|e\.g\.|goal|aim\s+for|aspirational|unverified|coaching\s+target)\b",
     re.I,
@@ -359,9 +364,7 @@ def run_scientific_reasoning_checks(
     for m in _BASELINE_OR_PUBLISHED_PCT_RE.finditer(text):
         raw_num = m.group("val") or m.group("tilde_val") or ""
         nv = _normalize_num(raw_num)
-        if not nv:
-            continue
-        if nv in allowed_values:
+        if not nv or nv in allowed_values:
             continue
         left = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start()))
         right_candidates = [idx for idx in (text.find(".", m.end()), text.find("\n", m.end())) if idx != -1]
@@ -371,6 +374,18 @@ def run_scientific_reasoning_checks(
             continue
         if nv not in unsupported_nums:
             unsupported_nums.append(f"{nv}%")
+    for m in _UNGROUNDED_DECIMAL_METRIC_RE.finditer(text):
+        nv = _normalize_num(m.group("dval") or "")
+        if not nv or nv in allowed_values:
+            continue
+        left = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start()))
+        right_candidates = [idx for idx in (text.find(".", m.end()), text.find("\n", m.end())) if idx != -1]
+        right = min(right_candidates) if right_candidates else len(text)
+        sentence = text[left + 1 : right]
+        if _HYPOTHETICAL_MARKER_RE.search(sentence):
+            continue
+        if nv not in unsupported_nums:
+            unsupported_nums.append(nv)
     checks["published_numeric_grounding"] = len(unsupported_nums) == 0
     if unsupported_nums:
         issues.append(

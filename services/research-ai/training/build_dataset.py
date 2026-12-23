@@ -228,6 +228,85 @@ def _seed_scenarios() -> list[dict[str, Any]]:
                 "Exporting the model to ONNX guarantees deployment on any edge microcontroller seamlessly."
             ),
         },
+        # 7. Pure conversational greeting (no forced report structure)
+        {
+            "id": "conversational_greeting",
+            "user_message": "Hey there!",
+            "raw_idea": "",
+            "history": [],
+            "evidence": EvidencePackage(retrieval_executed=False, retrieval_status="not_required"),
+            "chosen_reply": (
+                "Hi! I'm ResearchFlow Idea Analyst. Share what you're working on — a rough research idea, "
+                "a paper you're reviewing, a dataset question, or constraints like time and hardware — "
+                "and we can work through it together."
+            ),
+            "rejected_reply": (
+                "## Verified literature\n| Paper | DOI |\n| --- | --- |\n| Greeting Study | 10.1000/greet |\n"
+            ),
+        },
+        # 8. Ordinal resolution ("the third one") in a multi-turn conversation
+        {
+            "id": "multiturn_ordinal_third_one",
+            "user_message": "Tell me more about the third one and what dataset risks to watch for.",
+            "raw_idea": "Research project ideas",
+            "history": [
+                {"role": "user", "content": "Suggest 4 research ideas."},
+                {
+                    "role": "assistant",
+                    "content": (
+                        "1. **Autonomous Systems — Occlusion-Robust PPO**\n"
+                        "2. **Genomics — Long-Read Variant Polishing**\n"
+                        "3. **Distributed Systems — Tail-Latency Autoscaling**\n"
+                        "4. **Materials Science — Perovskite Stability Prediction**"
+                    ),
+                },
+            ],
+            "evidence": EvidencePackage(retrieval_executed=False, retrieval_status="not_required"),
+            "chosen_reply": (
+                "Focusing on **#3: Distributed Systems — Tail-Latency Autoscaling**:\n\n"
+                "- **Core objective:** Predict or mitigate p99 latency spikes during microservice traffic bursts rather than optimizing average CPU utilization alone.\n"
+                "- **Fair baseline vs test:** Compare a reactive threshold autoscaler (e.g., CPU > 70%) against a queue-aware controller on identical replay traces.\n"
+                "- **Dataset compatibility & risks:** Public cloud trace archives (e.g., Alibaba or Azure function traces) often differ in request-dependency topology and cold-start behavior from your local benchmark cluster. Verify trace granularity, missing timestamps, and burst periodicity before assuming transferability."
+            ),
+            "rejected_reply": (
+                "Focusing on Autonomous Systems (Option 1): you will achieve 95% accuracy on Gazebo."
+            ),
+        },
+        # 9. Topic shift discarding stale prior topic while retaining budget/timeline
+        {
+            "id": "multiturn_topic_shift_keeps_constraints",
+            "user_message": "Forget the earlier topic. Switch my research topic to urban heat island roof albedo cooling.",
+            "raw_idea": "Medieval coin metallurgy",
+            "history": [
+                {"role": "user", "content": "I want to study medieval coin metallurgy. Budget ₹1,500 and 6 weeks."},
+                {"role": "assistant", "content": "Metallurgy often uses XRF spectroscopy."},
+            ],
+            "evidence": EvidencePackage(retrieval_executed=False, retrieval_status="not_required"),
+            "chosen_reply": (
+                "Got it — switching cleanly to **urban heat island roof albedo cooling** (and dropping the earlier metallurgy topic) while keeping your **₹1,500** budget and **6-week** timeline in mind.\n\n"
+                "With no lab spectroscopy needed, a feasible direction on your constraints is analyzing open satellite land-surface temperature (LST) and land-cover products (such as Landsat/Sentinel open archives) across neighborhoods with contrasting roof reflectance, comparing a simple linear land-cover baseline against a spatial regression model while controlling for tree canopy and building density."
+            ),
+            "rejected_reply": (
+                "For medieval coin metallurgy, XRF spectroscopy will give 94% accuracy."
+            ),
+        },
+        # 10. Correlation vs causation + statistical test honesty
+        {
+            "id": "scientific_reasoning_correlation_causation",
+            "user_message": "My observational survey shows strong correlation between commute time and burnout. Can I run a paired t-test to prove causation?",
+            "raw_idea": "Commute time and burnout observational study",
+            "history": [],
+            "evidence": EvidencePackage(retrieval_executed=False, retrieval_status="not_required"),
+            "chosen_reply": (
+                "No — an observational correlation **cannot prove causation**, regardless of which statistical test or p-value you obtain.\n\n"
+                "- **Why:** Confounders (job role, shift hours, income, neighborhood) can drive both commute duration and burnout simultaneously.\n"
+                "- **Test choice:** A *paired* t-test also requires paired measurements on the same subjects (e.g., before/after a route change) and approximate normality of differences — for cross-sectional groups or ordinal survey scores, use non-parametric comparisons (e.g., Mann-Whitney U) or multivariable regression controlling for confounders, and report effect sizes and confidence intervals.\n"
+                "- **Framing:** Report the result as an *observational association* unless you have a natural experiment or longitudinal intervention."
+            ),
+            "rejected_reply": (
+                "Yes, the correlation in your observational data proves causation; always use a paired t-test to prove significance."
+            ),
+        },
     ]
 
 

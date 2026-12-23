@@ -47,6 +47,7 @@ ConversationOperation = Literal[
     "compare",
     "refine",
     "implement",
+    "select",
     "continue",
     "correct",
     "topic_change",

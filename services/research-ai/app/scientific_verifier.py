@@ -39,7 +39,7 @@ _CAUSAL_OVERCLAIM_RE = re.compile(
     re.I,
 )
 _CAUSAL_CAVEAT_RE = re.compile(
-    r"\b(?:does\s+not\s+(?:prove|establish|imply)\s+causation|cannot\s+infer\s+causation|confound(?:er|ing)|correlational\s+only)\b",
+    r"\b(?:does\s+not\s+(?:prove|establish|imply)\s+causation|cannot\s+(?:prove|infer|establish)\s+causation|confound(?:er|ing)|correlational\s+only)\b",
     re.I,
 )
 

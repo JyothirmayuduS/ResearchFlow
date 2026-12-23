@@ -52,14 +52,24 @@ def main() -> None:
     parser.add_argument("--grad-accum", type=int, default=4)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--max-seq-len", type=int, default=2048)
+    parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
+    parser.add_argument("--lora-rank", type=int, default=16)
     parser.add_argument("--push-to-hub", default="", help="Optional HF repo id (e.g. user/researchflow-qwen)")
     args = parser.parse_args()
 
     model_id = args.model.strip() or _pick_default_model()
-    use_cuda = torch.cuda.is_available()
-    use_mps = (not use_cuda) and getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()
+    use_cuda = args.device == "cuda" or (args.device == "auto" and torch.cuda.is_available())
+    use_mps = args.device == "mps" or (
+        args.device == "auto"
+        and (not use_cuda)
+        and getattr(torch.backends, "mps", None)
+        and torch.backends.mps.is_available()
+    )
+    if args.device == "cpu":
+        use_cuda = False
+        use_mps = False
 
-    print(f"[train] model={model_id} | cuda={use_cuda} | mps={use_mps}")
+    print(f"[train] model={model_id} | cuda={use_cuda} | mps={use_mps} | device={args.device}")
 
     tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
     if tokenizer.pad_token is None:
@@ -88,8 +98,8 @@ def main() -> None:
     model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
 
     lora_config = LoraConfig(
-        r=16,
-        lora_alpha=32,
+        r=args.lora_rank,
+        lora_alpha=args.lora_rank * 2,
         lora_dropout=0.05,
         bias="none",
         task_type="CAUSAL_LM",
@@ -106,8 +116,10 @@ def main() -> None:
         per_device_train_batch_size=args.batch_size,
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
-        logging_steps=5,
+        logging_steps=1,
         save_strategy="epoch",
+        use_cpu=(args.device == "cpu"),
+        dataloader_pin_memory=False,
         fp16=bool(use_cuda and not torch.cuda.is_bf16_supported()),
         bf16=bool(use_cuda and torch.cuda.is_bf16_supported()),
         max_length=args.max_seq_len,
@@ -137,7 +149,10 @@ def main() -> None:
             gradient_accumulation_steps=args.grad_accum,
             learning_rate=5e-5,
             beta=0.1,
-            logging_steps=5,
+            logging_steps=1,
+            use_cpu=(args.device == "cpu"),
+            dataloader_pin_memory=False,
+            max_length=max(args.max_seq_len, 1536),
             report_to="none",
         )
         dpo_trainer = DPOTrainer(
@@ -147,12 +162,15 @@ def main() -> None:
             train_dataset=dpo_ds,
             args=dpo_args,
         )
-        dpo_trainer.train()
-        dpo_final = out_dir / "dpo_final"
-        dpo_trainer.save_model(str(dpo_final))
-        tokenizer.save_pretrained(str(dpo_final))
-        final_dir = dpo_final
-        print(f"[train] DPO saved to {dpo_final}")
+        if len(dpo_trainer.train_dataset) == 0:
+            print("[train] Skipping DPO: all examples exceeded max_length; SFT adapter preserved.")
+        else:
+            dpo_trainer.train()
+            dpo_final = out_dir / "dpo_final"
+            dpo_trainer.save_model(str(dpo_final))
+            tokenizer.save_pretrained(str(dpo_final))
+            final_dir = dpo_final
+            print(f"[train] DPO saved to {dpo_final}")
 
     if args.push_to_hub:
         from huggingface_hub import HfApi

@@ -28,6 +28,13 @@ from .semantic_planner import (
 )
 
 RelevanceType = Literal["direct", "methodological", "background", "irrelevant"]
+RetrievalStatus = Literal[
+    "not_required",
+    "skipped_no_topic",
+    "attempted_failed",
+    "completed_empty",
+    "completed_with_evidence",
+]
 
 
 class EvaluatedPaper(BaseModel):
@@ -53,6 +60,7 @@ class EvaluatedPaper(BaseModel):
 
 class EvidencePackage(BaseModel):
     retrieval_executed: bool = False
+    retrieval_status: RetrievalStatus = "not_required"
     lifecycle_stage: str = "initialized"
     queries_used: list[str] = Field(default_factory=list)
     papers: list[EvaluatedPaper] = Field(default_factory=list)
@@ -385,13 +393,34 @@ def filter_and_package_evidence(
     - Missing abstract metrics are marked verify_full_text (NOT research gaps).
     """
     if not plan.run_literature_retrieval or not plan.understanding.domain_specified:
+        status: RetrievalStatus = (
+            "skipped_no_topic"
+            if not plan.understanding.domain_specified
+            else "not_required"
+        )
         return EvidencePackage(
             retrieval_executed=False,
+            retrieval_status=status,
             queries_used=[],
-            evidence_summary_note="Literature retrieval was intentionally skipped for this request.",
+            evidence_summary_note=(
+                "Literature retrieval skipped: no research topic/domain specified yet."
+                if status == "skipped_no_topic"
+                else "Literature retrieval not required for this turn."
+            ),
         )
 
     u = plan.understanding
+    # When multiple candidate entities are locked (e.g. shortlisting 2 of 4 ideas),
+    # evaluate each candidate paper against each entity separately and take the best
+    # match so a paper on Candidate A is not penalized for not mentioning Candidate B.
+    entity_targets: list[tuple[list[str], str]] = []
+    if u.conversation_state.selection_lock and u.conversation_state.referenced_entities:
+        for ent in u.conversation_state.referenced_entities[:8]:
+            toks = _substantive_tokens(ent, include_generic_methods=True)
+            if toks:
+                entity_targets.append((toks, ent))
+    if not entity_targets:
+        entity_targets = [(list(u.scientific_concepts), u.scientific_topic or "")]
     seen_keys: set[str] = set()
     accepted: list[dict[str, Any]] = []
     rejected_samples: list[dict[str, str]] = []
@@ -426,12 +455,21 @@ def filter_and_package_evidence(
             _record_reject(title, doi, "missing_stable_source")
             continue
 
-        score, rel_type, matched, reason = evaluate_document_relevance(
-            paper,
-            scientific_concepts=u.scientific_concepts,
-            scientific_topic=u.scientific_topic or "",
-            excluded_concepts=u.excluded_concepts,
-        )
+        score = 0.0
+        rel_type: RelevanceType = "irrelevant"
+        matched: list[str] = []
+        reason = "no_target_concepts"
+        for target_concepts, target_topic in entity_targets:
+            c_score, c_rel, c_matched, c_reason = evaluate_document_relevance(
+                paper,
+                scientific_concepts=target_concepts,
+                scientific_topic=target_topic,
+                excluded_concepts=u.excluded_concepts,
+            )
+            if c_rel != "irrelevant" and (rel_type == "irrelevant" or c_score > score):
+                score, rel_type, matched, reason = c_score, c_rel, c_matched, c_reason
+            elif rel_type == "irrelevant" and c_score >= score:
+                score, matched, reason = c_score, c_matched, c_reason
         if rel_type == "irrelevant":
             _record_reject(title, doi, reason)
             continue
@@ -531,13 +569,23 @@ def filter_and_package_evidence(
             )
         )
 
-    note = (
-        f"Kept {len(evaluated)} verified relevant paper(s); rejected {rejected_count} irrelevant/incomplete candidate(s)."
-        if evaluated
-        else "No candidate papers passed relevance verification. Do NOT cite unrelated papers or invent citations."
-    )
+    if evaluated:
+        final_status: RetrievalStatus = "completed_with_evidence"
+        note = (
+            f"Kept {len(evaluated)} verified relevant paper(s); rejected {rejected_count} irrelevant/incomplete candidate(s)."
+        )
+    elif not raw_papers and provider_failures:
+        final_status = "attempted_failed"
+        note = (
+            "External literature search was attempted but upstream search providers failed or timed out. "
+            "Do NOT invent citations; state the retrieval limitation clearly."
+        )
+    else:
+        final_status = "completed_empty"
+        note = "No candidate papers passed relevance verification. Do NOT cite unrelated papers or invent citations."
     return EvidencePackage(
         retrieval_executed=True,
+        retrieval_status=final_status,
         lifecycle_stage="reranked" if reranker_used else "filtered",
         queries_used=list(queries_used or []),
         papers=evaluated,
@@ -556,22 +604,31 @@ def filter_and_package_evidence(
 def format_evidence_for_prompt(pkg: EvidencePackage) -> str:
     """Format verified evidence clearly for prompt grounding (without legacy filler)."""
     if not pkg.retrieval_executed:
+        reason = (
+            "domain/topic is not yet specified"
+            if pkg.retrieval_status == "skipped_no_topic"
+            else "literature lookup is not required for this turn"
+        )
         return (
-            "EXTERNAL LITERATURE: Not retrieved for this turn "
-            "(either unnecessary or topic/domain is not yet specified). "
+            f"EXTERNAL LITERATURE [status={pkg.retrieval_status}]: Not retrieved ({reason}). "
             "Do NOT cite paper titles, authors, years, or DOIs. "
             "Do NOT invent published accuracy numbers or claim verified novelty."
         )
     if not pkg.papers:
-        parts = [
-            "EXTERNAL LITERATURE: Search ran and returned ZERO papers meeting strict relevance verification.",
-            "Do NOT invent citations, DOIs, authors, years, or published metrics.",
-            "Be transparent that verified literature could not be confirmed for this exact query.",
-        ]
+        if pkg.retrieval_status == "attempted_failed":
+            parts = [
+                "EXTERNAL LITERATURE [status=attempted_failed]: Literature search was attempted, "
+                "but external search providers failed or timed out.",
+                "Communicate this limitation clearly. Do NOT invent citations, DOIs, authors, years, or published metrics.",
+            ]
+        else:
+            parts = [
+                "EXTERNAL LITERATURE [status=completed_empty]: Search ran and returned ZERO papers meeting strict relevance verification.",
+                "Communicate clearly that verified papers could not be confirmed for this exact query. "
+                "Do NOT invent citations, DOIs, authors, years, or published metrics.",
+            ]
         if pkg.queries_used:
-            parts.append(f"Queries attempted: {'; '.join(pkg.queries_used[:4])}")
-        if pkg.provider_failures:
-            parts.append("Some external search endpoints were temporarily unavailable (do not expose internal error strings).")
+            parts.append(f"Queries attempted: {'; '.join(pkg.queries_used[:5])}")
         return "\n".join(parts)
 
     lines = [

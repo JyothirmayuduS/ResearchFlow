@@ -40,11 +40,28 @@ EvidenceStrictness = Literal["none", "contextual", "strict_scientific"]
 ModelTier = Literal["fast", "balanced", "strong"]
 
 
+ConversationOperation = Literal[
+    "new_request",
+    "shortlist",
+    "rank",
+    "compare",
+    "refine",
+    "implement",
+    "select",
+    "continue",
+    "correct",
+    "topic_change",
+]
+
+
 class ConversationState(BaseModel):
     is_follow_up: bool = False
     is_topic_change: bool = False
     is_correction: bool = False
     references_prior_turn: bool = False
+    conversation_operation: ConversationOperation = "new_request"
+    referenced_entities: list[str] = Field(default_factory=list)
+    selection_lock: bool = False
     prior_decisions_retained: list[str] = Field(default_factory=list)
     stale_context_discarded: bool = False
 
@@ -173,6 +190,13 @@ META_DISCOURSE_WORDS: frozenset[str] = frozenset(
     month months budget cost funding money resources
     idk im ive dont cant wont beat high low compare comparing unique novel novelty
     yr yrs sem sems
+    shortlist shortlisting rank ranking prioritize prioritizing narrow narrowing
+    select selecting selection choose choosing based feasible feasibility
+    published publish unpublished experimental experiment experiments
+    limitation limitations finding findings evidence compatible compatibility
+    previously earlier original originally following each every between among
+    one two three four five six seven eight nine ten
+    realistic practical minimal simple basic laptop desktop pc ram vram gb mb tb
     """.split()
 )
 
@@ -272,6 +296,12 @@ _WRITING_ASSIST_RE = re.compile(
     r"(?:abstract|title|introduction|conclusion|thesis statement|email|proposal|section|paragraph|response)\b",
     re.I,
 )
+
+_MONEY_BUDGET_BEFORE_RE = re.compile(
+    r"(?:₹|\$|€|£|rs\.?|inr|usd|eur|gbp)\s*\d[\d,]*(?:\.\d+)?(?:\s+[a-z-]{2,18}){0,2}\s+budget\b",
+    re.I,
+)
+_ROADMAP_RE = re.compile(r"\b(?:roadmap|road[- ]map|implementation\s+plan|week[- ]by[- ]week|\d+[- ]week\s+(?:plan|roadmap|schedule))\b", re.I)
 
 _CONSTRAINED_DURATION_RE = re.compile(
     r"(?:,\s*|\band\s+|\bonly\s+|\bwithin\s+|\bin\s+)"
@@ -574,6 +604,93 @@ def _compose_queries_from_concepts(
     return _sanitize_retrieval_queries(queries, scientific_concepts, [])
 
 
+_SELECTION_OP_PATTERNS: tuple[tuple[ConversationOperation, re.Pattern[str]], ...] = (
+    ("shortlist", re.compile(r"\b(?:shortlist|narrow\s+down|pick\s+(?:the\s+)?(?:best|top|one|two|three)|choose\s+(?:from|between)|which\s+(?:one|two|of\s+these|of\s+those)|select\s+(?:from|the\s+best))\b", re.I)),
+    ("rank", re.compile(r"\b(?:rank|order|prioritize|score)\s+(?:them|these|those|the\s+options|the\s+ideas|all\s+of\s+them)\b", re.I)),
+    ("compare", re.compile(r"\bcompare\s+(?:them|these|those|option|idea|direction|number|#|\d+\s+and\s+\d+|the\s+(?:first|second|third|fourth|above))\b", re.I)),
+    ("refine", re.compile(r"\b(?:refine|deepen|expand|elaborate|go\s+deeper\s+on|more\s+details?\s+on|focus\s+on)\s+(?:option|idea|direction|number|#|\d+|the\s+(?:first|second|third|fourth|last|above|best|selected)|that\s+one|this\s+one)\b", re.I)),
+    ("implement", re.compile(r"\b(?:how\s+(?:do|can|should)\s+i\s+(?:build|implement|deploy|train|run)|implementation\s+plan\s+for|feasibility\s+of|stack\s+for)\s+(?:it|that|this|option|idea|direction|the\s+(?:first|second|third|fourth|above|best|one))\b", re.I)),
+    ("continue", re.compile(r"^\s*(?:now\b|next\b|also\b|and\s+(?:for|about)\b|what\s+about\b|continue\b|go\s+ahead\b)", re.I)),
+)
+
+_ORDINAL_TO_INDEX = {
+    "first": 1, "1st": 1, "one": 1, "a": 1,
+    "second": 2, "2nd": 2, "two": 2, "b": 2,
+    "third": 3, "3rd": 3, "three": 3, "c": 3,
+    "fourth": 4, "4th": 4, "four": 4, "d": 4,
+    "fifth": 5, "5th": 5, "five": 5, "e": 5,
+}
+
+
+def _extract_prior_candidate_entities(history: list[dict[str, str]]) -> list[str]:
+    """Extract numbered/named candidate options from the most recent assistant message."""
+    last_assistant = ""
+    for m in reversed(history or []):
+        if (m.get("role") or "") == "assistant" and str(m.get("content") or "").strip():
+            last_assistant = str(m["content"])
+            break
+    if not last_assistant:
+        return []
+    entities: list[str] = []
+    # Match markdown headings like "### 1. Software Reliability — Flaky Test Triage"
+    # or table rows like "| 1. Autonomous Systems | ..." or "Option A: ..."
+    patterns = (
+        re.compile(r"^#{2,4}\s*(?:\d+[.)]\s+|Option\s+[A-Z0-9][:.)]\s+|Direction\s+\d+[:.)]\s+)([^\n]{3,110})$", re.M | re.I),
+        re.compile(r"^\|\s*(\d+[.)]\s*[^|\n]{3,80})\s*\|", re.M),
+        re.compile(r"^(?:Option|Idea|Direction)\s+([A-Z0-9]+[:.)]\s*[^\n]{3,100})$", re.M | re.I),
+    )
+    for pat in patterns:
+        for m in pat.finditer(last_assistant):
+            label = re.sub(r"\*+", "", m.group(1)).strip(" -:|.")
+            if label and label not in entities:
+                entities.append(label[:100])
+            if len(entities) >= 12:
+                return entities
+    return entities
+
+
+def _detect_conversation_operation(
+    msg: str,
+    *,
+    has_prior_turns: bool,
+    is_topic_change: bool,
+    is_correction: bool,
+    prior_entities: list[str],
+) -> tuple[ConversationOperation, list[str], bool]:
+    """Determine how this turn relates to prior entities and whether selection is locked."""
+    if is_topic_change:
+        return "topic_change", [], False
+    if is_correction and has_prior_turns:
+        return "correct", prior_entities[:12], bool(prior_entities)
+    if not has_prior_turns:
+        return "new_request", [], False
+
+    low = (msg or "").lower()
+    for op, pat in _SELECTION_OP_PATTERNS:
+        if pat.search(msg or ""):
+            selected: list[str] = []
+            # If user refers to a specific ordinal/number ("option 2", "the third one"),
+            # isolate that exact entity when available.
+            if prior_entities:
+                idx_hits: list[int] = []
+                for m in re.finditer(r"\b(?:option|idea|direction|number|#)\s*([a-e1-5])\b", low):
+                    tok = m.group(1)
+                    idx = int(tok) if tok.isdigit() else _ORDINAL_TO_INDEX.get(tok, 0)
+                    if 1 <= idx <= len(prior_entities) and idx not in idx_hits:
+                        idx_hits.append(idx)
+                for m in re.finditer(r"\b(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\b", low):
+                    idx = _ORDINAL_TO_INDEX.get(m.group(1), 0)
+                    if 1 <= idx <= len(prior_entities) and idx not in idx_hits:
+                        idx_hits.append(idx)
+                if idx_hits:
+                    selected = [prior_entities[i - 1] for i in idx_hits]
+                else:
+                    selected = list(prior_entities[:12])
+            lock = op in ("shortlist", "rank", "compare", "refine", "implement") and bool(selected)
+            return op, selected, lock
+    return "continue" if len((msg or "").split()) <= 16 else "new_request", [], False
+
+
 def build_deterministic_plan(
     user_message: str,
     *,
@@ -581,6 +698,8 @@ def build_deterministic_plan(
     history: list[dict[str, str]] | None = None,
     domain_hint: str | None = None,
     project_title: str | None = None,
+    resolved_entities: list[str] | None = None,
+    resolved_operation: str | None = None,
 ) -> ExecutionPlan:
     """Domain-free fallback & fixture planner. Never fabricates domains or searches filler."""
     msg = (user_message or "").strip()
@@ -638,6 +757,21 @@ def build_deterministic_plan(
     is_follow_up = has_prior_turns and not is_topic_change and (
         bool(_FOLLOWUP_RE.search(msg)) or len(msg.split()) <= 18
     )
+    prior_entities = _extract_prior_candidate_entities(hist_list) if has_prior_turns and not is_topic_change else []
+    conv_op, referenced_entities, selection_lock = _detect_conversation_operation(
+        msg,
+        has_prior_turns=has_prior_turns,
+        is_topic_change=is_topic_change,
+        is_correction=is_correction,
+        prior_entities=prior_entities,
+    )
+    if resolved_entities and not is_topic_change:
+        referenced_entities = list(resolved_entities[:12])
+        selection_lock = True
+        if resolved_operation and resolved_operation not in ("none", "topic_change"):
+            conv_op = resolved_operation  # type: ignore[assignment]
+    if selection_lock:
+        is_follow_up = True
 
     # If the user explicitly changed topic, isolate retrieval strictly from stale idea/history.
     # Also if raw_idea == msg (first turn), don't duplicate.
@@ -669,11 +803,20 @@ def build_deterministic_plan(
                 raw_concepts.append(hc)
 
     subject_concepts = _substantive_subject_concepts(raw_concepts)
+    # When selection_lock is active with resolved entities, those entities ARE
+    # the active scientific domain/concepts — never let meta-only follow-up phrasing
+    # hide the referenced candidates.
+    if selection_lock and referenced_entities:
+        ent_concepts = extract_substantive_concepts(" ".join(referenced_entities[:8]), excluded=excluded)
+        for ec in ent_concepts:
+            if ec.lower() not in {c.lower() for c in raw_concepts}:
+                raw_concepts.append(ec)
+        subject_concepts = _substantive_subject_concepts(raw_concepts)
     # Treat concepts as real ONLY when at least one non-generic subject word exists.
     msg_concepts = _substantive_subject_concepts(
         extract_substantive_concepts(msg, excluded=excluded)
     )
-    domain_specified = bool(subject_concepts)
+    domain_specified = bool(subject_concepts) or (selection_lock and bool(referenced_entities))
     broad_exploration = _is_broad_exploration(msg, subject_concepts, intent)
 
     # Wait: if the message asks for general "best paper ideas" with NO topic, even if
@@ -710,7 +853,13 @@ def build_deterministic_plan(
     wants_code = bool(_CODE_ASSIST_RE.search(msg))
     wants_writing = bool(_WRITING_ASSIST_RE.search(msg)) or ("writing" in sections)
     wants_datasets = "datasets" in sections
-    wants_timeline = "timeline" in sections
+    resolved_budget = intent.budget
+    if not resolved_budget or resolved_budget == "budget":
+        b_match = _MONEY_BUDGET_BEFORE_RE.search(msg)
+        if b_match:
+            resolved_budget = b_match.group(0).strip()
+
+    wants_timeline = ("timeline" in sections) or bool(_ROADMAP_RE.search(msg))
     wants_literature = "literature" in sections and domain_specified and not broad_exploration
     wants_methods = "methods" in sections
     wants_evaluation = "evaluation" in sections
@@ -734,12 +883,12 @@ def build_deterministic_plan(
 
     # Retain prior decisions/constraints without contaminating new topics.
     retained_decisions: list[str] = []
-    if intent.budget:
-        retained_decisions.append(f"budget: {intent.budget}")
+    if resolved_budget:
+        retained_decisions.append(f"budget: {resolved_budget}")
     if resolved_timeline:
         retained_decisions.append(f"timeline: {resolved_timeline}")
     for c in intent.technical_constraints:
-        if c not in retained_decisions and not c.startswith("zero budget"):
+        if c not in retained_decisions and not c.startswith("zero budget") and not (c == "budget" and resolved_budget):
             retained_decisions.append(c)
 
     missing_info: list[str] = []
@@ -834,13 +983,22 @@ def build_deterministic_plan(
 
     queries: list[str] = []
     if run_retrieval:
-        queries = _compose_queries_from_concepts(
-            subject_concepts if subject_concepts else raw_concepts,
-            scientific_topic,
-            intent.methods_named,
-            wants_datasets,
-            wants_evaluation,
-        )
+        if selection_lock and referenced_entities:
+            # Ground retrieval directly on the referenced candidate entities rather
+            # than conversational shortlisting meta-instructions.
+            queries = _sanitize_retrieval_queries(
+                list(referenced_entities[:5]),
+                raw_concepts + [tok for e in referenced_entities[:5] for tok in extract_substantive_concepts(e, max_concepts=4)],
+                excluded,
+            )
+        else:
+            queries = _compose_queries_from_concepts(
+                subject_concepts if subject_concepts else raw_concepts,
+                scientific_topic,
+                intent.methods_named,
+                wants_datasets,
+                wants_evaluation,
+            )
         if not queries:
             run_retrieval = False
 
@@ -926,6 +1084,9 @@ def build_deterministic_plan(
             is_topic_change=is_topic_change,
             is_correction=is_correction,
             references_prior_turn=has_prior_turns and not is_topic_change,
+            conversation_operation=conv_op,
+            referenced_entities=referenced_entities,
+            selection_lock=selection_lock,
             prior_decisions_retained=retained_decisions,
             stale_context_discarded=is_topic_change,
         ),
@@ -941,7 +1102,7 @@ def build_deterministic_plan(
         missing_information=missing_info,
         justified_assumptions=justified_assumptions,
         explicit_constraints=retained_decisions,
-        budget=intent.budget,
+        budget=resolved_budget,
         timeline=resolved_timeline,
         output_preferences=OutputPreferences(
             desired_format=(
@@ -1275,6 +1436,8 @@ def plan_request(
     history: list[dict[str, str]] | None = None,
     domain_hint: str | None = None,
     project_title: str | None = None,
+    resolved_entities: list[str] | None = None,
+    resolved_operation: str | None = None,
     llm_call: Callable[[str, str, str], dict[str, Any]] | None = None,
 ) -> ExecutionPlan:
     """Create the dynamic execution plan for any user request.
@@ -1290,6 +1453,8 @@ def plan_request(
         history=history,
         domain_hint=domain_hint,
         project_title=project_title,
+        resolved_entities=resolved_entities,
+        resolved_operation=resolved_operation,
     )
     if llm_call is None:
         return fallback
@@ -1297,15 +1462,20 @@ def plan_request(
     if fallback.response_mode == "conversational" and _PURE_CONVERSATIONAL_RE.match(user_message or ""):
         return fallback
 
-    hist_text = "\n".join(
-        f"{(m.get('role') or 'user').upper()}: {str(m.get('content') or '')[:500]}"
-        for m in (history or [])[-10:]
-    )
+    # Preserve enough of the most recent assistant message so multi-option
+    # brainstorming sets (e.g. 4 candidate ideas) are never truncated mid-list.
+    recent_msgs = list(history or [])[-10:]
+    hist_lines: list[str] = []
+    for idx, m in enumerate(recent_msgs):
+        role = (m.get("role") or "user").upper()
+        cap = 2400 if (role == "ASSISTANT" and idx >= len(recent_msgs) - 2) else 900
+        hist_lines.append(f"{role}: {str(m.get('content') or '')[:cap]}")
+    history_block = "\n".join(hist_lines)
     planner_user = (
         f"Project title: {project_title or '(none)'}\n"
         f"Project domain hint: {domain_hint or '(none)'}\n"
         f"Original project seed/idea:\n{(raw_idea or '(none)')[:600]}\n\n"
-        f"Recent conversation:\n{hist_text or '(none yet)'}\n\n"
+        f"Recent conversation:\n{history_block or '(none yet)'}\n\n"
         f"Latest user message:\n{(user_message or '')[:1200]}\n\n"
         "Return the structured execution plan JSON."
     )

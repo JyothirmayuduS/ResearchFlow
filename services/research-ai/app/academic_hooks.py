@@ -1424,20 +1424,39 @@ def search_literature_candidates(
     if not clean_queries:
         return [], []
 
-    # Primary query across OpenAlex first, then diversify across arXiv/EuropePMC/Crossref/S2/PubMed.
-    _fetch("openalex", _openalex_search, clean_queries[0], 1.2)
-    if len(clean_queries) > 1:
-        _fetch("openalex", _openalex_search, clean_queries[1], 1.2)
-    for name, fn, need in (
-        ("arxiv", _arxiv_search, 1.5),
-        ("europepmc", _europepmc_search, 1.5),
-        ("crossref", _crossref_search, 1.8),
-        ("semanticscholar", _semanticscholar_search, 1.8),
-        ("pubmed", _pubmed_search, 1.8),
-    ):
-        _fetch(name, fn, clean_queries[0], need)
-    for q in clean_queries[2:4]:
-        _fetch("openalex", _openalex_search, q, 1.2)
+    # Round-robin across all entity/concept queries (up to 5) so multi-option
+    # shortlisting & comparison turns retrieve papers for EVERY candidate, not
+    # only the first query.
+    per_query_limit = max(3, min(n, 6 if len(clean_queries) > 1 else n))
+    for q in clean_queries[:5]:
+        if _left() <= 1.2:
+            break
+        rows = _safe_provider_search(_openalex_search, q, limit=per_query_limit, failures=failures, provider_name="openalex")
+        if rows:
+            papers = _merge_papers(papers, rows, limit=pool_cap)
+    for idx, q in enumerate(clean_queries[:4]):
+        if _left() <= 1.5:
+            break
+        for name, fn, need in (
+            ("arxiv", _arxiv_search, 1.4),
+            ("europepmc", _europepmc_search, 1.4),
+            ("crossref", _crossref_search, 1.6),
+        ):
+            if _left() <= need:
+                break
+            rows = _safe_provider_search(fn, q, limit=per_query_limit, failures=failures, provider_name=name)
+            if rows:
+                papers = _merge_papers(papers, rows, limit=pool_cap)
+        if idx == 0 and _left() > 1.8:
+            for name, fn, need in (
+                ("semanticscholar", _semanticscholar_search, 1.8),
+                ("pubmed", _pubmed_search, 1.8),
+            ):
+                if _left() <= need:
+                    break
+                rows = _safe_provider_search(fn, q, limit=per_query_limit, failures=failures, provider_name=name)
+                if rows:
+                    papers = _merge_papers(papers, rows, limit=pool_cap)
 
     if _left() > 1.5 and papers:
         need_fill = sum(1 for p in papers if not (p.get("abstract") or "").strip() and p.get("doi"))

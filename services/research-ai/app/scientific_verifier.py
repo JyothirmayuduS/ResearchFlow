@@ -39,7 +39,7 @@ _CAUSAL_OVERCLAIM_RE = re.compile(
     re.I,
 )
 _CAUSAL_CAVEAT_RE = re.compile(
-    r"\b(?:does\s+not\s+(?:prove|establish|imply)\s+causation|cannot\s+infer\s+causation|confound(?:er|ing)|correlational\s+only)\b",
+    r"\b(?:does\s+not\s+(?:prove|establish|imply)\s+causation|cannot\s+(?:prove|infer|establish)\s+causation|confound(?:er|ing)|correlational\s+only)\b",
     re.I,
 )
 
@@ -76,7 +76,7 @@ _TASK_METRIC_MISMATCH_RE = re.compile(
 )
 _BINARIZATION_CAVEAT_RE = re.compile(r"\b(?:binariz|threshold(?:ed|ing)|discretiz|not\s+appropriate|instead\s+use|mae|rmse)\b", re.I)
 
-_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\])>,;\"']+)", re.I)
+_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\])>,;\"'`]+)", re.I)
 
 # 8. Unsupported published/baseline numeric claims not grounded in accepted evidence.
 _BASELINE_OR_PUBLISHED_PCT_RE = re.compile(
@@ -84,6 +84,11 @@ _BASELINE_OR_PUBLISHED_PCT_RE = re.compile(
     r"(?:an?\s+)?(?:accuracy|f1|precision|recall|roc[- ]?auc|pr[- ]?auc|auroc|auc|r2|r²)?\s*(?:of|at|around|is|was|=|:|~|≈)?\s*"
     r"(?P<val>\d+(?:\.\d+)?)\s*%)"
     r"|(?:~(?P<tilde_val>\d+(?:\.\d+)?)\s*%\s*(?:to\s*~?\d+(?:\.\d+)?\s*%)?\s*(?:accuracy|f1|recall|precision|auc)?)",
+    re.I,
+)
+_UNGROUNDED_DECIMAL_METRIC_RE = re.compile(
+    r"\b(?:precision|recall|f1(?:-score)?|roc[- ]?auc|pr[- ]?auc|auroc|auprc|r2|r²|rmse|mae|mape)\s*"
+    r"(?:of|at|around|is|was|=|:|~|≈)+\s*(?P<dval>0?\.\d{2,4}|\d+\.\d{1,4})\b",
     re.I,
 )
 _HYPOTHETICAL_MARKER_RE = re.compile(
@@ -326,8 +331,9 @@ def run_scientific_reasoning_checks(
             right_candidates = [idx for idx in (text.find(".", m.end()), text.find("\n", m.end())) if idx != -1]
             right = min(right_candidates) if right_candidates else len(text)
             sentence = text[left + 1 : right]
-            # Ignore verbatim inventory lines that explicitly state method=unknown.
-            if re.search(r"\bmethod\s*=\s*unknown\b", sentence, re.I):
+            # Ignore verbatim inventory lines that explicitly state method=unknown,
+            # or cautionary warnings telling the reader NOT to attribute without full text.
+            if re.search(r"\bmethod\s*=\s*unknown\b|\b(?:before\s+attributing|do\s+not\s+attribute|not\s+attributed|cannot\s+be\s+attributed)\b", sentence, re.I):
                 continue
             named_methods = {_canonical_method_name(x) for x in _COMMON_METHOD_RE.findall(sentence)}
             if not named_methods:
@@ -359,9 +365,7 @@ def run_scientific_reasoning_checks(
     for m in _BASELINE_OR_PUBLISHED_PCT_RE.finditer(text):
         raw_num = m.group("val") or m.group("tilde_val") or ""
         nv = _normalize_num(raw_num)
-        if not nv:
-            continue
-        if nv in allowed_values:
+        if not nv or nv in allowed_values:
             continue
         left = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start()))
         right_candidates = [idx for idx in (text.find(".", m.end()), text.find("\n", m.end())) if idx != -1]
@@ -371,6 +375,18 @@ def run_scientific_reasoning_checks(
             continue
         if nv not in unsupported_nums:
             unsupported_nums.append(f"{nv}%")
+    for m in _UNGROUNDED_DECIMAL_METRIC_RE.finditer(text):
+        nv = _normalize_num(m.group("dval") or "")
+        if not nv or nv in allowed_values:
+            continue
+        left = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start()))
+        right_candidates = [idx for idx in (text.find(".", m.end()), text.find("\n", m.end())) if idx != -1]
+        right = min(right_candidates) if right_candidates else len(text)
+        sentence = text[left + 1 : right]
+        if _HYPOTHETICAL_MARKER_RE.search(sentence):
+            continue
+        if nv not in unsupported_nums:
+            unsupported_nums.append(nv)
     checks["published_numeric_grounding"] = len(unsupported_nums) == 0
     if unsupported_nums:
         issues.append(

@@ -1395,10 +1395,14 @@ def _normalize_student_markdown(text: str) -> str:
         return line
 
     out = re.sub(r"^[^\n]*\|[^\n]*---[^\n]*\|[^\n]*$", _break_oneline_table, out, flags=re.M)
+    # Trim trailing spaces/tabs on pipe-table rows so the prose-separator regex below
+    # never mistakes trailing whitespace after a closing '|' for a prose line and
+    # inserts a blank line between Row 1 and Row 2 (breaking GFM tables).
+    out = re.sub(r"(\|)[ \t]+$", r"\1", out, flags=re.M)
     # Remove accidental blank lines inside a pipe-table block (GFM smash)
     out = re.sub(r"(\|[^\n]*\|)\n[ \t]*\n+(?=\|)", r"\1\n", out)
-    # Ensure a blank line before a table that starts right after prose
-    out = re.sub(r"([^\n|])\n(\|[^\n]*\|)", r"\1\n\n\2", out)
+    # Ensure a blank line before a table that starts right after a NON-pipe prose line.
+    out = re.sub(r"(^[^|\n][^\n]*?)\n(\|[^\n]*\|)", r"\1\n\n\2", out, flags=re.M)
     # Models sometimes append extra trailing pipes or a stray blockquote marker
     # to the separator. GFM then renders the entire table as plain text.
     lines = out.split("\n")
@@ -2447,6 +2451,16 @@ def _run_with_validate(
         return fixture_fn()
 
 
+ADAPTIVE_CHAT_SCHEMA = (
+    'Shape: {"status":"ok","evidence_refs":[],"warnings":[string],"confidence":0-1,'
+    '"output":{"reply":string}} . '
+    "Respond with a single valid JSON object. "
+    "reply must be clean GitHub-flavored markdown adapted to the user's actual request "
+    "(contiguous pipe tables without blank lines between rows when comparing options). "
+    "Cite ONLY retrieved verified papers/DOIs; never invent metrics, datasets, or DOIs. "
+    "If no verified papers were retrieved, state that clearly instead of inventing reported numbers."
+)
+
 CHAT_SCHEMA = (
     'Shape: {"status":"ok","evidence_refs":[],"warnings":[string],"confidence":0-1,'
     '"output":{"reply":string}} . '
@@ -2620,25 +2634,48 @@ def _call_routed_json(
 
     errors: list[str] = []
     pin = pinned_provider() is not None
-    for provider in ranked:
-        ensure_request_active()
-        try:
-            raw, model = _call_provider(
-                provider,  # type: ignore[arg-type]
-                system,
-                user,
-                schema_hint,
-                timeout_cap=timeout_cap,
-            )
-            return raw, provider, model  # type: ignore[return-value]
-        except LiveProviderError as exc:
-            errors.append(str(exc))
-            if pin or request_stopped(exc) or deadline_exhausted():
-                break
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{provider}: {redact_secrets(str(exc))}")
-            if deadline_exhausted():
-                break
+    # One bounded outer backoff pass when every candidate reports rate_limit.
+    for wave in range(2):
+        wave_categories: list[str] = []
+        for provider in ranked:
+            ensure_request_active()
+            try:
+                raw, model = _call_provider(
+                    provider,  # type: ignore[arg-type]
+                    system,
+                    user,
+                    schema_hint,
+                    timeout_cap=timeout_cap,
+                )
+                return raw, provider, model  # type: ignore[return-value]
+            except LiveProviderError as exc:
+                err_str = str(exc)
+                errors.append(err_str)
+                if "[rate_limit]" in err_str.lower():
+                    wave_categories.append("rate_limit")
+                else:
+                    wave_categories.append("other")
+                if pin or request_stopped(exc) or deadline_exhausted():
+                    raise LiveProviderError(
+                        "All routed live providers failed. "
+                        + (" | ".join(errors) if errors else "No providers attempted.")
+                    ) from exc
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{provider}: {redact_secrets(str(exc))}")
+                wave_categories.append("other")
+                if deadline_exhausted():
+                    break
+        rem = remaining_budget_sec()
+        if (
+            wave == 0
+            and wave_categories
+            and all(c == "rate_limit" for c in wave_categories)
+            and (rem is None or rem >= 20.0)
+            and not request_cancelled()
+        ):
+            time.sleep(1.5)
+            continue
+        break
     raise LiveProviderError(
         "All routed live providers failed. "
         + (" | ".join(errors) if errors else "No providers attempted.")
@@ -2761,8 +2798,14 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
     )
 
     if not plan.run_literature_retrieval or not plan.understanding.domain_specified:
+        status = (
+            "skipped_no_topic"
+            if not plan.understanding.domain_specified
+            else "not_required"
+        )
         return EvidencePackage(
             retrieval_executed=False,
+            retrieval_status=status,
             queries_used=[],
             evidence_summary_note="Skipped retrieval: no concrete scientific topic or unnecessary for turn.",
         )
@@ -2770,6 +2813,7 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
     if not queries:
         return EvidencePackage(
             retrieval_executed=False,
+            retrieval_status="skipped_no_topic",
             queries_used=[],
             evidence_summary_note="Skipped retrieval: no substantive scientific query terms.",
         )
@@ -2841,22 +2885,71 @@ def _evidence_to_legacy_papers(evidence: Any) -> list[dict[str, Any]]:
 def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     """Stage 5.3 Universal Research Intelligence chat pipeline."""
     from .adaptive_prompts import build_adaptive_prompts
+    from .conversation_memory import (
+        build_conversation_memory,
+        format_conversation_memory_for_prompt,
+        resolve_references,
+    )
     from .provider_router import get_router
     from .render import apply_deterministic_facts, remember_intent, remember_papers, reset_turn
     from .response_verifier import verify_and_repair
     from .semantic_planner import plan_request, plan_telemetry, plan_to_compat_intent
 
     reset_turn()
-    history_dicts = [
+    # Index the COMPLETE persisted conversation before slicing the recent window
+    # so older candidate lists, decisions, and constraints are never silently lost.
+    full_history_dicts = [
         {"role": m.role, "content": m.content}
-        for m in req.messages[-12:]
+        for m in req.messages
         if (m.content or "").strip()
     ]
+    history_dicts = full_history_dicts[-12:]
+    conv_memory = build_conversation_memory(
+        full_history_dicts, req.user_message, recent_window=12
+    )
+    ref_resolution = resolve_references(req.user_message, conv_memory)
+    memory_block = format_conversation_memory_for_prompt(conv_memory, ref_resolution)
 
     # 1. Universal semantic understanding & dynamic execution planning.
+    # Quota-safe default: run the deterministic planner first (0 LLM calls, <2ms).
+    # Invoke the LLM planner ONLY when multilingual input or ambiguous phrasing
+    # genuinely benefits from semantic disambiguation (or UNIVERSAL_LLM_PLANNER=always).
+    from .semantic_planner import build_deterministic_plan
+
+    resolved_ent_labels = (
+        [e.label for e in ref_resolution.resolved_entities[:12]]
+        if ref_resolution.resolved and ref_resolution.resolved_entities
+        else None
+    )
+    resolved_op = (
+        ref_resolution.operation
+        if ref_resolution.resolved and ref_resolution.operation not in ("none", "topic_change")
+        else None
+    )
+
+    det_plan = build_deterministic_plan(
+        req.user_message,
+        raw_idea=req.raw_idea or "",
+        history=history_dicts,
+        domain_hint=req.domain,
+        project_title=req.project_title,
+        resolved_entities=resolved_ent_labels,
+        resolved_operation=resolved_op,
+    )
+    llm_planner_policy = os.getenv("UNIVERSAL_LLM_PLANNER", "auto").strip().lower()
+    needs_llm_planner = (
+        llm_planner_policy == "always"
+        or (
+            llm_planner_policy != "off"
+            and (
+                det_plan.understanding.language != "en"
+                or (det_plan.understanding.ambiguity_level == "medium" and len(req.user_message.split()) >= 5)
+            )
+        )
+    )
     planner_llm = None
     rem = remaining_budget_sec()
-    if ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
+    if needs_llm_planner and ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
         def _planner_call(sys_p: str, usr_p: str, schema_h: str) -> dict[str, Any]:
             raw, _prov, _mod = _call_routed_json(
                 "fast", sys_p, usr_p, schema_h, timeout_cap=18.0
@@ -2865,14 +2958,41 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
         planner_llm = _planner_call
 
-    plan = plan_request(
-        user_message=req.user_message,
-        raw_idea=req.raw_idea or "",
-        history=history_dicts,
-        domain_hint=req.domain,
-        project_title=req.project_title,
-        llm_call=planner_llm,
+    plan = (
+        plan_request(
+            user_message=req.user_message,
+            raw_idea=req.raw_idea or "",
+            history=history_dicts,
+            domain_hint=req.domain,
+            project_title=req.project_title,
+            resolved_entities=resolved_ent_labels,
+            resolved_operation=resolved_op,
+            llm_call=planner_llm,
+        )
+        if planner_llm is not None
+        else det_plan
     )
+    # Synchronize full-history ConversationMemory into the ExecutionPlan so
+    # older constraints and exact document-ordered entities survive slicing.
+    if ref_resolution.resolved and ref_resolution.resolved_entities:
+        cs = plan.understanding.conversation_state
+        cs.referenced_entities = [e.label for e in ref_resolution.resolved_entities[:15]]
+        cs.selection_lock = True
+        if ref_resolution.operation not in ("none", "topic_change"):
+            cs.conversation_operation = ref_resolution.operation  # type: ignore[assignment]
+        cs.is_follow_up = True
+        cs.references_prior_turn = True
+    elif ref_resolution.ambiguous and ref_resolution.clarification_question:
+        plan.understanding.clarification_needed = True
+        plan.understanding.clarification_questions = [ref_resolution.clarification_question]
+    if not plan.understanding.budget and conv_memory.retained_budget:
+        plan.understanding.budget = conv_memory.retained_budget
+    if not plan.understanding.timeline and conv_memory.retained_timeline:
+        plan.understanding.timeline = conv_memory.retained_timeline
+    for rc in conv_memory.retained_constraints:
+        if rc not in plan.understanding.explicit_constraints:
+            plan.understanding.explicit_constraints.append(rc)
+
     compat_intent = plan_to_compat_intent(plan)
     remember_intent(compat_intent)
 
@@ -2902,6 +3022,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         domain_hint=req.domain,
         history=history_dicts,
         dataset_block=dataset_block,
+        memory_block=memory_block,
     )
 
     # 4. Minimum-sufficient generation via capability-aware free-provider router.
@@ -2924,8 +3045,19 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     else:
         try:
             configured = live_cascade_order()
+            # Free-tier quota protection: do NOT fan out to all 4 providers on
+            # every complex turn unless UNIVERSAL_ALLOW_MULTI_DRAFT=1 is explicitly set.
+            # Deterministic P0/Stage 5.4 verification gates run unconditionally on
+            # every single-provider response and repair pass.
+            allow_multi_draft = os.getenv("UNIVERSAL_ALLOW_MULTI_DRAFT", "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            )
             if (
-                plan.use_multi_draft
+                allow_multi_draft
+                and plan.use_multi_draft
                 and orchestration_mode() == "debate"
                 and len(configured) >= 2
                 and (remaining_budget_sec() is None or (remaining_budget_sec() or 0.0) >= 60.0)
@@ -2939,7 +3071,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
                     plan.model_tier,
                     sys_prompt,
                     usr_prompt,
-                    CHAT_SCHEMA,
+                    ADAPTIVE_CHAT_SCHEMA,
                 )
                 gen_provider = PROVIDER_SPECS[gen_provider_id].label
                 orch_label = f"universal:{plan.model_tier}"
@@ -2953,7 +3085,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
     # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan
     # and strictly bounded by the accepted/rejected evidence lifecycle.
-    if (
+    # Never append boilerplate timeline/dataset blocks while still asking for clarification.
+    if plan.response_mode != "collaborative_clarification" and (
         (plan.include_literature_table and legacy_papers)
         or plan.include_dataset_sources
         or plan.include_timeline
@@ -3003,7 +3136,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
                     plan.model_tier,
                     sys_p,
                     usr_p,
-                    CHAT_SCHEMA,
+                    ADAPTIVE_CHAT_SCHEMA,
                     timeout_cap=35.0,
                 )
                 if isinstance(raw_r, dict) and isinstance(raw_r.get("output"), dict):
@@ -3042,8 +3175,11 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     router_snap = get_router().health_snapshot()
     roles_info = (
         f"planner={tele['planner_source']};mode={tele['response_mode']};"
+        f"op={plan.understanding.conversation_state.conversation_operation};"
+        f"lock={plan.understanding.conversation_state.selection_lock};"
         f"tier={tele['model_tier']};domain_specified={tele['domain_specified']};"
-        f"retrieval={evidence.retrieval_executed};kept={len(evidence.papers)};"
+        f"retrieval={evidence.retrieval_executed};retrieval_status={evidence.retrieval_status};"
+        f"kept={len(evidence.papers)};"
         f"rejected={evidence.rejected_count};reranked={evidence.reranker_used};"
         f"verified={v_report.passed};severity={v_report.severity};"
         f"issues={len(v_report.issues)};repaired={v_report.repaired};"

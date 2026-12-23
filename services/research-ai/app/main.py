@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .health import diagnostic_allowed, health_snapshot, run_provider_diagnostic
+from .provider_router import get_router
+from .semantic_planner import universal_intelligence_mode
 from .observability import (
     begin_request,
     clear_failure_category,
@@ -184,6 +186,8 @@ def health() -> dict[str, object]:
         "orchestration": orchestration_strategy()
         if ai_mode() == "live"
         else "fixture",
+        "universal_intelligence_mode": universal_intelligence_mode(),
+        "provider_router": get_router().health_snapshot(),
         "prompt_version": PROMPT_VERSION,
         "service_auth": "configured" if token_configured else "missing",
         "provider_keys": snapshot["provider_keys"],

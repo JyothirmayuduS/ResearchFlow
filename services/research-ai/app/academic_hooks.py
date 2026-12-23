@@ -1380,6 +1380,73 @@ def last_retrieval_provenance() -> dict[str, Any]:
     return dict(_LAST_RETRIEVAL_PROVENANCE)
 
 
+def search_literature_candidates(
+    queries: list[str],
+    *,
+    limit: int = 8,
+    budget_sec: float | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Domain-free multi-source search returning raw deduplicated candidates.
+
+    Used by Stage 5.3 universal retrieval intelligence, which performs semantic
+    relevance gating and reranking against the full research objective without
+    domain-specific query packs or minimum-count padding.
+    """
+    import time
+
+    if not literature_discovery_available() or not queries:
+        return [], ["literature_disabled"] if not literature_discovery_available() else []
+
+    n = max(1, min(int(limit or 8), 12))
+    pool_cap = max(n * 3, 18)
+    budget = (
+        float(budget_sec)
+        if budget_sec is not None
+        else float(os.getenv("LITERATURE_FETCH_BUDGET_SEC", "10") or "10")
+    )
+    budget = max(3.0, min(budget, 18.0))
+    t0 = time.monotonic()
+    papers: list[dict[str, Any]] = []
+    failures: list[str] = []
+
+    def _left() -> float:
+        return budget - (time.monotonic() - t0)
+
+    def _fetch(name: str, fn: Callable[..., list[dict[str, Any]]], q: str, need: float) -> None:
+        nonlocal papers
+        if _left() <= need:
+            return
+        rows = _safe_provider_search(fn, q, limit=n, failures=failures, provider_name=name)
+        if rows:
+            papers = _merge_papers(papers, rows, limit=pool_cap)
+
+    clean_queries = [re.sub(r"\s+", " ", str(q)).strip()[:180] for q in queries if str(q).strip()]
+    if not clean_queries:
+        return [], []
+
+    # Primary query across OpenAlex first, then diversify across arXiv/EuropePMC/Crossref/S2/PubMed.
+    _fetch("openalex", _openalex_search, clean_queries[0], 1.2)
+    if len(clean_queries) > 1:
+        _fetch("openalex", _openalex_search, clean_queries[1], 1.2)
+    for name, fn, need in (
+        ("arxiv", _arxiv_search, 1.5),
+        ("europepmc", _europepmc_search, 1.5),
+        ("crossref", _crossref_search, 1.8),
+        ("semanticscholar", _semanticscholar_search, 1.8),
+        ("pubmed", _pubmed_search, 1.8),
+    ):
+        _fetch(name, fn, clean_queries[0], need)
+    for q in clean_queries[2:4]:
+        _fetch("openalex", _openalex_search, q, 1.2)
+
+    if _left() > 1.5 and papers:
+        need_fill = sum(1 for p in papers if not (p.get("abstract") or "").strip() and p.get("doi"))
+        if need_fill:
+            papers = _backfill_missing_abstracts(papers, max_fills=min(3, need_fill))
+
+    return papers, failures
+
+
 def search_literature(
     query: str,
     *,
@@ -1408,7 +1475,17 @@ def search_literature(
         }
         return []
     intent = parse_research_intent(query)
-    if not (intent.search_terms or intent.sensors_or_technologies or intent.methods_named):
+    from .semantic_planner import GENERIC_RESEARCH_TERMS, is_meta_or_discourse_token
+
+    _substantive_terms = [
+        t
+        for t in (intent.search_terms + intent.sensors_or_technologies)
+        if not is_meta_or_discourse_token(t) and t.lower() not in GENERIC_RESEARCH_TERMS
+    ]
+    if not (
+        (intent.search_terms or intent.sensors_or_technologies or intent.methods_named)
+        and (_substantive_terms or intent.sensors_or_technologies)
+    ):
         _LAST_RETRIEVAL_PROVENANCE = {
             "available": False,
             "intent_fingerprint": intent_fingerprint(intent),

@@ -57,7 +57,7 @@ from .schemas import (
 )
 
 
-PROMPT_VERSION = "idea-analyst-v15.2-exploration-relevance"
+PROMPT_VERSION = "idea-analyst-v16.0-universal-intelligence"
 AiMode = Literal["fixture", "live"]
 ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
@@ -728,14 +728,27 @@ def _call_provider(
     system: str,
     user: str,
     schema_hint: str,
+    *,
+    timeout_cap: float | None = None,
 ) -> tuple[dict[str, Any], str]:
+    from .provider_router import get_router
+
     spec = PROVIDER_SPECS[provider]
     key = _env_first(*spec.key_envs)
     if not key and provider != "huggingface":
         raise LiveProviderError(f"{spec.label}: API key not configured.")
 
+    router = get_router()
     errors: list[str] = []
-    models = _models_to_try(provider)
+    all_models = _models_to_try(provider)
+    ensure_request_active()
+    models = router.filter_healthy_models(provider, all_models)
+    if not models:
+        set_failure_category("model_unavailable")
+        raise LiveProviderError(
+            f"[model_unavailable] {spec.label}: all models in circuit-breaker cooldown"
+        )
+
     for index, model in enumerate(models):
         attempts = 0
         while attempts < 2:
@@ -745,10 +758,15 @@ def _call_provider(
             if timeout is None:
                 set_failure_category("timeout")
                 raise LiveProviderError("[timeout] request deadline exhausted")
+            if timeout_cap is not None:
+                timeout = min(timeout, max(1.0, float(timeout_cap)))
+            t0 = time.perf_counter()
             try:
                 raw = _invoke_provider_model(
                     provider, model, system, user, schema_hint, key, timeout
                 )
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                router.record_success(provider, model, elapsed_ms)
                 if failure_category():
                     set_failure_category("")
                 return raw, model
@@ -757,6 +775,7 @@ def _call_provider(
                 if category == "client_cancelled" or request_cancelled():
                     set_failure_category("client_cancelled")
                     raise LiveProviderError("[client_cancelled] client disconnected") from exc
+                router.record_failure(provider, model, category)
                 set_failure_category(category)
                 # Auth and quota failures are permanent for this provider key.
                 if is_permanent_provider_failure(category):
@@ -796,6 +815,7 @@ def _call_provider(
             except LiveProviderError:
                 raise
             except Exception as exc:  # noqa: BLE001
+                router.record_failure(provider, model, "internal_error")
                 set_failure_category("internal_error")
                 raise LiveProviderError(
                     f"{spec.label}: {redact_secrets(str(exc))}"
@@ -1254,6 +1274,9 @@ def _literature_block_for_user(user: str, *, ask_text: str = "", resolved_intent
         return ("", 0)
     # Avoid re-searching a prompt that already contains a retrieved-lit dump
     # (chat injects lit, then debate may call this again on the same user string).
+    if "VERIFIED RELEVANT LITERATURE" in (user or "") or "EXTERNAL LITERATURE:" in (user or ""):
+        n_existing = (user or "").count("https://doi.org/")
+        return ("", n_existing)
     if "Retrieved literature" in (user or "") and (
         "Extracted metrics from abstract" in (user or "")
         or "COACHING ACCURACY PRIORS" in (user or "")
@@ -2567,7 +2590,461 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
     }
 
 
-def run_chat(req: ChatRequest) -> ChatOutput:
+def _call_routed_json(
+    tier: Literal["fast", "balanced", "strong"],
+    system: str,
+    user: str,
+    schema_hint: str,
+    *,
+    exclude_providers: set[str] | None = None,
+    timeout_cap: float | None = None,
+) -> tuple[dict[str, Any], ProviderId, str]:
+    """Select the healthiest, capability-matched provider for `tier` with bounded failover."""
+    from .provider_router import get_router
+
+    configured = list(live_cascade_order())
+    if not configured:
+        raise LiveProviderError(
+            "AI_MODE=live but no LLM API keys are configured."
+        )
+    ranked = get_router().rank_providers(
+        configured,
+        _models_to_try,
+        tier=tier,
+        exclude=exclude_providers,
+    )
+    if not ranked:
+        ranked = [p for p in configured if not exclude_providers or p not in exclude_providers]
+    if not ranked:
+        raise LiveProviderError("[model_unavailable] No healthy providers available for tier.")
+
+    errors: list[str] = []
+    pin = pinned_provider() is not None
+    for provider in ranked:
+        ensure_request_active()
+        try:
+            raw, model = _call_provider(
+                provider,  # type: ignore[arg-type]
+                system,
+                user,
+                schema_hint,
+                timeout_cap=timeout_cap,
+            )
+            return raw, provider, model  # type: ignore[return-value]
+        except LiveProviderError as exc:
+            errors.append(str(exc))
+            if pin or request_stopped(exc) or deadline_exhausted():
+                break
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{provider}: {redact_secrets(str(exc))}")
+            if deadline_exhausted():
+                break
+    raise LiveProviderError(
+        "All routed live providers failed. "
+        + (" | ".join(errors) if errors else "No providers attempted.")
+    )
+
+
+def _adaptive_fixture_reply(req: ChatRequest, plan: Any, evidence: Any) -> str:
+    """Plan-aware deterministic reply for fixture mode and offline tests."""
+    u = plan.understanding
+    mode = plan.response_mode
+    if mode == "conversational":
+        return (
+            "Hi! I'm ResearchFlow Idea Analyst. Tell me what you're curious about — "
+            "a rough research idea, a paper you're comparing, a dataset question, or "
+            "constraints like time and compute — and we'll shape it together."
+        )
+    if mode == "collaborative_clarification":
+        qs = "\n".join(f"- {q}" for q in (u.clarification_questions or [
+            "Which field or problem area interests you most?",
+            "What constraints apply (timeline, compute/hardware, data access)?",
+        ])[:2])
+        return (
+            "I'd love to help, and I want to avoid guessing the wrong direction for you.\n\n"
+            f"A quick starting point:\n{qs}\n\n"
+            "Even a rough one-line answer is enough for me to suggest realistic directions, "
+            "baselines, and evaluation plans."
+        )
+    if mode == "exploratory_ideas":
+        if not u.domain_specified:
+            return (
+                "Because you haven't picked a domain yet, here are 4 diverse, feasible candidate directions "
+                "across different problem families (these are **promising candidate directions**, not verified "
+                "novelty claims — prior work must be checked once you pick one):\n\n"
+                "### 1. Software Reliability — Automated Test Flakiness Triage\n"
+                "- **Testable hypothesis:** Lightweight execution-trace features may predict flaky CI test failures better than a simple rerun-frequency rule.\n"
+                "- **Baseline vs improvement:** Compare failure-rate threshold against a compact tabular classifier.\n"
+                "- **Evaluation metric:** Precision/recall and PR-AUC (plain accuracy is misleading because most tests are stable).\n"
+                "- **Data & feasibility:** Mine public open-source CI logs; laptop-friendly and low compute.\n\n"
+                "### 2. Document / NLP — Domain-Specific Error Detection in Extracted Tables\n"
+                "- **Testable hypothesis:** Structural consistency checks combined with a small language model may reduce silent parsing errors relative to heuristic parsers alone.\n"
+                "- **Baseline vs improvement:** Compare rule-based extractor vs rule + verifier pipeline on a held-out document split.\n"
+                "- **Evaluation metric:** Field-level F1 and exact-match error rate rather than overall accuracy.\n"
+                "- **Data & feasibility:** Public document benchmarks or manually audited open PDFs; modest compute.\n\n"
+                "### 3. Time-Series / Energy — Building-Level Short-Term Load Forecasting\n"
+                "- **Testable hypothesis:** Calendar and weather-aware residual models may improve generalization to unseen weeks over seasonal naive persistence.\n"
+                "- **Baseline vs improvement:** Compare seasonal naive forecast against regularized regression or gradient boosting on time-blocked splits.\n"
+                "- **Evaluation metric:** MAE and RMSE in energy units (not classification accuracy) plus peak-hour error.\n"
+                "- **Data & feasibility:** Open smart-meter archives; runs easily on a standard laptop.\n\n"
+                "### 4. Computer Vision — Robustness Under Real-World Distribution Shift\n"
+                "- **Testable hypothesis:** Simple data-centric augmentation or calibration checks may improve out-of-distribution reliability more than increasing model size.\n"
+                "- **Baseline vs improvement:** Compare a standard pretrained baseline against a calibration-aware training protocol evaluated on shifted splits.\n"
+                "- **Evaluation metric:** Calibration error (ECE), macro-F1, and worst-group performance alongside accuracy.\n"
+                "- **Data & feasibility:** Public benchmark splits with existing corruption/shift sets; free notebook GPU suffices for small models.\n\n"
+                "No improvement percentage is promised before running fair comparisons against a baseline.\n\n"
+                "To narrow this down:\n"
+                "1. Which broad area interests you most (or another field entirely)?\n"
+                "2. What constraints apply (time left, laptop vs GPU, solo vs team)?"
+            )
+        theme = u.research_domain or u.scientific_topic or "your theme"
+        return (
+            f"Since **{theme}** is still broad, here are 3 distinct candidate directions to consider "
+            "(these are **promising candidate directions**, not verified novelty claims):\n\n"
+            f"### 1. Robust Baseline & Error Analysis in {theme}\n"
+            "- Compare a simple interpretable baseline against one stronger model using a held-out split that reflects real deployment, focusing on failure modes rather than headline accuracy alone.\n\n"
+            f"### 2. Data Quality & Generalization Study in {theme}\n"
+            "- Test how label noise, missingness, or distribution shift affects evaluation validity, and measure improvement using task-appropriate metrics (e.g., macro-F1, MAE/RMSE, or calibration error).\n\n"
+            f"### 3. Resource-Constrained Feasibility Study in {theme}\n"
+            "- Evaluate compute/latency/data-efficiency trade-offs against an unoptimized baseline on reproducible benchmarks.\n\n"
+            "Which angle fits your timeline, available data, and tools best?"
+        )
+    # focused_answer or evidence_grounded
+    topic = u.scientific_topic or (req.raw_idea or "").strip()[:120] or "your request"
+    if evidence.retrieval_executed and evidence.papers:
+        lines = [
+            f"Here is an evidence-grounded starting point for **{topic}** using the "
+            f"{len(evidence.papers)} verified relevant paper(s) retrieved:"
+        ]
+        for p in evidence.papers[:5]:
+            doi_bit = f" (https://doi.org/{p.doi})" if p.doi else ""
+            if p.extracted_results:
+                m = p.extracted_results[0]
+                metric_note = f"{m.get('method', 'unknown')}: {m.get('metric')} = {m.get('value')}"
+            else:
+                metric_note = "no quantitative metric extracted from abstract — verify full text"
+            lines.append(f"- **{p.title}** ({p.year or 'n/a'}){doi_bit} — {metric_note}")
+        lines.append(
+            "\nNote: compare numbers only when datasets, protocols, and metrics are compatible. "
+            "Missing abstract metrics require full-text verification and do not imply a research gap."
+        )
+        return "\n".join(lines)
+    if evidence.retrieval_executed and not evidence.papers:
+        return (
+            f"On **{topic}**: no candidate papers passed strict relevance verification for this query, "
+            "so I won't cite unrelated literature or invent benchmarks.\n\n"
+            "You can still define a solid study by stating: (1) a clear testable hypothesis, "
+            "(2) a simple baseline, (3) an evaluation metric matched to the task (not blindly accuracy), "
+            "and (4) a held-out validation split."
+        )
+    constraints_note = (
+        f" Keeping your constraints in mind ({'; '.join(u.explicit_constraints)})."
+        if u.explicit_constraints
+        else ""
+    )
+    return (
+        f"Here's a focused take on **{topic}**.{constraints_note}\n\n"
+        "Start by making the decision criteria concrete: define the task, pick a simple baseline "
+        "to compare against, choose a metric that matches the actual cost of errors, and validate "
+        "on a split that reflects how the solution would be tested in practice. Share any extra "
+        "constraints or target outputs and I can go deeper."
+    )
+
+
+def _retrieve_evidence_for_plan(plan: Any) -> Any:
+    """Execute universal retrieval ONLY when the ExecutionPlan warrants it."""
+    from .academic_hooks import search_literature_candidates
+    from .retrieval_intelligence import (
+        EvidencePackage,
+        build_scientific_queries,
+        filter_and_package_evidence,
+    )
+
+    if not plan.run_literature_retrieval or not plan.understanding.domain_specified:
+        return EvidencePackage(
+            retrieval_executed=False,
+            queries_used=[],
+            evidence_summary_note="Skipped retrieval: no concrete scientific topic or unnecessary for turn.",
+        )
+    queries = build_scientific_queries(plan)
+    if not queries:
+        return EvidencePackage(
+            retrieval_executed=False,
+            queries_used=[],
+            evidence_summary_note="Skipped retrieval: no substantive scientific query terms.",
+        )
+    limit = int(os.getenv("LITERATURE_RETRIEVAL_LIMIT", "8") or "8")
+    raw_papers, failures = search_literature_candidates(queries, limit=limit)
+
+    rerank_fn = None
+    rem = remaining_budget_sec()
+    if (
+        ai_mode() == "live"
+        and len(raw_papers) >= 3
+        and (rem is None or rem >= 30.0)
+        and live_cascade_order()
+    ):
+        def _rerank_call(sys_p: str, usr_p: str, schema_h: str) -> dict[str, Any]:
+            raw, _prov, _mod = _call_routed_json(
+                "fast", sys_p, usr_p, schema_h, timeout_cap=18.0
+            )
+            return raw
+
+        rerank_fn = _rerank_call
+
+    return filter_and_package_evidence(
+        raw_papers,
+        plan,
+        queries_used=queries,
+        provider_failures=failures,
+        rerank_llm_call=rerank_fn,
+        max_papers=limit,
+    )
+
+
+def _evidence_to_legacy_papers(evidence: Any) -> list[dict[str, Any]]:
+    """Convert verified EvaluatedPaper objects to dicts compatible with render.py."""
+    from .evidence import ExtractedResult, PaperEvidence
+
+    out: list[dict[str, Any]] = []
+    for p in evidence.papers:
+        results = [
+            ExtractedResult.model_validate(r)
+            for r in (p.extracted_results or [])
+            if isinstance(r, dict)
+        ]
+        ev = PaperEvidence(
+            source_id=p.source_id,
+            title=p.title,
+            methods=list(p.extracted_methods),
+            datasets=[],
+            results=results,
+            limitations=list(p.stated_limitations),
+            findings=[],
+        )
+        out.append(
+            {
+                "title": p.title,
+                "doi": p.doi or "",
+                "year": p.year or "",
+                "url": p.url or "",
+                "abstract": p.abstract,
+                "topic_relevant": True,
+                "_evidence": ev,
+            }
+        )
+    return out
+
+
+def _run_universal_chat(req: ChatRequest) -> ChatOutput:
+    """Stage 5.3 Universal Research Intelligence chat pipeline."""
+    from .adaptive_prompts import build_adaptive_prompts
+    from .provider_router import get_router
+    from .render import apply_deterministic_facts, remember_intent, remember_papers, reset_turn
+    from .response_verifier import verify_and_repair
+    from .semantic_planner import plan_request, plan_telemetry, plan_to_compat_intent
+
+    reset_turn()
+    history_dicts = [
+        {"role": m.role, "content": m.content}
+        for m in req.messages[-12:]
+        if (m.content or "").strip()
+    ]
+
+    # 1. Universal semantic understanding & dynamic execution planning.
+    planner_llm = None
+    rem = remaining_budget_sec()
+    if ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
+        def _planner_call(sys_p: str, usr_p: str, schema_h: str) -> dict[str, Any]:
+            raw, _prov, _mod = _call_routed_json(
+                "fast", sys_p, usr_p, schema_h, timeout_cap=18.0
+            )
+            return raw
+
+        planner_llm = _planner_call
+
+    plan = plan_request(
+        user_message=req.user_message,
+        raw_idea=req.raw_idea or "",
+        history=history_dicts,
+        domain_hint=req.domain,
+        project_title=req.project_title,
+        llm_call=planner_llm,
+    )
+    compat_intent = plan_to_compat_intent(plan)
+    remember_intent(compat_intent)
+
+    # 2. Universal retrieval intelligence (ONLY when ExecutionPlan warrants it).
+    evidence = _retrieve_evidence_for_plan(plan)
+    legacy_papers = _evidence_to_legacy_papers(evidence) if (plan.include_literature_table and evidence.papers) else []
+    remember_papers(legacy_papers)
+
+    # 3. Adaptive prompt synthesis (no forced domain checklists or rigid templates).
+    sys_prompt, usr_prompt = build_adaptive_prompts(
+        plan=plan,
+        evidence=evidence,
+        user_message=req.user_message,
+        raw_idea=req.raw_idea or "",
+        project_title=req.project_title,
+        domain_hint=req.domain,
+        history=history_dicts,
+    )
+
+    # 4. Minimum-sufficient generation via capability-aware free-provider router.
+    if ai_mode() == "fixture":
+        reply_text = _adaptive_fixture_reply(req, plan, evidence)
+        gen_provider = "fixture"
+        gen_model = "deterministic"
+        orch_label = "fixture"
+        raw_payload: dict[str, Any] = {
+            "status": "ok",
+            "evidence_refs": list(evidence.allowed_dois),
+            "warnings": (
+                ["Candidate ideas only — verify prior work after selecting a direction."]
+                if plan.response_mode == "exploratory_ideas"
+                else []
+            ),
+            "confidence": 0.6,
+            "output": {"reply": reply_text},
+        }
+    else:
+        try:
+            configured = live_cascade_order()
+            if (
+                plan.use_multi_draft
+                and orchestration_mode() == "debate"
+                and len(configured) >= 2
+                and (remaining_budget_sec() is None or (remaining_budget_sec() or 0.0) >= 60.0)
+            ):
+                raw_payload = _llm_json_debate(sys_prompt, usr_prompt, CHAT_SCHEMA)
+                gen_provider = str(_current_live_meta().get("provider") or "debate").replace("debate:", "")
+                gen_model = str(_current_live_meta().get("model") or "unknown")
+                orch_label = "universal:debate"
+            else:
+                raw_payload, gen_provider_id, gen_model = _call_routed_json(
+                    plan.model_tier,
+                    sys_prompt,
+                    usr_prompt,
+                    CHAT_SCHEMA,
+                )
+                gen_provider = PROVIDER_SPECS[gen_provider_id].label
+                orch_label = f"universal:{plan.model_tier}"
+        except LiveProviderError as exc:
+            raise live_http_error(exc) from exc
+
+        if not isinstance(raw_payload, dict):
+            raise live_http_error(LiveProviderError("[invalid_response] Non-object chat payload"))
+        out_obj = raw_payload.get("output")
+        reply_text = str(out_obj.get("reply") or "") if isinstance(out_obj, dict) else ""
+
+    # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan.
+    if (
+        (plan.include_literature_table and legacy_papers)
+        or plan.include_dataset_sources
+        or plan.include_timeline
+    ):
+        reply_text = apply_deterministic_facts(reply_text, compat_intent, legacy_papers)
+    reply_text = _normalize_student_markdown(reply_text)
+
+    # 6. Independent response quality verification (+ at most 1 bounded targeted repair).
+    verifier_llm = None
+    verifier_provider_label = ""
+    repair_llm = None
+    if ai_mode() == "live" and live_cascade_order():
+        rem_v = remaining_budget_sec()
+        if plan.use_independent_verifier and (rem_v is None or rem_v >= 28.0):
+            # Prefer a DIFFERENT provider than the generator for independence.
+            alt_providers = get_router().rank_providers(
+                list(live_cascade_order()),
+                _models_to_try,
+                tier="fast",
+                exclude={gen_provider} if len(live_cascade_order()) > 1 else None,
+            )
+            verifier_provider_label = alt_providers[0] if alt_providers else gen_provider
+
+            def _verifier_call(sys_p: str, usr_p: str, schema_h: str) -> dict[str, Any]:
+                excl = {gen_provider} if len(live_cascade_order()) > 1 else None
+                raw_v, _pv, _mv = _call_routed_json(
+                    "fast",
+                    sys_p,
+                    usr_p,
+                    schema_h,
+                    exclude_providers=excl,
+                    timeout_cap=18.0,
+                )
+                return raw_v
+
+            verifier_llm = _verifier_call
+
+        if rem_v is None or rem_v >= 22.0:
+            def _repair_call(sys_p: str, usr_p: str, _schema_h: str) -> str:
+                raw_r, _pr, _mr = _call_routed_json(
+                    plan.model_tier,
+                    sys_p,
+                    usr_p,
+                    CHAT_SCHEMA,
+                    timeout_cap=35.0,
+                )
+                if isinstance(raw_r, dict) and isinstance(raw_r.get("output"), dict):
+                    return str(raw_r["output"].get("reply") or "")
+                return ""
+
+            repair_llm = _repair_call
+
+    verified_reply, v_report = verify_and_repair(
+        reply=reply_text,
+        user_message=req.user_message,
+        plan=plan,
+        evidence=evidence,
+        verifier_llm_call=verifier_llm,
+        verifier_provider_label=verifier_provider_label,
+        repair_llm_call=repair_llm,
+    )
+    verified_reply = _normalize_student_markdown(verified_reply)
+
+    # Preserve verified evidence DOIs only (never invent evidence_refs).
+    warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
+    if v_report.repaired:
+        warnings.append("Response was automatically refined after independent grounding checks.")
+    final_payload: dict[str, Any] = {
+        "status": raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok",
+        "evidence_refs": list(evidence.allowed_dois),
+        "warnings": [str(w) for w in warnings[:6]],
+        "confidence": float(raw_payload.get("confidence", 0.6))
+        if isinstance(raw_payload.get("confidence"), (int, float))
+        else 0.6,
+        "output": {"reply": verified_reply},
+    }
+
+    # Safe, non-sensitive telemetry (no private reasoning traces).
+    tele = plan_telemetry(plan)
+    router_snap = get_router().health_snapshot()
+    roles_info = (
+        f"planner={tele['planner_source']};mode={tele['response_mode']};"
+        f"tier={tele['model_tier']};domain_specified={tele['domain_specified']};"
+        f"retrieval={evidence.retrieval_executed};kept={len(evidence.papers)};"
+        f"rejected={evidence.rejected_count};reranked={evidence.reranker_used};"
+        f"verified={v_report.passed};repaired={v_report.repaired};"
+        f"sanitized={v_report.sanitized};model_check={v_report.model_check_used};"
+        f"open_circuits={router_snap['open_circuit_count']}"
+    )
+    if ai_mode() == "live":
+        _set_live_meta(
+            provider=gen_provider,
+            model=gen_model,
+            orchestration=orch_label,
+            roles_contributed=roles_info,
+        )
+
+    return _run_with_validate(
+        final_payload,
+        ChatOutput.model_validate,
+        lambda: fixture_chat(req),
+        "chat",
+    )
+
+
+def _run_legacy_chat(req: ChatRequest) -> ChatOutput:
     from .render import remember_intent, reset_turn
     from .research_intent import parse_research_intent, search_context_from_intent
 
@@ -2673,6 +3150,47 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         lambda: fixture_chat(req),
         "chat",
     )
+
+
+def run_chat(req: ChatRequest) -> ChatOutput:
+    """Feature-flagged entrypoint for Stage 5.3 Universal Research Intelligence.
+
+    UNIVERSAL_INTELLIGENCE_MODE:
+      - on (default): dynamic semantic planner, universal retrieval & reranking,
+                      capability-aware free-provider routing, adaptive prompts,
+                      and independent response verification.
+      - shadow:       computes & logs safe planner telemetry, executes legacy path.
+      - off:          instant rollback to pre-Stage-5.3 legacy chat path.
+    """
+    from .observability import log_ai_event
+    from .semantic_planner import build_deterministic_plan, plan_telemetry, universal_intelligence_mode
+
+    mode = universal_intelligence_mode()
+    if mode == "off":
+        return _run_legacy_chat(req)
+    if mode == "shadow":
+        try:
+            history_dicts = [
+                {"role": m.role, "content": m.content}
+                for m in req.messages[-12:]
+                if (m.content or "").strip()
+            ]
+            shadow_plan = build_deterministic_plan(
+                req.user_message,
+                raw_idea=req.raw_idea or "",
+                history=history_dicts,
+                domain_hint=req.domain,
+                project_title=req.project_title,
+            )
+            log_ai_event(
+                request_type="/v1/idea/chat#shadow_plan",
+                success=True,
+                extra=plan_telemetry(shadow_plan),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return _run_legacy_chat(req)
+    return _run_universal_chat(req)
 
 
 def run_clarify(req: ClarifyRequest) -> ClarifyOutput:

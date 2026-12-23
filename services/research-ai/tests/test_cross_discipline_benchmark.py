@@ -74,12 +74,15 @@ class CrossDisciplineBenchmark(unittest.TestCase):
         self.assertIn("crop", methods.search_terms)
 
     def test_chat_passes_latest_scope_to_retrieval_and_model(self):
+        import os
         from unittest.mock import patch
         from app.schemas import ChatRequest
         from app.provider import run_chat
         request = ChatRequest(raw_idea="Detect crop diseases. My budget is ₹1000.",
             user_message="I want to change my research topic to urban traffic forecasting. My budget is ₹2000 and I have 4 weeks.")
-        with patch("app.provider._literature_block_for_user", return_value=("Retrieved literature: none", 0)) as lookup, patch("app.provider._llm_json", return_value={"output": {"reply": "Use a public traffic dataset."}}) as llm:
+        with patch.dict(os.environ, {"UNIVERSAL_INTELLIGENCE_MODE": "off"}, clear=False), \
+             patch("app.provider._literature_block_for_user", return_value=("Retrieved literature: none", 0)) as lookup, \
+             patch("app.provider._llm_json", return_value={"output": {"reply": "Use a public traffic dataset."}}) as llm:
             run_chat(request)
         intent = lookup.call_args.kwargs["resolved_intent"]
         self.assertIn("traffic", intent.search_terms)

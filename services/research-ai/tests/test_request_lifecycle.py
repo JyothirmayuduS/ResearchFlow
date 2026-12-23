@@ -65,6 +65,16 @@ def _ok_reply() -> dict:
 
 
 class LifecycleBudgetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from app.provider_router import get_router
+
+        get_router().reset()
+
+    def tearDown(self) -> None:
+        from app.provider_router import get_router
+
+        get_router().reset()
+
     def test_hierarchy_keeps_provider_under_backend_under_next_under_vercel(self) -> None:
         provider = 90
         backend = 220
@@ -106,6 +116,16 @@ class LifecycleBudgetTests(unittest.TestCase):
 
 
 class FallbackControlTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from app.provider_router import get_router
+
+        get_router().reset()
+
+    def tearDown(self) -> None:
+        from app.provider_router import get_router
+
+        get_router().reset()
+
     def test_provider_timeout_then_successful_fallback(self) -> None:
         models = _models_to_try("groq")
         calls: list[str] = []
@@ -174,6 +194,16 @@ class FallbackControlTests(unittest.TestCase):
 
 
 class CancellationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from app.provider_router import get_router
+
+        get_router().reset()
+
+    def tearDown(self) -> None:
+        from app.provider_router import get_router
+
+        get_router().reset()
+
     def test_client_disconnect_stops_further_provider_attempts(self) -> None:
         calls: list[str] = []
 

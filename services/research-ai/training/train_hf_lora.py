@@ -16,8 +16,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gc
 import json
-import os
 from pathlib import Path
 
 
@@ -51,6 +51,11 @@ def preflight_rows(path: str, tokenizer, max_length: int, *, dpo: bool = False) 
         raise ValueError(f"{path}: {len(oversized)} sequence(s) exceed --max-seq-len {max_length}: "
                          + "; ".join(oversized) + ". Increase context or shorten examples; training aborted.")
     return {"examples": len(rows), "longest_sequence": longest, "max_length": max_length}
+
+
+def native_bf16_supported(cuda) -> bool:
+    """BF16 tensor emulation is not native BF16 CUDA GEMM support."""
+    return bool(cuda.is_available() and cuda.get_device_capability()[0] >= 8)
 
 
 def _pick_default_model() -> str:
@@ -89,6 +94,7 @@ def main() -> None:
     parser.add_argument("--lora-rank", type=int, default=16)
     parser.add_argument("--push-to-hub", default="", help="Optional HF repo id (e.g. user/researchflow-qwen)")
     parser.add_argument("--preflight-only", action="store_true", help="Validate token lengths without loading model weights")
+    parser.add_argument("--smoke-test", action="store_true", help="Explicitly permit small seed runs; never upload a smoke adapter")
     args = parser.parse_args()
 
     model_id = args.model.strip() or _pick_default_model()
@@ -110,14 +116,23 @@ def main() -> None:
         tokenizer.pad_token = tokenizer.eos_token
 
     try:
-        print("[preflight] SFT:", preflight_rows(args.sft_data, tokenizer, args.max_seq_len))
+        sft_stats = preflight_rows(args.sft_data, tokenizer, args.max_seq_len)
+        print("[preflight] SFT:", sft_stats)
         if args.run_dpo:
-            print("[preflight] DPO:", preflight_rows(args.dpo_data, tokenizer, args.max_seq_len, dpo=True))
+            dpo_stats = preflight_rows(args.dpo_data, tokenizer, args.max_seq_len, dpo=True)
+            print("[preflight] DPO:", dpo_stats)
     except (ValueError, KeyError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
     if args.preflight_only:
         return
+    if args.push_to_hub:
+        raise SystemExit("Automatic publishing is disabled. Evaluate and human-review the checkpoint before publishing separately.")
+    if not args.smoke_test and (sft_stats["examples"] < 500 or (args.run_dpo and dpo_stats["examples"] < 250)):
+        raise SystemExit("Too few examples for a candidate run. Use --smoke-test for pipeline verification or expand a reviewed corpus first.")
 
+    use_bf16 = use_cuda and native_bf16_supported(torch.cuda)
+    use_fp16 = use_cuda and not use_bf16
+    print(f"[precision] fp16={use_fp16} | bf16={use_bf16}")
     model_kwargs: dict = {"trust_remote_code": True}
     if use_cuda:
         try:
@@ -126,13 +141,13 @@ def main() -> None:
             model_kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+                bnb_4bit_compute_dtype=torch.bfloat16 if use_bf16 else torch.float16,
                 bnb_4bit_use_double_quant=True,
             )
             model_kwargs["device_map"] = "auto"
-        except ImportError:
-            model_kwargs["torch_dtype"] = torch.float16
-            model_kwargs["device_map"] = "auto"
+            model_kwargs["torch_dtype"] = torch.bfloat16 if use_bf16 else torch.float16
+        except ImportError as exc:
+            raise SystemExit("CUDA training requires 4-bit bitsandbytes; refusing costly full-precision fallback") from exc
     elif use_mps:
         model_kwargs["torch_dtype"] = torch.float16
     else:
@@ -167,10 +182,12 @@ def main() -> None:
         save_strategy="epoch",
         use_cpu=(args.device == "cpu"),
         dataloader_pin_memory=False,
-        fp16=bool(use_cuda and not torch.cuda.is_bf16_supported()),
-        bf16=bool(use_cuda and torch.cuda.is_bf16_supported()),
+        fp16=use_fp16,
+        bf16=use_bf16,
         max_length=args.max_seq_len,
         completion_only_loss=True,
+        gradient_checkpointing=use_cuda,
+        seed=42,
         report_to="none",
     )
 
@@ -187,8 +204,12 @@ def main() -> None:
     tokenizer.save_pretrained(str(sft_final))
     print(f"[train] SFT saved to {sft_final}")
 
-    final_dir = sft_final
     if args.run_dpo:
+        trained_model = sft_trainer.model
+        del sft_trainer
+        gc.collect()
+        if use_cuda:
+            torch.cuda.empty_cache()
         dpo_ds = load_dataset("json", data_files=args.dpo_data, split="train")
         dpo_args = DPOConfig(
             output_dir=str(out_dir / "dpo"),
@@ -200,11 +221,15 @@ def main() -> None:
             logging_steps=1,
             use_cpu=(args.device == "cpu"),
             dataloader_pin_memory=False,
+            fp16=use_fp16,
+            bf16=use_bf16,
             max_length=args.max_seq_len,
+            gradient_checkpointing=use_cuda,
+            seed=42,
             report_to="none",
         )
         dpo_trainer = DPOTrainer(
-            model=sft_trainer.model,
+            model=trained_model,
             ref_model=None,
             processing_class=tokenizer,
             train_dataset=dpo_ds,
@@ -217,19 +242,7 @@ def main() -> None:
             dpo_final = out_dir / "dpo_final"
             dpo_trainer.save_model(str(dpo_final))
             tokenizer.save_pretrained(str(dpo_final))
-            final_dir = dpo_final
             print(f"[train] DPO saved to {dpo_final}")
-
-    if args.push_to_hub:
-        from huggingface_hub import HfApi
-
-        token = os.getenv("HF_TOKEN", "").strip()
-        if not token:
-            raise SystemExit("Set HF_TOKEN to push to Hugging Face Hub.")
-        api = HfApi(token=token)
-        api.create_repo(args.push_to_hub, exist_ok=True)
-        api.upload_folder(folder_path=str(final_dir), repo_id=args.push_to_hub)
-        print(f"[train] Pushed model to https://huggingface.co/{args.push_to_hub}")
 
 
 if __name__ == "__main__":

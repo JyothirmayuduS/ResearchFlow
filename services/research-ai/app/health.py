@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from .huggingface import huggingface_api_key, huggingface_base_url, huggingface_configured
+from .custom_model import custom_only, custom_base_url, custom_model_id
 from .observability import log_ai_event
 from .provider import (
     PROVIDER_SPECS,
@@ -40,6 +41,10 @@ def ai_mode_source() -> str:
 def provider_key_status() -> dict[str, str]:
     status: dict[str, str] = {}
     for provider_id, spec in PROVIDER_SPECS.items():
+        if custom_only() and provider_id != "researchflow":
+            continue
+        if not custom_only() and provider_id == "researchflow":
+            continue
         status[provider_id] = "configured" if _has_provider_key(spec) else "missing"
     return status
 
@@ -56,6 +61,8 @@ def health_snapshot() -> dict[str, Any]:
         # Health never probes vendors. Availability stays unverified here.
         "provider_availability": "unverified",
         "configured_providers": configured,
+        "model_mode": "custom" if custom_only() else "legacy",
+        "custom_model_id": custom_model_id() if custom_only() else None,
     }
 
 
@@ -106,7 +113,9 @@ def _probe_provider(provider_id: str) -> dict[str, str]:
             "availability": "not_configured",
         }
 
-    if provider_id == "gemini":
+    if provider_id == "researchflow":
+        result = _probe_get(f"{custom_base_url()}/models", {"Authorization": f"Bearer {_env_first(*spec.key_envs)}"})
+    elif provider_id == "gemini":
         key = _env_first("GEMINI_API_KEY", "GOOGLE_API_KEY")
         result = _probe_get(
             "https://generativelanguage.googleapis.com/v1beta/models",
@@ -153,7 +162,7 @@ def _probe_provider(provider_id: str) -> dict[str, str]:
 
 def run_provider_diagnostic() -> dict[str, Any]:
     providers = {
-        provider_id: _probe_provider(provider_id) for provider_id in PROVIDER_SPECS
+        provider_id: _probe_provider(provider_id) for provider_id in provider_key_status()
     }
     log_ai_event(
         request_type="/v1/diagnostics/providers",
@@ -175,5 +184,5 @@ def run_provider_diagnostic() -> dict[str, Any]:
         ),
         "providers": providers,
         "any_live_key_configured": "yes" if any_live_key_configured() else "no",
-        "huggingface_configured": "yes" if huggingface_configured() else "no",
+        "huggingface_configured": "yes" if not custom_only() and huggingface_configured() else "no",
     }

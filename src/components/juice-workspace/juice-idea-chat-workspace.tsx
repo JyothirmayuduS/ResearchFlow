@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import {
+  startTransition,
   useActionState,
   useEffect,
   useRef,
@@ -413,7 +414,9 @@ export function JuiceIdeaChatWorkspace({
     formData.set("project_id", project.id);
     formData.set("message", seed);
     formData.set("raw_idea", seed);
-    chatAction(formData);
+    startTransition(() => {
+      chatAction(formData);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- boot once on mount
   }, []);
 
@@ -425,8 +428,8 @@ export function JuiceIdeaChatWorkspace({
   }, [chatMessages, pending, thinking, chatError]);
 
   useEffect(() => {
-    if (!pending) sendLockRef.current = false;
-  }, [pending]);
+    if (!pending && !thinking) sendLockRef.current = false;
+  }, [pending, thinking]);
 
   useEffect(() => {
     if (pending) {
@@ -529,8 +532,13 @@ export function JuiceIdeaChatWorkspace({
     if (project.domain) formData.set("domain_hint", project.domain);
 
     // First idea on an empty project: save + chat. Later turns: chat only.
-    if (!hasIdea) beginAction(formData);
-    else chatAction(formData);
+    // Dispatch inside a transition so the optimistic message can paint before
+    // the server action finishes. Calling the action directly holds the UI
+    // until the reply returns, and pending never becomes true.
+    startTransition(() => {
+      if (!hasIdea) beginAction(formData);
+      else chatAction(formData);
+    });
   }
 
   function draftBriefNow() {
@@ -539,7 +547,9 @@ export function JuiceIdeaChatWorkspace({
     const formData = new FormData();
     formData.set("project_id", project.id);
     formData.set("allow_partial", "1");
-    briefAction(formData);
+    startTransition(() => {
+      briefAction(formData);
+    });
   }
 
   function retryLast() {
@@ -552,7 +562,9 @@ export function JuiceIdeaChatWorkspace({
     formData.set("project_id", project.id);
     formData.set("message", lastUser.content);
     formData.set("raw_idea", lastUser.content);
-    chatAction(formData);
+    startTransition(() => {
+      chatAction(formData);
+    });
   }
 
   function applyStarter(text: string) {

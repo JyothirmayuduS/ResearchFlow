@@ -562,8 +562,27 @@ def _open_unit(after_number: str) -> str | None:
     return _canon_unit(token)
 
 
+def _uncertain_number_unit(window: str, *, at_end: bool = False) -> tuple[str, str | None, str] | None:
+    """Keep a value and its uncertainty together even when both have units."""
+    body = (
+        rf"(?<![\d.])(?P<value>{_NUMBER})\s*(?P<unit>{_KNOWN_UNIT})?"
+        rf"\s*(?:±|\+/-)\s*(?P<error>{_NUMBER})\s*(?P<error_unit>{_KNOWN_UNIT})?"
+    )
+    pattern = body + r"\s*$" if at_end else r"^[\s:=,]*(?:of|was|were|is|at|to|from|by)?\s*" + body
+    match = re.search(pattern, window, re.I)
+    if not match:
+        return None
+    unit = _canon_unit(match.group("unit") or match.group("error_unit"))
+    if match.group("unit") and match.group("error_unit") and _canon_unit(match.group("unit")) != _canon_unit(match.group("error_unit")):
+        return None
+    return match.group("value"), unit, f"± {match.group('error')}"
+
+
 def _immediate_number_unit(window: str) -> tuple[str, str | None, str] | None:
     """A value this metric states at the start of its own window, before any later number."""
+    uncertain = _uncertain_number_unit(window)
+    if uncertain:
+        return uncertain
     immediate = re.search(
         rf"^[\s:=,]*(?:of|was|were|is|at|to|from|by)?\s*"
         rf"({_NUMBER})(?:\s*[±]\s*({_NUMBER}))?(?:\s*({_KNOWN_UNIT}))?"
@@ -583,6 +602,9 @@ def _immediate_number_unit(window: str) -> tuple[str, str | None, str] | None:
 
 
 def _parse_number_unit(window: str) -> tuple[str, str | None, str] | None:
+    uncertain = _uncertain_number_unit(window)
+    if uncertain:
+        return uncertain
     immediate = re.search(
         rf"^[\s:=,]*(?:of|was|were|is|at|to|from|by)?\s*"
         rf"({_NUMBER})(?:\s*[±]\s*({_NUMBER}))?(?:\s*({_KNOWN_UNIT}))?"
@@ -732,6 +754,9 @@ def _next_metric_at(text: str, *, continuation: bool = False) -> int | None:
 
 def _adjacent_before(sentence: str, start: int) -> tuple[str, str | None, str] | None:
     before = sentence[max(0, start - 56) : start]
+    uncertain = _uncertain_number_unit(before, at_end=True)
+    if uncertain:
+        return uncertain
     parsed_before = _parse_number_unit(before)
     adjacent = before.rstrip(" ,;")
     if parsed_before and re.search(
@@ -1097,6 +1122,8 @@ def extract_results(abstract: str, *, source_id: str = "", title: str = "") -> l
     for index, sentence in enumerate(sentences):
         spans = _metric_spans(sentence)
         for match in re.finditer(rf"({_NUMBER})\s*%\s+(?:test\s+)?accuracy\b", sentence, re.I):
+            if re.search(r"(?:±|\+/-)\s*$", sentence[:match.start()]):
+                continue
             spans.append((match.start(), match.end(), "accuracy"))
         spans.sort()
         occupied: list[tuple[int, int]] = []

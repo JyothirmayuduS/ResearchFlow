@@ -1,0 +1,35 @@
+"""Regressions from a live researcher conversation; no model calls."""
+import unittest
+from app.evidence import extract_results
+from app.provider import _normalize_student_markdown
+
+class AnswerIntegrityTests(unittest.TestCase):
+    def test_uncertainty_is_not_the_primary_accuracy(self):
+        for sentence, expected in (
+            ("Cross-validation yielded 97.41% ± 0.91% accuracy.", "97.41 ± 0.91"),
+            ("Mean validation accuracy was 95.75% ± 3.88%.", "95.75 ± 3.88"),
+            ("Across runs, 91% +/- 2% accuracy was observed.", "91 ± 2"),
+        ):
+            with self.subTest(sentence=sentence):
+                values = [r.value + " " + r.uncertainty.replace(" %", "") for r in extract_results(sentence) if r.metric == "accuracy"]
+                self.assertEqual(values, [expected])
+
+    def test_unrelated_number_is_not_a_metric(self):
+        self.assertFalse(extract_results("Accuracy was evaluated using 120 samples."))
+        self.assertFalse(extract_results("The accuracy of the approach is discussed in 2024."))
+
+    def test_malformed_table_separator_is_repaired(self):
+        for raw in (
+            "| Dataset | Portal | Goal | Notes |\n|---|---|---|---|>\n\n| A | B | C | D |",
+            "| Dataset | Portal | Goal | Notes ||\n|---|---|---|---||\n| A | B | C | D |",
+        ):
+            repaired = _normalize_student_markdown(raw)
+            self.assertEqual(repaired.splitlines(), [
+                "| Dataset | Portal | Goal | Notes |",
+                "| --- | --- | --- | --- |",
+                "| A | B | C | D |",
+            ])
+            self.assertEqual(_normalize_student_markdown(repaired), repaired)
+
+if __name__ == "__main__":
+    unittest.main()

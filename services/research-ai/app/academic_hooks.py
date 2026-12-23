@@ -1248,6 +1248,8 @@ def _idea_terms(query: str) -> list[str]:
 def _search_queries_tagged(query: str) -> list[dict[str, str]]:
     """Return ordered queries with research-context source labels for provenance."""
     intent = parse_research_intent(query)
+    if not (intent.search_terms or intent.sensors_or_technologies or intent.methods_named):
+        return []
     seed = _idea_seed_query(query)
     domain = detect_domain(query)
     # Order: modality complementary queries first (budget), then problem seed,
@@ -1479,6 +1481,18 @@ def search_literature(
         }
         return []
     intent = parse_research_intent(query)
+    if not (intent.search_terms or intent.sensors_or_technologies or intent.methods_named):
+        _LAST_RETRIEVAL_PROVENANCE = {
+            "available": False,
+            "intent_fingerprint": intent_fingerprint(intent),
+            "queries": [],
+            "failures": [],
+            "skipped_reason": "topic_unspecified",
+            "selected_dois": [],
+            "funnel": {"presented": 0},
+        }
+        remember_papers([], query=query)
+        return []
     seed = _idea_seed_query(query)
     if len(seed) < 8 and len(_clean_query(query)) < 8:
         _LAST_RETRIEVAL_PROVENANCE = {

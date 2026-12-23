@@ -587,6 +587,15 @@ def parse_research_context(
         ethics.extend(_ETHICS_PATTERN.findall(clause))
         constraints.extend(_other_constraints(clause))
 
+    # Reuse the explicit feasibility constraints from the intent parser. A vague
+    # request about a budget is not itself a known constraint; normalize the
+    # affirmative low-cost aliases through the existing clause extraction.
+    constraints.extend(
+        item for item in parsed.technical_constraints
+        if item not in {"budget", "cheap", "low cost", "low-cost"}
+    )
+    if parsed.budget == "zero budget":
+        constraints.append(parsed.budget)
     methods.extend(parsed.methods_named)
     instruments.extend(parsed.sensors_or_technologies)
     methods = _filter_negated(methods, negated)

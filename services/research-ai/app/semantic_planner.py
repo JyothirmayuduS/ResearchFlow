@@ -289,6 +289,12 @@ _WRITING_ASSIST_RE = re.compile(
     re.I,
 )
 
+_MONEY_BUDGET_BEFORE_RE = re.compile(
+    r"(?:₹|\$|€|£|rs\.?|inr|usd|eur|gbp)\s*\d[\d,]*(?:\.\d+)?(?:\s+[a-z-]{2,18}){0,2}\s+budget\b",
+    re.I,
+)
+_ROADMAP_RE = re.compile(r"\b(?:roadmap|road[- ]map|implementation\s+plan|week[- ]by[- ]week|\d+[- ]week\s+(?:plan|roadmap|schedule))\b", re.I)
+
 _CONSTRAINED_DURATION_RE = re.compile(
     r"(?:,\s*|\band\s+|\bonly\s+|\bwithin\s+|\bin\s+)"
     r"(?P<count>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
@@ -630,7 +636,7 @@ def _extract_prior_candidate_entities(history: list[dict[str, str]]) -> list[str
             label = re.sub(r"\*+", "", m.group(1)).strip(" -:|.")
             if label and label not in entities:
                 entities.append(label[:100])
-            if len(entities) >= 8:
+            if len(entities) >= 12:
                 return entities
     return entities
 
@@ -647,7 +653,7 @@ def _detect_conversation_operation(
     if is_topic_change:
         return "topic_change", [], False
     if is_correction and has_prior_turns:
-        return "correct", prior_entities[:6], bool(prior_entities)
+        return "correct", prior_entities[:12], bool(prior_entities)
     if not has_prior_turns:
         return "new_request", [], False
 
@@ -671,7 +677,7 @@ def _detect_conversation_operation(
                 if idx_hits:
                     selected = [prior_entities[i - 1] for i in idx_hits]
                 else:
-                    selected = list(prior_entities[:6])
+                    selected = list(prior_entities[:12])
             lock = op in ("shortlist", "rank", "compare", "refine", "implement") and bool(selected)
             return op, selected, lock
     return "continue" if len((msg or "").split()) <= 16 else "new_request", [], False
@@ -823,7 +829,13 @@ def build_deterministic_plan(
     wants_code = bool(_CODE_ASSIST_RE.search(msg))
     wants_writing = bool(_WRITING_ASSIST_RE.search(msg)) or ("writing" in sections)
     wants_datasets = "datasets" in sections
-    wants_timeline = "timeline" in sections
+    resolved_budget = intent.budget
+    if not resolved_budget or resolved_budget == "budget":
+        b_match = _MONEY_BUDGET_BEFORE_RE.search(msg)
+        if b_match:
+            resolved_budget = b_match.group(0).strip()
+
+    wants_timeline = ("timeline" in sections) or bool(_ROADMAP_RE.search(msg))
     wants_literature = "literature" in sections and domain_specified and not broad_exploration
     wants_methods = "methods" in sections
     wants_evaluation = "evaluation" in sections
@@ -847,12 +859,12 @@ def build_deterministic_plan(
 
     # Retain prior decisions/constraints without contaminating new topics.
     retained_decisions: list[str] = []
-    if intent.budget:
-        retained_decisions.append(f"budget: {intent.budget}")
+    if resolved_budget:
+        retained_decisions.append(f"budget: {resolved_budget}")
     if resolved_timeline:
         retained_decisions.append(f"timeline: {resolved_timeline}")
     for c in intent.technical_constraints:
-        if c not in retained_decisions and not c.startswith("zero budget"):
+        if c not in retained_decisions and not c.startswith("zero budget") and not (c == "budget" and resolved_budget):
             retained_decisions.append(c)
 
     missing_info: list[str] = []
@@ -947,13 +959,22 @@ def build_deterministic_plan(
 
     queries: list[str] = []
     if run_retrieval:
-        queries = _compose_queries_from_concepts(
-            subject_concepts if subject_concepts else raw_concepts,
-            scientific_topic,
-            intent.methods_named,
-            wants_datasets,
-            wants_evaluation,
-        )
+        if selection_lock and referenced_entities:
+            # Ground retrieval directly on the referenced candidate entities rather
+            # than conversational shortlisting meta-instructions.
+            queries = _sanitize_retrieval_queries(
+                list(referenced_entities[:5]),
+                raw_concepts + [tok for e in referenced_entities[:5] for tok in extract_substantive_concepts(e, max_concepts=4)],
+                excluded,
+            )
+        else:
+            queries = _compose_queries_from_concepts(
+                subject_concepts if subject_concepts else raw_concepts,
+                scientific_topic,
+                intent.methods_named,
+                wants_datasets,
+                wants_evaluation,
+            )
         if not queries:
             run_retrieval = False
 
@@ -1057,7 +1078,7 @@ def build_deterministic_plan(
         missing_information=missing_info,
         justified_assumptions=justified_assumptions,
         explicit_constraints=retained_decisions,
-        budget=intent.budget,
+        budget=resolved_budget,
         timeline=resolved_timeline,
         output_preferences=OutputPreferences(
             desired_format=(

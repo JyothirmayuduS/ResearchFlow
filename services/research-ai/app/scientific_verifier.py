@@ -78,6 +78,89 @@ _BINARIZATION_CAVEAT_RE = re.compile(r"\b(?:binariz|threshold(?:ed|ing)|discreti
 
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\])>,;\"']+)", re.I)
 
+# 8. Unsupported published/baseline numeric claims not grounded in accepted evidence.
+_BASELINE_OR_PUBLISHED_PCT_RE = re.compile(
+    r"(?:(?:published|reported|prior|existing|benchmark|baseline|literature|hits?|achieves?|attains?|reaches?|reports?)\s+"
+    r"(?:an?\s+)?(?:accuracy|f1|precision|recall|roc[- ]?auc|pr[- ]?auc|auroc|auc|r2|r²)?\s*(?:of|at|around|is|was|=|:|~|≈)?\s*"
+    r"(?P<val>\d+(?:\.\d+)?)\s*%)"
+    r"|(?:~(?P<tilde_val>\d+(?:\.\d+)?)\s*%\s*(?:to\s*~?\d+(?:\.\d+)?\s*%)?\s*(?:accuracy|f1|recall|precision|auc)?)",
+    re.I,
+)
+_HYPOTHETICAL_MARKER_RE = re.compile(
+    r"\b(?:hypothes|target|example|illustrative|placeholder|rough|if you|for instance|e\.g\.|goal|aim\s+for|aspirational|unverified|coaching\s+target)\b",
+    re.I,
+)
+
+# 9. Common method tokens for contradictory method-metric attribution checks.
+_COMMON_METHOD_RE = re.compile(
+    r"\b(random\s+forests?|xgboost|lightgbm|catboost|decision\s+trees?|logistic\s+regression|"
+    r"linear\s+regression|support\s+vector(?:\s+machines?)?|svm|svr|k-?nn|k-?nearest|"
+    r"neural\s+networks?|cnn|convolutional\s+neural\s+network|lstm|transformer|bert|"
+    r"densenet\d*|resnet\d*|efficientnet\w*|autoencoder|naive\s+bayes|mlp)\b",
+    re.I,
+)
+
+# 10. Unverified novelty claims when evidence pool is empty or sparse.
+_UNVERIFIED_NOVELTY_RE = re.compile(
+    r"(?:\bnovelty\s+claim\s*(?:\([^)]*\))?\s*:)"
+    r"|(?:\b(?:first\s+to\s+(?:propose|apply|show|demonstrate|combine|study)|no\s+(?:prior|existing)\s+(?:work|study|studies|paper)\s+(?:has|exists?)|nobody\s+has\s+(?:done|studied|tried)|proven\s+novel)\b)",
+    re.I,
+)
+_NOVELTY_HEDGE_RE = re.compile(
+    r"\b(?:candidate|hypothesis|unverified|tentative|pending\s+literature|must\s+be\s+checked|not\s+yet\s+verified|cannot\s+confirm\s+novelty)\b",
+    re.I,
+)
+
+# 11. Statistical proof/guarantee overclaims.
+_STAT_GUARANTEE_RE = re.compile(
+    r"\b(?:to\s+prove\s+[^.?!;\n]{0,60}(?:statistically\s+significant|accuracy\s+gain|improvement|superiority))"
+    r"|(?:p\s*[<≤=]\s*0?\.\d+\s+proves?\b)"
+    r"|(?:guarantees?\s+(?:statistical\s+)?significance\b)",
+    re.I,
+)
+
+# 12. Missing-abstract-metric treated as opportunity/research gap.
+_MISSING_ABSTRACT_GAP_RE = re.compile(
+    r"(?:abstract\s+(?:lacks?|does\s+not\s+report|doesn't\s+report|has\s+no|omits?)\s+(?:quantitative\s+)?metrics?[^.?!\n]{0,90}(?:gap|opportunity|novel|establish\s+a\s+.*benchmark))",
+    re.I,
+)
+
+
+def _normalize_num(raw: str) -> str:
+    return (raw or "").strip().rstrip("%").replace(" ", "")
+
+
+def _canonical_method_name(raw: str) -> str:
+    low = re.sub(r"\s+", " ", (raw or "").strip().lower())
+    if low.startswith("random forest"):
+        return "random forest"
+    if low.startswith("decision tree"):
+        return "decision tree"
+    if low in ("convolutional neural network", "cnn"):
+        return "cnn"
+    if low.startswith("support vector") or low in ("svm", "svr"):
+        return "svm"
+    if low.startswith("k-nn") or low.startswith("knn") or low.startswith("k-nearest"):
+        return "knn"
+    return low
+
+
+def _build_evidence_value_map(evidence: EvidencePackage) -> tuple[set[str], dict[str, set[str]]]:
+    """Return (all_verified_numeric_values, value -> set(canonical_allowed_methods))."""
+    allowed_values: set[str] = set()
+    value_methods: dict[str, set[str]] = {}
+    for p in evidence.papers or []:
+        for r in p.extracted_results or []:
+            raw_val = str(r.get("value") or "")
+            for num in re.findall(r"\d+(?:\.\d+)?", raw_val):
+                nv = _normalize_num(num)
+                if not nv:
+                    continue
+                allowed_values.add(nv)
+                m = _canonical_method_name(str(r.get("method") or "unknown"))
+                value_methods.setdefault(nv, set()).add(m)
+    return allowed_values, value_methods
+
 
 def run_scientific_reasoning_checks(
     reply: str,
@@ -197,7 +280,7 @@ def run_scientific_reasoning_checks(
             }
         )
 
-    # 7. Rejected evidence leakage (strict end-to-end evidence lifecycle).
+    # 7. Rejected evidence leakage (DOIs AND distinctive titles — fail-closed lifecycle).
     rejected_dois = {normalize_doi(d) for d in (evidence.rejected_dois or []) if d}
     leaked_rejected: list[str] = []
     if rejected_dois:
@@ -205,15 +288,150 @@ def run_scientific_reasoning_checks(
             d = normalize_doi(m.group(1).rstrip("."))
             if d in rejected_dois and d not in leaked_rejected:
                 leaked_rejected.append(d)
-    checks["no_rejected_evidence_leak"] = len(leaked_rejected) == 0
-    if leaked_rejected:
+    leaked_titles: list[str] = []
+    low_text = text.lower()
+    for rt in evidence.rejected_titles or []:
+        clean_rt = re.sub(r"\s+", " ", str(rt or "").strip().lower())
+        if len(clean_rt) >= 25 and clean_rt[:48] in low_text:
+            leaked_titles.append(rt[:80])
+    checks["no_rejected_evidence_leak"] = len(leaked_rejected) == 0 and len(leaked_titles) == 0
+    if leaked_rejected or leaked_titles:
+        bits: list[str] = []
+        if leaked_rejected:
+            bits.append(f"DOI(s): {', '.join(leaked_rejected[:4])}")
+        if leaked_titles:
+            bits.append(f"title(s): {', '.join(leaked_titles[:2])}")
         issues.append(
             {
                 "code": "rejected_evidence_leaked",
                 "severity": "critical",
-                "message": f"Previously rejected DOI(s) reappeared in the final response: {', '.join(leaked_rejected[:4])}.",
-                "repair_hint": "Remove all rejected DOIs and any claims or table rows referencing them.",
+                "message": f"Previously rejected evidence reappeared in the final response ({'; '.join(bits)}).",
+                "repair_hint": "Remove all rejected DOIs/titles and any claims or table rows referencing them.",
             }
         )
+
+    # 8. Evidence-bound numerical claims & contradictory method-metric attribution.
+    allowed_values, value_methods = _build_evidence_value_map(evidence)
+    contradictory_attrs: list[str] = []
+    for nv, methods_in_evidence in value_methods.items():
+        if not nv or len(nv) < 2:
+            continue
+        # Only inspect numeric values containing a decimal or >=2 digits with %/unit context
+        # to avoid false positives on small integers like "2" or "5".
+        if "." not in nv and int(nv) < 10:
+            continue
+        pat = re.compile(rf"(?<!\d){re.escape(nv)}(?:\s*%)?(?!\d)")
+        for m in pat.finditer(text):
+            left = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start()))
+            right_candidates = [idx for idx in (text.find(".", m.end()), text.find("\n", m.end())) if idx != -1]
+            right = min(right_candidates) if right_candidates else len(text)
+            sentence = text[left + 1 : right]
+            # Ignore verbatim inventory lines that explicitly state method=unknown.
+            if re.search(r"\bmethod\s*=\s*unknown\b", sentence, re.I):
+                continue
+            named_methods = {_canonical_method_name(x) for x in _COMMON_METHOD_RE.findall(sentence)}
+            if not named_methods:
+                continue
+            if methods_in_evidence == {"unknown"}:
+                contradictory_attrs.append(f"{nv} attributed to {sorted(named_methods)[0]} (evidence: method=unknown)")
+            elif not (named_methods & methods_in_evidence) and "unknown" not in methods_in_evidence:
+                contradictory_attrs.append(
+                    f"{nv} attributed to {sorted(named_methods)[0]} (evidence: {','.join(sorted(methods_in_evidence))})"
+                )
+    checks["method_metric_attribution_integrity"] = len(contradictory_attrs) == 0
+    if contradictory_attrs:
+        issues.append(
+            {
+                "code": "contradictory_method_attribution",
+                "severity": "critical",
+                "message": (
+                    "Metric attribution contradicts extracted evidence: "
+                    + "; ".join(contradictory_attrs[:3])
+                ),
+                "repair_hint": (
+                    "Keep each extracted metric attached strictly to its evidence method label "
+                    "(leave as 'method unknown in abstract — verify full text' when unspecified)."
+                ),
+            }
+        )
+
+    unsupported_nums: list[str] = []
+    for m in _BASELINE_OR_PUBLISHED_PCT_RE.finditer(text):
+        raw_num = m.group("val") or m.group("tilde_val") or ""
+        nv = _normalize_num(raw_num)
+        if not nv:
+            continue
+        if nv in allowed_values:
+            continue
+        left = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start()))
+        right_candidates = [idx for idx in (text.find(".", m.end()), text.find("\n", m.end())) if idx != -1]
+        right = min(right_candidates) if right_candidates else len(text)
+        sentence = text[left + 1 : right]
+        if _HYPOTHETICAL_MARKER_RE.search(sentence):
+            continue
+        if nv not in unsupported_nums:
+            unsupported_nums.append(f"{nv}%")
+    checks["published_numeric_grounding"] = len(unsupported_nums) == 0
+    if unsupported_nums:
+        issues.append(
+            {
+                "code": "unsupported_published_metric",
+                "severity": "major",
+                "message": (
+                    "Published/baseline percentage(s) not grounded in accepted retrieved evidence: "
+                    + ", ".join(unsupported_nums[:4])
+                ),
+                "repair_hint": (
+                    "Remove unverified baseline/published numbers or label them explicitly as "
+                    "unknown/to-be-measured against a replicated baseline."
+                ),
+            }
+        )
+
+    # 9. Unverified novelty claims when literature pool is empty or sparse.
+    hit_novelty = False
+    if len(evidence.papers or []) < 2:
+        for m in _UNVERIFIED_NOVELTY_RE.finditer(text):
+            window = text[max(0, m.start() - 100) : min(len(text), m.end() + 140)]
+            if not _NOVELTY_HEDGE_RE.search(window):
+                hit_novelty = True
+                break
+    checks["novelty_claim_honesty"] = not hit_novelty
+    if hit_novelty:
+        issues.append(
+            {
+                "code": "unverified_novelty_claim",
+                "severity": "major",
+                "message": "Reply presents an unverified hypothesis as a confirmed/standalone novelty claim without sufficient comparable literature.",
+                "repair_hint": "Label proposed contributions as tentative candidate hypotheses pending focused literature verification.",
+            }
+        )
+
+    # 10. Statistical proof/guarantee overclaims.
+    hit_stat_guarantee = bool(_STAT_GUARANTEE_RE.search(text))
+    checks["no_statistical_guarantee"] = not hit_stat_guarantee
+    if hit_stat_guarantee:
+        issues.append(
+            {
+                "code": "statistical_guarantee_overclaim",
+                "severity": "major",
+                "message": "Reply claims a statistical test or p-value 'proves' significance or an accuracy gain.",
+                "repair_hint": "State that statistical tests assess evidence against a null hypothesis (with effect sizes and confidence intervals), not proof.",
+            }
+        )
+
+    # 11. Missing-abstract-metric framed as opportunity/gap.
+    if _MISSING_ABSTRACT_GAP_RE.search(text):
+        checks["no_missing_abstract_gap"] = False
+        issues.append(
+            {
+                "code": "missing_metric_gap_fabrication",
+                "severity": "major",
+                "message": "Reply infers a research gap or benchmark opportunity solely because an abstract lacks quantitative metrics.",
+                "repair_hint": "Do not treat missing abstract metrics as a research gap; note that full text must be verified.",
+            }
+        )
+    else:
+        checks["no_missing_abstract_gap"] = True
 
     return issues, checks

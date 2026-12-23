@@ -3045,7 +3045,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         f"tier={tele['model_tier']};domain_specified={tele['domain_specified']};"
         f"retrieval={evidence.retrieval_executed};kept={len(evidence.papers)};"
         f"rejected={evidence.rejected_count};reranked={evidence.reranker_used};"
-        f"verified={v_report.passed};repaired={v_report.repaired};"
+        f"verified={v_report.passed};severity={v_report.severity};"
+        f"issues={len(v_report.issues)};repaired={v_report.repaired};"
         f"sanitized={v_report.sanitized};model_check={v_report.model_check_used};"
         f"open_circuits={router_snap['open_circuit_count']}"
     )

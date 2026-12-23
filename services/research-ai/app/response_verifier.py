@@ -443,6 +443,22 @@ def sanitize_reply_deterministic(
     text = _DOI_RE.sub(_scrub_doi, text)
     text = re.sub(r"https?://(?:dx\.)?doi\.org/\[unverified citation removed\]", "[unverified citation removed]", text, flags=re.I)
 
+    # Remove lines referencing rejected paper titles (even without DOI).
+    rejected_title_prefixes = [
+        re.sub(r"\s+", " ", str(rt or "").strip().lower())[:48]
+        for rt in (evidence.rejected_titles or [])
+        if len(str(rt or "").strip()) >= 25
+    ]
+    if rejected_title_prefixes:
+        kept_lines: list[str] = []
+        for line in text.split("\n"):
+            low_line = re.sub(r"\s+", " ", line.lower())
+            if any(pref in low_line for pref in rejected_title_prefixes):
+                changed = True
+                continue
+            kept_lines.append(line)
+        text = "\n".join(kept_lines)
+
     # Collapse extra blank lines.
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text, changed

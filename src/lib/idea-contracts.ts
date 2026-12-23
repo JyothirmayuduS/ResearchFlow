@@ -1,10 +1,13 @@
 import { z } from "zod";
 
+export const ResearchContextSchema = z.record(z.string(), z.unknown());
+
 export const ModuleResponseMeta = z.object({
   status: z.enum(["ok", "needs_input", "failed"]),
   evidence_refs: z.array(z.string()).default([]),
   warnings: z.array(z.string()).default([]),
   confidence: z.number().min(0).max(1).default(0.5),
+  research_context: ResearchContextSchema.optional(),
 });
 
 export const ClarificationQuestionSchema = z.object({
@@ -56,11 +59,19 @@ export const ChatOutputSchema = ModuleResponseMeta.extend({
   }),
 });
 
+export const ContextOutputSchema = ModuleResponseMeta.extend({
+  output: z.object({
+    research_context: ResearchContextSchema,
+  }),
+});
+
 export type BriefBody = z.infer<typeof BriefBodySchema>;
 export type ClarifyOutput = z.infer<typeof ClarifyOutputSchema>;
 export type BriefOutput = z.infer<typeof BriefOutputSchema>;
 export type QuestionsOutput = z.infer<typeof QuestionsOutputSchema>;
 export type ChatOutput = z.infer<typeof ChatOutputSchema>;
+export type ContextOutput = z.infer<typeof ContextOutputSchema>;
+export type ResearchContextBody = z.infer<typeof ResearchContextSchema>;
 
 export function fixtureChat(
   rawIdea: string,

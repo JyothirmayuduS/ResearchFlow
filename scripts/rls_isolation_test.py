@@ -21,6 +21,7 @@ MIGRATIONS = [
     ROOT / "supabase/migrations/20260308000002_stage2_idea_analyst.sql",
     ROOT / "supabase/migrations/20261222000003_stage4_rls_isolation.sql",
     ROOT / "supabase/migrations/20261222000004_stage4_function_grants.sql",
+    ROOT / "supabase/migrations/20261223000005_research_context.sql",
 ]
 DB_NAME = os.environ.get("RF_RLS_TEST_DB", "researchflow_rls_test")
 PROTECTED_TABLES = [
@@ -38,6 +39,8 @@ PROTECTED_TABLES = [
     "research_question_set_versions",
     "research_questions",
     "approvals",
+    "research_contexts",
+    "research_context_versions",
 ]
 
 
@@ -505,6 +508,101 @@ def main() -> int:
         scalar(audit_action) == "project.updated" and "tampered" not in audit_update.stdout,
         "Audit logs cannot be updated by authenticated users",
     )
+
+    as_user(
+        user_a,
+        f"""
+        SELECT public.save_research_context(
+          '{project_id}',
+          0,
+          '{{"sample_or_population":{{"status":"known","values":["seawater"]}}}}'::jsonb,
+          'seed context'
+        );
+        """,
+    )
+    context_a = as_user(
+        user_a,
+        f"SELECT current_version FROM public.research_contexts WHERE project_id = '{project_id}';",
+    )
+    expect(scalar(context_a) == "1", "User A can create project research context")
+
+    context_b = as_user(
+        user_b,
+        f"SELECT count(*) FROM public.research_contexts WHERE project_id = '{project_id}';",
+    )
+    versions_b = as_user(
+        user_b,
+        f"SELECT count(*) FROM public.research_context_versions WHERE project_id = '{project_id}';",
+    )
+    expect(
+        scalar(context_b) == "0" and scalar(versions_b) == "0",
+        "User B cannot read User A's research context",
+    )
+
+    write_context_b = as_user(
+        user_b,
+        f"""
+        SELECT public.save_research_context(
+          '{project_id}',
+          1,
+          '{{"sample_or_population":{{"status":"known","values":["stormwater"]}}}}'::jsonb,
+          'stolen update'
+        );
+        """,
+        check=False,
+    )
+    expect(write_context_b.returncode != 0, "User B cannot update User A's research context")
+
+    as_user(
+        user_a,
+        f"""
+        SELECT public.save_research_context(
+          '{project_id}',
+          1,
+          '{{"sample_or_population":{{"status":"known","values":["stormwater"]}}}}'::jsonb,
+          'corrected sample'
+        );
+        """,
+    )
+    version_after = as_user(
+        user_a,
+        f"SELECT current_version FROM public.research_contexts WHERE project_id = '{project_id}';",
+    )
+    history_count = as_user(
+        user_a,
+        f"SELECT count(*) FROM public.research_context_versions WHERE project_id = '{project_id}';",
+    )
+    expect(
+        scalar(version_after) == "2" and scalar(history_count) == "2",
+        "Context updates keep version history",
+    )
+
+    stale = as_user(
+        user_a,
+        f"""
+        SELECT public.save_research_context(
+          '{project_id}',
+          1,
+          '{{"sample_or_population":{{"status":"known","values":["stale"]}}}}'::jsonb,
+          'stale write'
+        );
+        """,
+        check=False,
+    )
+    current_body = as_user(
+        user_a,
+        f"SELECT body::text FROM public.research_contexts WHERE project_id = '{project_id}';",
+    )
+    expect(
+        stale.returncode != 0 and "stormwater" in current_body.stdout and "stale" not in current_body.stdout,
+        "Stale context writes are rejected",
+    )
+
+    member_context = as_user(
+        user_c,
+        f"SELECT count(*) FROM public.research_contexts WHERE project_id = '{project_id}';",
+    )
+    expect(scalar(member_context) == "1", "Authorized project member reads research context")
 
     print("All two-user isolation tests passed.")
     return 0

@@ -11,6 +11,7 @@ machine-extract RMSE/R² from abstracts → free dataset pack + coaching priors.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -37,6 +38,8 @@ from .research_intent import (
     intent_fingerprint,
     parse_research_intent,
     plan_search_queries,
+    focused_search_query,
+    recall_search_query,
     search_context_from_intent,
 )
 
@@ -615,9 +618,18 @@ def _topic_relevance(paper: dict[str, Any], *, domain: DomainId = "general") -> 
     return score
 
 
+def _plain_scholarly_text(value: object) -> str:
+    text = html.unescape(str(value or ""))
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _enrich_paper(paper: dict[str, Any], *, domain: DomainId = "general") -> dict[str, Any]:
     out = dict(paper)
-    abs_ = str(out.get("abstract") or "")
+    if out.get("title"):
+        out["title"] = _plain_scholarly_text(out.get("title"))
+    abs_ = _plain_scholarly_text(out.get("abstract") or "")
+    out["abstract"] = abs_
     out["extracted_metrics"] = extract_abstract_metrics(abs_)
     out["extracted_methods"] = extract_abstract_methods(abs_)
     out["relevance"] = _topic_relevance(out, domain=domain)
@@ -1373,13 +1385,16 @@ def _rank_and_trim(
         if float(p.get("relevance") or 0) < 0.4
     ]
     # Drop junk entirely — empty is better than an irrelevant DOI.
-    # Presentation prefers direct matches when the verified pool contains them.
-    direct = [
+    # Verified presentation keeps direct matches only. Method neighbours and
+    # unrelated papers are not filler when the asked target was not retrieved.
+    from .doi_verify import _target_mismatch
+
+    kept = [
         paper
         for paper in (on_topic + weak)
         if (paper.get("relevance_class") or classify_relevance(paper, intent)) == "direct"
-    ]
-    kept = (direct or (on_topic + weak))[:limit]
+        and not _target_mismatch(paper, intent)
+    ][:limit]
     # Resolve only the papers that will be presented. Ranking does not need Crossref.
     resolved_kept: list[dict[str, Any]] = []
     for paper in kept:
@@ -1549,8 +1564,17 @@ def search_literature(
         )
         return rows
 
-    # One complementary diversifier query (modality preferred).
+    # One complementary diversifier query (modality preferred). A target-plus-
+    # modality recall query is next, so diversifiers are not trapped by a
+    # sample-constrained first query.
     complementary = [row["query"] for row in tagged if row["source"] == "modality"][:1]
+    if not complementary:
+        # Keep the sample in the diversifier query. Dropping it hides papers
+        # that name the asked matrix, and a failed primary provider must not
+        # leave the pool with only off-target modality hits.
+        recall = recall_search_query(intent) or focused_search_query(intent)
+        if recall:
+            complementary = [recall]
     if not complementary and queries:
         complementary = queries[:1]
 

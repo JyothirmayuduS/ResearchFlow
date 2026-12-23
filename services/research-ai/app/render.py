@@ -261,6 +261,18 @@ def apply_deterministic_facts(
         return cleaned
     if _facts_preserved(text, papers, intent):
         return scrub_dataset_urls(strip_fact_markers(text), intent)
-    prose = scrub_dataset_urls(_strip_fact_block(text), intent)
+    prose = _strip_fact_block(text)
+    # The final validator can run after an intermediate draft has already been
+    # normalized. Remove exact generated sections before reattaching them.
+    # User/model-authored sections with different content are preserved.
+    generated_body = strip_fact_markers(block)
+    for section in generated_body.split("\n\n"):
+        if section.strip():
+            prose = prose.replace(section.strip(), "")
+    if "datasets" in intent.requested_sections:
+        prose = prose.replace(render_dataset_urls(intent), "")
+    if "timeline" in intent.requested_sections:
+        prose = prose.replace(render_timeline(intent), "")
+    prose = scrub_dataset_urls(prose, intent, ensure_portals=False).strip()
     merged = (prose + "\n\n" + block).strip()
     return strip_fact_markers(merged)

@@ -125,7 +125,7 @@ def render_verified_datasets(intent: ResearchIntent) -> str:
     return "\n".join(lines)
 
 
-def scrub_dataset_urls(reply: str, intent: ResearchIntent | None = None) -> str:
+def scrub_dataset_urls(reply: str, intent: ResearchIntent | None = None, *, ensure_portals: bool = True) -> str:
     """Remove broken or invented dataset URLs from coaching prose."""
     text = reply or ""
     for broken in _BROKEN_DATASET_URLS:
@@ -137,7 +137,7 @@ def scrub_dataset_urls(reply: str, intent: ResearchIntent | None = None) -> str:
         text,
         flags=re.I,
     )
-    if intent is not None and "datasets" in intent.requested_sections:
+    if ensure_portals and intent is not None and "datasets" in intent.requested_sections:
         # Ensure verified portals remain available after scrubbing.
         if "https://archive.ics.uci.edu" not in text:
             text = text.rstrip() + "\n\n" + render_verified_datasets(intent)

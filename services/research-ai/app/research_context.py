@@ -142,8 +142,18 @@ _BUDGET = re.compile(
     re.I,
 )
 _CORRECTION = re.compile(
-    r"\b(?:instead|rather than|correction|actually|replace|no longer|"
-    r"change(?:d)? to|switch(?:ed)? to|use .+ instead)\b",
+    r"\b(?:instead of|rather than|correction|no longer|"
+    r"change(?:d)? to|switch(?:ed)? to|use .+ instead|"
+    r"replace .+ with|actually[,:]?\s+(?:use|the samples?|switch|change))\b",
+    re.I,
+)
+_GENERIC_WATER_SAMPLE = re.compile(
+    r"^(?:(?:agricultural|environmental|clinical)\s+)?water(?:\s+samples?)?$",
+    re.I,
+)
+_SPECIFIC_WATER_MATRIX = re.compile(
+    r"\b(?:drinking water|potable water|stormwater|seawater|wastewater|"
+    r"groundwater|freshwater|sewage|effluent)\b",
     re.I,
 )
 _ADDITIVE = re.compile(r"\b(?:also|additionally|as well|plus)\b", re.I)
@@ -635,6 +645,22 @@ def coerce_research_context(raw: Any) -> ResearchContext | None:
     return _finalize(context)
 
 
+def _tokens(text: str) -> set[str]:
+    return {token for token in re.findall(r"[a-z0-9]+", _key(text)) if token}
+
+
+def _keys_overlap(left_key: str, right_key: str) -> bool:
+    if left_key == right_key:
+        return True
+    left_tokens = _tokens(left_key)
+    right_tokens = _tokens(right_key)
+    if not left_tokens or not right_tokens:
+        return False
+    # Whole-token containment only. Character substrings such as water/seawater
+    # are different matrices, not the same stored value.
+    return left_tokens <= right_tokens or right_tokens <= left_tokens
+
+
 def _values_overlap(left: ContextSlot, right: ContextSlot) -> bool:
     left_keys = {_key(value) for value in left.values}
     right_keys = {_key(value) for value in right.values}
@@ -643,10 +669,49 @@ def _values_overlap(left: ContextSlot, right: ContextSlot) -> bool:
     if left_keys == right_keys:
         return True
     return any(
-        left_key in right_key or right_key in left_key
+        _keys_overlap(left_key, right_key)
         for left_key in left_keys
         for right_key in right_keys
     )
+
+
+def _is_generic_water_sample(value: str) -> bool:
+    return bool(_GENERIC_WATER_SAMPLE.match(_key(value)))
+
+
+def _has_specific_water_matrix(slot: ContextSlot) -> bool:
+    return any(_SPECIFIC_WATER_MATRIX.search(value or "") for value in slot.values)
+
+
+def _is_generic_water_slot(slot: ContextSlot) -> bool:
+    return bool(slot.values) and all(_is_generic_water_sample(value) for value in slot.values)
+
+
+def _refined_sample_slot(previous: ContextSlot, incoming: ContextSlot) -> ContextSlot | None:
+    """Keep or adopt a specific water matrix instead of a generic water value."""
+    if _is_generic_water_slot(previous) and _has_specific_water_matrix(incoming):
+        specific = [
+            item
+            for item in (incoming.items or [])
+            if _SPECIFIC_WATER_MATRIX.search(item.value or "")
+        ]
+        if not specific:
+            specific = [
+                ContextValue(value=value, provenance="explicit")
+                for value in incoming.values
+                if _SPECIFIC_WATER_MATRIX.search(value or "")
+            ]
+        return _slot_from_items(specific) if specific else incoming
+    if _has_specific_water_matrix(previous) and _is_generic_water_slot(incoming):
+        return previous
+    return None
+
+
+def _is_correction_message(message: str) -> bool:
+    text = (message or "").strip()
+    if not text or "?" in text:
+        return False
+    return bool(_CORRECTION.search(text))
 
 
 def _removed_by_negation(slot: ContextSlot, negated: set[str]) -> ContextSlot:
@@ -669,7 +734,7 @@ def merge_research_context(
     if prior is None:
         return _finalize(incoming.model_copy(deep=True))
 
-    correction = bool(_CORRECTION.search(message or ""))
+    correction = _is_correction_message(message or "")
     additive = bool(_ADDITIVE.search(message or ""))
     negated = _negated_terms(message or "")
     merged = prior.model_copy(deep=True)
@@ -702,6 +767,14 @@ def merge_research_context(
             continue
         if correction:
             setattr(merged, name, nxt)
+            continue
+        refined = (
+            _refined_sample_slot(previous, nxt)
+            if name == "sample_or_population"
+            else None
+        )
+        if refined is not None:
+            setattr(merged, name, refined)
             continue
         if _values_overlap(previous, nxt):
             preferred = previous if previous.status == "known" else nxt
@@ -794,15 +867,22 @@ def resolve_research_context(
         domain_hint=domain_hint,
         intent=intent if prior is None else None,
     )
+    artifact = None
     if artifact_text and artifact_text.strip():
         artifact = parse_research_context(
             artifact_text,
             provenance="extracted_artifact",
         )
-        extracted = fill_unknowns_from_artifact(extracted, artifact)
     if prior is None:
+        if artifact is not None:
+            extracted = fill_unknowns_from_artifact(extracted, artifact)
         return extracted
-    return merge_research_context(prior, extracted, message)
+    merged = merge_research_context(prior, extracted, message)
+    # Approved artifacts may fill remaining unknown slots, but must not
+    # reintroduce superseded values over an established project context.
+    if artifact is not None:
+        merged = fill_unknowns_from_artifact(merged, artifact)
+    return merged
 
 
 def format_research_context_for_prompt(context: ResearchContext) -> str:

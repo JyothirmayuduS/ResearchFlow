@@ -143,6 +143,38 @@ class ResearchContextWorkflowTests(unittest.TestCase):
         ).get("values") or []
         self.assertTrue(any("seawater" in str(item).lower() for item in values))
 
+    def test_questions_do_not_revive_a_superseded_sample(self) -> None:
+        prior = resolve_research_context(IDEA)
+        corrected = resolve_research_context(
+            "Use stormwater instead.",
+            idea=IDEA,
+            prior_context=context_as_dict(prior),
+        )
+        brief_body = BriefBody(
+            problem="Nitrate in stormwater is hard to monitor",
+            motivation="Coastal students need a low-cost check",
+            scope="One shoreline site",
+            assumptions=[],
+            constraints=[],
+            candidate_directions=[],
+            risks=[],
+            open_questions=[],
+        )
+        result = run_questions(
+            QuestionsRequest(
+                brief_title="Stormwater nitrate",
+                brief_body=brief_body,
+                prior_context=context_as_dict(corrected),
+                raw_idea=IDEA,
+            )
+        )
+        sample = (result.research_context or {}).get("sample_or_population") or {}
+        values = [str(item).lower() for item in sample.get("values") or []]
+        self.assertEqual(sample.get("status"), "known")
+        self.assertTrue(any("stormwater" in item for item in values))
+        self.assertFalse(any("seawater" in item for item in values))
+        self.assertFalse((result.research_context or {}).get("needs_clarification"))
+
     def test_conflicting_follow_up_sets_needs_clarification(self) -> None:
         prior = resolve_research_context("Measure metals in seawater samples.")
         conflicted = resolve_research_context(

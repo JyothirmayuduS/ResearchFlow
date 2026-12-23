@@ -2507,8 +2507,11 @@ def run_questions(req: QuestionsRequest) -> QuestionsOutput:
     artifact_text = (
         f"{req.brief_title}\n{req.brief_body.model_dump_json()}"
     )
+    # Once project context exists, questions must not re-parse the original
+    # idea as a new turn; that would revive superseded sample values.
+    questions_message = "" if req.prior_context else (req.raw_idea or req.brief_title)
     research_context, context_block = _resolve_turn_context(
-        req.raw_idea or req.brief_title,
+        questions_message,
         idea=req.raw_idea or "",
         prior_context=req.prior_context,
         artifact_text=artifact_text,

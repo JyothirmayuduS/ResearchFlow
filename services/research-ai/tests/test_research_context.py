@@ -213,6 +213,66 @@ class ResearchContextIntegrityTests(unittest.TestCase):
         self.assertTrue(any("stormwater" in item for item in values))
         self.assertFalse(any("seawater" in item for item in values))
 
+    def test_explicit_sample_correction_from_water_to_seawater(self) -> None:
+        prior = parse_research_context("Measure nitrate in water samples.")
+        merged = resolve_research_context(
+            "Use seawater instead.",
+            prior_context=context_as_dict(prior),
+        )
+        values = [item.lower() for item in merged.sample_or_population.values]
+        self.assertEqual(merged.sample_or_population.status, "known")
+        self.assertTrue(any("seawater" in item for item in values))
+        self.assertFalse(any(item == "water" or item == "water samples" for item in values))
+
+    def test_follow_up_question_with_correction_words_does_not_overwrite_slots(self) -> None:
+        prior = parse_research_context(
+            "Measure nitrate concentration in seawater samples using voltammetry."
+        )
+        original_problem = list(prior.problem.values)
+        for follow_up in (
+            "Which papers should I read instead?",
+            "What should I actually measure first?",
+            "Can I replace the literature search with a dataset?",
+        ):
+            merged = resolve_research_context(
+                follow_up,
+                prior_context=context_as_dict(prior),
+            )
+            self.assertIn(original_problem[0], merged.problem.values, follow_up)
+            self.assertNotEqual(merged.problem.values, [follow_up], follow_up)
+            self.assertTrue(
+                any("seawater" in item.lower() for item in merged.sample_or_population.values),
+                follow_up,
+            )
+
+    def test_generic_water_does_not_block_a_later_specific_matrix(self) -> None:
+        prior = parse_research_context("Measure nitrate in water samples using voltammetry.")
+        seawater = resolve_research_context(
+            "The samples are seawater.",
+            prior_context=context_as_dict(prior),
+        )
+        seawater_values = [item.lower() for item in seawater.sample_or_population.values]
+        self.assertTrue(any("seawater" in item for item in seawater_values))
+        self.assertFalse(any(item in {"water", "water samples"} for item in seawater_values))
+
+        wastewater = resolve_research_context(
+            "The samples are wastewater.",
+            prior_context=context_as_dict(prior),
+        )
+        wastewater_values = [item.lower() for item in wastewater.sample_or_population.values]
+        self.assertTrue(any("wastewater" in item for item in wastewater_values))
+        self.assertFalse(any(item in {"water", "water samples"} for item in wastewater_values))
+
+    def test_specific_matrix_is_not_replaced_by_later_generic_water(self) -> None:
+        prior = parse_research_context("Measure nitrate in seawater samples.")
+        merged = resolve_research_context(
+            "The samples are water.",
+            prior_context=context_as_dict(prior),
+        )
+        values = [item.lower() for item in merged.sample_or_population.values]
+        self.assertTrue(any("seawater" in item for item in values))
+        self.assertFalse(any(item in {"water", "water samples"} for item in values))
+
     def test_missing_history_does_not_erase_established_context(self) -> None:
         prior = parse_research_context("Measure nitrate in seawater samples.")
         merged = resolve_research_context(

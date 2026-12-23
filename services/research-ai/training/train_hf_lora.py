@@ -53,6 +53,11 @@ def preflight_rows(path: str, tokenizer, max_length: int, *, dpo: bool = False) 
     return {"examples": len(rows), "longest_sequence": longest, "max_length": max_length}
 
 
+def native_bf16_supported(cuda) -> bool:
+    """BF16 tensor emulation is not native BF16 CUDA GEMM support."""
+    return bool(cuda.is_available() and cuda.get_device_capability()[0] >= 8)
+
+
 def _pick_default_model() -> str:
     import torch
 
@@ -125,6 +130,9 @@ def main() -> None:
     if not args.smoke_test and (sft_stats["examples"] < 500 or (args.run_dpo and dpo_stats["examples"] < 250)):
         raise SystemExit("Too few examples for a candidate run. Use --smoke-test for pipeline verification or expand a reviewed corpus first.")
 
+    use_bf16 = use_cuda and native_bf16_supported(torch.cuda)
+    use_fp16 = use_cuda and not use_bf16
+    print(f"[precision] fp16={use_fp16} | bf16={use_bf16}")
     model_kwargs: dict = {"trust_remote_code": True}
     if use_cuda:
         try:
@@ -133,10 +141,11 @@ def main() -> None:
             model_kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+                bnb_4bit_compute_dtype=torch.bfloat16 if use_bf16 else torch.float16,
                 bnb_4bit_use_double_quant=True,
             )
             model_kwargs["device_map"] = "auto"
+            model_kwargs["torch_dtype"] = torch.bfloat16 if use_bf16 else torch.float16
         except ImportError as exc:
             raise SystemExit("CUDA training requires 4-bit bitsandbytes; refusing costly full-precision fallback") from exc
     elif use_mps:
@@ -173,8 +182,8 @@ def main() -> None:
         save_strategy="epoch",
         use_cpu=(args.device == "cpu"),
         dataloader_pin_memory=False,
-        fp16=bool(use_cuda and not torch.cuda.is_bf16_supported()),
-        bf16=bool(use_cuda and torch.cuda.is_bf16_supported()),
+        fp16=use_fp16,
+        bf16=use_bf16,
         max_length=args.max_seq_len,
         completion_only_loss=True,
         gradient_checkpointing=use_cuda,
@@ -212,6 +221,8 @@ def main() -> None:
             logging_steps=1,
             use_cpu=(args.device == "cpu"),
             dataloader_pin_memory=False,
+            fp16=use_fp16,
+            bf16=use_bf16,
             max_length=args.max_seq_len,
             gradient_checkpointing=use_cuda,
             seed=42,

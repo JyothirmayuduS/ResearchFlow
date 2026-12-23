@@ -1,9 +1,10 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 
-from training.train_hf_lora import preflight_rows
+from training.train_hf_lora import native_bf16_supported, preflight_rows
 
 
 class FakeTokenizer:
@@ -35,3 +36,14 @@ class TrainingPreflightTests(unittest.TestCase):
     def test_rejects_missing_assistant_target(self):
         with self.assertRaisesRegex(ValueError, 'no complete assistant target'):
             self.check({'messages': [{'role': 'user', 'content': 'one'}]}, 20)
+
+    def test_native_bf16_rejects_t4_even_when_emulation_is_reported(self):
+        cuda = Mock()
+        cuda.is_available.return_value = True
+        cuda.is_bf16_supported.return_value = True
+        cuda.get_device_capability.return_value = (7, 5)
+        self.assertFalse(native_bf16_supported(cuda))
+        cuda.get_device_capability.return_value = (8, 0)
+        self.assertTrue(native_bf16_supported(cuda))
+        cuda.is_available.return_value = False
+        self.assertFalse(native_bf16_supported(cuda))

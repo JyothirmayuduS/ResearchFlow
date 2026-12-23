@@ -46,6 +46,106 @@ class AnswerIntegrityTests(unittest.TestCase):
         self.assertIn("| --- | --- | --- |", repaired)
         self.assertIn("| SPCE | ₹200 | Disposable carbon |", repaired)
 
+    def test_detached_dataset_and_week_tables_are_repaired(self):
+        raw = (
+            "Public Datasets You Can Download\n\n"
+            "Lab-only sets fail in the field.\n\n"
+            "| Dataset Name | Portal URL | What it is good for | What it lacks |\n"
+            "\n"
+            "---\n"
+            "---\n"
+            "---\n"
+            "PlantVillage (Tomato subset)\n"
+            "PlantCity / Field Tomato Sets\n"
+            "Self-Collected Farm Set\n"
+            "Method Comparison and Baseline Selection\n\n"
+            "Method / Model\tStrengths\tFailure Modes\tFit for 12 weeks\n"
+            "Simple CNN\tFast baseline\tUnderfits lesions\tMandatory first step\n"
+            "MobileNetV2\tFits a phone\tNeeds augmentation\tBest deploy target\n\n"
+            "12-Week Step-by-Step Execution Plan\n\n"
+            "| Week | Milestone | Must finish first | What can slip |\n"
+            "---\n"
+            "---\n"
+            "---\n"
+            "Weeks 1–2\n"
+            "Weeks 3–4\n"
+            "Suggested Search Queries for Further Reading\n"
+        )
+        repaired = _normalize_student_markdown(raw)
+        self.assertIn("## Public Datasets You Can Download", repaired)
+        self.assertIn("## Method Comparison and Baseline Selection", repaired)
+        self.assertIn("## 12-Week Step-by-Step Execution Plan", repaired)
+        self.assertIn("## Suggested Search Queries for Further Reading", repaired)
+        self.assertNotIn("## Weeks 1–2", repaired)
+        self.assertIn(
+            "| Dataset Name | Portal URL | What it is good for | What it lacks |",
+            repaired,
+        )
+        self.assertIn("| PlantVillage (Tomato subset) |", repaired)
+        self.assertIn("| PlantCity / Field Tomato Sets |", repaired)
+        self.assertIn("| Self-Collected Farm Set |", repaired)
+        self.assertNotIn("## PlantCity", repaired)
+        self.assertNotIn("## Self-Collected Farm Set", repaired)
+        self.assertIn("| Method / Model | Strengths | Failure Modes | Fit for 12 weeks |", repaired)
+        self.assertIn("| Simple CNN | Fast baseline | Underfits lesions | Mandatory first step |", repaired)
+        self.assertIn("| Weeks 1–2 |", repaired)
+        self.assertEqual(repaired.count("| --- | --- | --- | --- |"), 3)
+        self.assertEqual(_normalize_student_markdown(repaired), repaired)
+
+    def test_split_separator_rows_keep_body_cells(self):
+        raw = (
+            "| Dataset Name | Portal URL | What it is good for | What it lacks |\n"
+            "|--- |\n"
+            "| --- |\n"
+            "| --- |\n"
+            "| --- |\n"
+            "| PlantVillage (Tomato subset) | https://www.kaggle.com/datasets | Lab baseline | Solid backgrounds |\n"
+            "| PlantCity / Field Tomato Sets | https://www.kaggle.com/datasets | Farm clutter | Regional gaps |\n"
+        )
+        repaired = _normalize_student_markdown(raw)
+        self.assertEqual(
+            [line for line in repaired.splitlines() if line.startswith("|")],
+            [
+                "| Dataset Name | Portal URL | What it is good for | What it lacks |",
+                "| --- | --- | --- | --- |",
+                "| PlantVillage (Tomato subset) | https://www.kaggle.com/datasets | Lab baseline | Solid backgrounds |",
+                "| PlantCity / Field Tomato Sets | https://www.kaggle.com/datasets | Farm clutter | Regional gaps |",
+            ],
+        )
+        self.assertEqual(_normalize_student_markdown(repaired), repaired)
+
+    def test_unpiped_week_rows_keep_columns(self):
+        raw = (
+            "| Week | Milestone | What can slip |\n"
+            "| --- | --- | --- |\n"
+            "Weeks 1–2 | Download PlantVillage | Extra field photos\n"
+            "Weeks 3–4 | Train MobileNetV2 | Extra augmentations\n"
+        )
+        repaired = _normalize_student_markdown(raw)
+        self.assertEqual(
+            repaired.splitlines(),
+            [
+                "| Week | Milestone | What can slip |",
+                "| --- | --- | --- |",
+                "| Weeks 1–2 | Download PlantVillage | Extra field photos |",
+                "| Weeks 3–4 | Train MobileNetV2 | Extra augmentations |",
+            ],
+        )
+
+    def test_duplicate_requested_timeline_is_dropped_when_week_plan_exists(self):
+        raw = (
+            "## 12-Week Step-by-Step Execution Plan\n\n"
+            "| Week | Task |\n"
+            "| --- | --- |\n"
+            "| Weeks 1–2 | Download data |\n\n"
+            "## Requested timeline\n"
+            "Plan the work across 12 weeks.\n"
+            "- First: lock the question.\n"
+        )
+        repaired = _normalize_student_markdown(raw)
+        self.assertNotIn("Requested timeline", repaired)
+        self.assertIn("| Weeks 1–2 | Download data |", repaired)
+
     def test_week_plan_does_not_need_generic_timeline_block(self):
         intent = parse_research_intent(
             "The project must be completed within 12 weeks. Compare methods."

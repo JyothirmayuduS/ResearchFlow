@@ -1354,6 +1354,215 @@ def _convert_tsv_tables(text: str) -> str:
     return "\n".join(out)
 
 
+_SEP_LINE = re.compile(r"^\s*(?:\|?\s*:?-{2,}:?\s*)+\|?\s*$")
+_HEADING_SMALL = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "of",
+        "for",
+        "to",
+        "in",
+        "on",
+        "vs",
+        "vs.",
+        "with",
+        "from",
+        "your",
+        "via",
+        "into",
+        "by",
+    }
+)
+
+
+def _pipe_cells(line: str) -> list[str]:
+    raw = line.strip()
+    if raw.startswith("|"):
+        raw = raw[1:]
+    if raw.endswith("|"):
+        raw = raw[:-1]
+    return [cell.strip() for cell in raw.split("|")]
+
+
+def _looks_like_header_row(line: str) -> bool:
+    stripped = line.strip()
+    if stripped.count("|") < 2 or _SEP_LINE.match(stripped):
+        return False
+    cells = _pipe_cells(stripped)
+    return len(cells) >= 2 and any(cells)
+
+
+def _format_pipe_row(cells: list[str], width: int) -> str:
+    padded = list(cells) + [""] * max(0, width - len(cells))
+    return "| " + " | ".join((cell or "").strip() for cell in padded[:width]) + " |"
+
+
+def _body_cells(line: str) -> list[str] | None:
+    stripped = line.strip()
+    if not stripped or stripped.lstrip().startswith(("#", "```", "~~~", ">", "- ", "* ")):
+        return None
+    if _SEP_LINE.match(stripped):
+        return None
+    if stripped.count("|") >= 1:
+        return _pipe_cells(stripped)
+    if stripped.count("\t") >= 1:
+        return [cell.strip() for cell in stripped.split("\t")]
+    if stripped.endswith((".", "?", "!")) and len(stripped) > 90:
+        return None
+    return [stripped]
+
+
+_WEEK_LABEL = re.compile(r"^(weeks?|days?|months?)\s*[\d]", re.I)
+
+
+def _is_title_heading(line: str, *, min_words: int = 2) -> bool:
+    stripped = line.strip().strip("*").strip()
+    if stripped.startswith(("#", "|", "-", "*", ">", "`", "http")):
+        return False
+    if not (8 <= len(stripped) <= 90) or ":" in stripped or "/" in stripped:
+        return False
+    if stripped.endswith((".", "?", "!")):
+        return False
+    if _WEEK_LABEL.match(stripped):
+        return False
+    words = stripped.replace("—", " ").replace("–", "-").split()
+    if len(words) < min_words:
+        return False
+
+    def _ok(word: str) -> bool:
+        token = word.strip("()[],/")
+        if not token:
+            return True
+        if token[0].isdigit() or token.lower() in _HEADING_SMALL:
+            return True
+        return token[0].isupper()
+
+    return all(_ok(word) for word in words)
+
+
+def _is_table_section_break(line: str) -> bool:
+    stripped = line.strip()
+    if stripped.startswith("#"):
+        return True
+    if stripped.lower().startswith("would you like"):
+        return True
+    return _is_title_heading(stripped, min_words=4)
+
+
+def _repair_detached_tables(text: str) -> str:
+    """Rebuild header / --- / name-list blocks into contiguous GFM tables."""
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    in_fence = False
+    while i < len(lines):
+        line = lines[i]
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            out.append(line)
+            i += 1
+            continue
+        if in_fence or not _looks_like_header_row(line):
+            out.append(line)
+            i += 1
+            continue
+        j = i + 1
+        blank = 0
+        while j < len(lines) and not lines[j].strip():
+            blank += 1
+            j += 1
+        if j >= len(lines) or not _SEP_LINE.match(lines[j].strip()):
+            out.append(line)
+            i += 1
+            continue
+        header = _pipe_cells(line)
+        width = max(2, len(header))
+        sep_start = j
+        while j < len(lines) and _SEP_LINE.match(lines[j].strip() or ""):
+            j += 1
+        sep_count = j - sep_start
+        first_sep = lines[sep_start]
+        matching_sep = (
+            sep_count == 1
+            and first_sep.count("|") >= 2
+            and len(_pipe_cells(first_sep)) == width
+        )
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        body: list[list[str]] = []
+        body_at = j
+        while j < len(lines) and lines[j].strip():
+            raw = lines[j]
+            look_ahead = j + 1
+            while look_ahead < len(lines) and not lines[look_ahead].strip():
+                look_ahead += 1
+            if _is_table_section_break(raw):
+                break
+            if _looks_like_header_row(raw) and look_ahead < len(lines) and _SEP_LINE.match(
+                lines[look_ahead].strip()
+            ):
+                break
+            cells = _body_cells(raw)
+            if cells is None:
+                break
+            body.append(cells)
+            j += 1
+        unpiped = any(
+            not row or not lines[body_at + idx].strip().startswith("|")
+            for idx, row in enumerate(body)
+        )
+        if matching_sep and blank == 0 and not unpiped:
+            out.append(line)
+            i += 1
+            continue
+        if out and out[-1].strip():
+            out.append("")
+        out.append(_format_pipe_row(header, width))
+        out.append("| " + " | ".join("---" for _ in range(width)) + " |")
+        out.extend(_format_pipe_row(row, width) for row in body)
+        if j < len(lines) and lines[j].strip():
+            out.append("")
+        i = j
+    return "\n".join(out)
+
+
+def _promote_bare_headings(text: str) -> str:
+    """Turn Title Case section labels into markdown headings."""
+    lines = text.split("\n")
+    out: list[str] = []
+    in_fence = False
+    in_table = False
+    for line in lines:
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            in_table = False
+            out.append(line)
+            continue
+        stripped = line.strip()
+        if in_fence:
+            out.append(line)
+            continue
+        if stripped.startswith("|"):
+            in_table = True
+            out.append(line)
+            continue
+        if in_table:
+            if not stripped:
+                in_table = False
+            out.append(line)
+            continue
+        if _is_title_heading(stripped):
+            title = stripped.strip("*").strip()
+            out.append(f"## {title}")
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def _normalize_student_markdown(text: str) -> str:
     """
     Repair common model mistakes that break ChatGPT-like rendering:
@@ -1384,14 +1593,14 @@ def _normalize_student_markdown(text: str) -> str:
         out = nxt
     # After a separator row, force newline before the next "| cell"
     out = re.sub(
-        r"((?:\|[\s:-]+)+\|)[ \t]+\|",
+        r"((?:\|\s*:?-{2,}:?\s*)+\|)[ \t]+\|",
         r"\1\n|",
         out,
     )
     # Consecutive data rows smashed: "| a | b | | c | d |" (no --- between)
     for _ in range(8):
         nxt = re.sub(
-            r"\|[ \t]*\|(?=[ \t]*(?!-{2,})[^|\n])",
+            r"\|[ \t]*\|(?=[ \t]*(?!-{2,})[^|\s])",
             "|\n|",
             out,
         )
@@ -1446,6 +1655,19 @@ def _normalize_student_markdown(text: str) -> str:
         if i + 1 < len(lines) and not lines[i + 1].strip() and i + 2 < len(lines) and lines[i + 2].lstrip().startswith("|"):
             lines[i + 1] = None
     out = "\n".join(line for line in lines if line is not None)
+    out = _repair_detached_tables(out)
+    out = _promote_bare_headings(out)
+    if re.search(
+        r"\bweek(?:s)?\s*\d+\b|\bweek-by-week\b|\b\d+\s*-?\s*week\b|\bweeks?\s*\d+\s*[–-]\s*\d+\b",
+        out,
+        re.I,
+    ):
+        out = re.sub(
+            r"\n## Requested timeline\n[\s\S]*?(?=\n## |\s*$)",
+            "\n",
+            out,
+            flags=re.I,
+        )
     # Collapse 3+ blank lines outside tables
     out = re.sub(r"\n{3,}", "\n\n", out)
     # Prefer unicode inequality if model wrote words in tables

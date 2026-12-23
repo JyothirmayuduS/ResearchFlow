@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --experimental-strip-types --import ./scripts/register-ts-alias.mjs --test src/lib/utils.test.ts src/lib/research-ai.test.ts src/lib/idea-chat-retry.test.ts src/lib/idea-chat-persist.test.ts && python3 scripts/rls_isolation_test.py"
+    "test": "node --experimental-strip-types --import ./scripts/register-ts-alias.mjs --test src/lib/utils.test.ts src/lib/research-ai.test.ts src/lib/idea-chat-retry.test.ts src/lib/idea-chat-persist.test.ts src/lib/student-markdown.test.ts && python3 scripts/rls_isolation_test.py"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

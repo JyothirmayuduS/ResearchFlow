@@ -11,12 +11,11 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   JuiceHistoryDrawer,
   type JuiceHistoryItem,
 } from "@/components/juice-workspace/juice-history-drawer";
+import { JuiceMarkdown } from "@/components/juice-workspace/juice-markdown";
 import { useJuiceWorkspace } from "@/components/juice-workspace/juice-workspace-context";
 import {
   approveBrief,
@@ -684,20 +683,7 @@ export function JuiceIdeaChatWorkspace({
                       />
                     }
                   >
-                    <div className="gpt-prose gpt-md">
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          table: ({ children }) => (
-                            <div className="gpt-md-table-wrap">
-                              <table>{children}</table>
-                            </div>
-                          ),
-                        }}
-                      >
-                        {msg.content}
-                      </ReactMarkdown>
-                    </div>
+                    <JuiceMarkdown>{msg.content}</JuiceMarkdown>
                   </AssistantTurn>
                 ),
               )}

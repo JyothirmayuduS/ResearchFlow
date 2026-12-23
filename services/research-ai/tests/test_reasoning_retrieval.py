@@ -480,7 +480,8 @@ class ReliabilityTests(unittest.TestCase):
         self.assertNotIn("/ml/datasets/Water+Quality", rendered)
         self.assertIn("https://archive.ics.uci.edu", rendered)
         self.assertIn("Dataset sources", rendered)
-        self.assertIn("[status=verified_portal]", rendered)
+        self.assertIn("| Portal | Publisher | URL |", rendered)
+        self.assertIn("https://www.kaggle.com/datasets", rendered)
 
     def test_html_comment_markers_are_stripped(self) -> None:
         intent = parse_research_intent(HOSTEL_INFORMAL)

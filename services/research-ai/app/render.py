@@ -65,7 +65,12 @@ def render_literature_table(papers: list[dict[str, Any]]) -> str:
             continue
         evidence: PaperEvidence = paper.get("_evidence") or extract_paper_evidence(paper)
         title = _cell(str(paper.get("title") or "Untitled"))[:80]
-        doi = _cell(str(paper.get("doi") or "n/a"))
+        doi_raw = _cell(str(paper.get("doi") or "n/a"))
+        doi = (
+            f"[{doi_raw}](https://doi.org/{doi_raw})"
+            if doi_raw and doi_raw.lower() != "n/a"
+            else doi_raw
+        )
         year = _cell(str(paper.get("year") or ""))
         if evidence.results:
             for item in evidence.results[:4]:
@@ -124,10 +129,13 @@ def render_timeline(intent: ResearchIntent) -> str:
         [
             "## Requested timeline",
             f"Plan the work across {span}.",
-            "- First: fix the research question, inclusion criteria, and measurement protocol.",
-            "- Next: collect or download the matching public data and record missing values.",
-            "- Then: fit a simple baseline and one stronger model, and report the same metrics for both.",
-            "- Last: compare against the retrieved papers and write what failed as well as what worked.",
+            "",
+            "| Phase | Focus |",
+            "| --- | --- |",
+            "| First | Lock the research question, inclusion criteria, and measurement protocol |",
+            "| Next | Download matching public data and record missing values |",
+            "| Then | Fit a simple baseline and one stronger model; report the same metrics for both |",
+            "| Last | Compare against retrieved papers; write what failed and what worked |",
         ]
     )
 
@@ -244,7 +252,8 @@ def _facts_preserved(reply: str, papers: list[dict[str, Any]], intent: ResearchI
         has_heading = "Requested timeline" in block
         has_week_plan = bool(
             re.search(
-                r"\bweek(?:s)?\s*\d+\b|\bweek-by-week\b|\b\d+\s*-?\s*week\b",
+                r"\bweek(?:s)?\s*\d+\b|\bweek-by-week\b|\b\d+\s*-?\s*week\b"
+                r"|\bweeks?\s*\d+\s*[–-]\s*\d+\b",
                 block,
                 re.I,
             )

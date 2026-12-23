@@ -113,14 +113,17 @@ def render_verified_datasets(intent: ResearchIntent) -> str:
     terms = " ".join(intent.search_terms[:6]) or intent.problem_statement[:80]
     lines = [
         "## Dataset sources",
-        "Search these verified portals with the problem terms. Portal roots are verified;",
+        "Search these verified portals with the problem terms. Portal roots are verified; "
         "specific dataset records are not claimed until you open and cite them.",
-        f"Suggested search terms: {terms}",
+        "",
+        f"Suggested search: `{terms}`",
+        "",
+        "| Portal | Publisher | URL |",
+        "| --- | --- | --- |",
     ]
     for entry in VERIFIED_PORTALS:
         lines.append(
-            f"- {entry.name} ({entry.publisher}): {entry.url} "
-            f"[status={entry.verification_status}]"
+            f"| {entry.name} | {entry.publisher} | {entry.url} |"
         )
     return "\n".join(lines)
 

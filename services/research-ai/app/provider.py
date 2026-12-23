@@ -1230,6 +1230,33 @@ def _normalize_student_markdown(text: str) -> str:
     out = re.sub(r"(\|[^\n]*\|)\n[ \t]*\n+(?=\|)", r"\1\n", out)
     # Ensure a blank line before a table that starts right after prose
     out = re.sub(r"([^\n|])\n(\|[^\n]*\|)", r"\1\n\n\2", out)
+    # Models sometimes append extra trailing pipes or a stray blockquote marker
+    # to the separator. GFM then renders the entire table as plain text.
+    lines = out.split("\n")
+    in_fence = False
+    for i, line in enumerate(lines):
+        if line is None:
+            continue
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+        if in_fence or not i or not re.fullmatch(
+            r"\s*\|(?:\s*:?-{2,}:?\s*\|)+[|> \t]*", line
+        ):
+            continue
+        header = (lines[i - 1] or "").strip()
+        if not header.startswith("|") or not header.endswith("|"):
+            continue
+        # Trailing empty artifacts only; preserve interior empty cells.
+        header = header.rstrip("|").rstrip() + " |"
+        cells = re.split(r"(?<!\\)\|", header.strip("|"))
+        separators = [x.strip() for x in line.strip().rstrip(">| ").strip("|").split("|")]
+        if len(cells) != len(separators):
+            continue
+        lines[i - 1] = header
+        lines[i] = "| " + " | ".join(separators) + " |"
+        if i + 1 < len(lines) and not lines[i + 1].strip() and i + 2 < len(lines) and lines[i + 2].lstrip().startswith("|"):
+            lines[i + 1] = None
+    out = "\n".join(line for line in lines if line is not None)
     # Collapse 3+ blank lines outside tables
     out = re.sub(r"\n{3,}", "\n\n", out)
     # Prefer unicode inequality if model wrote words in tables

@@ -82,6 +82,31 @@ _ZERO_BUDGET = re.compile(
     r"budget(?: of| is|:)?\s*(?:₹|rs\.?|usd|inr|\$)?\s*0(?![\d.,]))\b",
     re.I,
 )
+# Explicit topic resets are distinct from changing a method for the same topic.
+_TOPIC_RESET = re.compile(
+    r"\b(?:switch|change|move)\s+(?:my |the )?(?:research |project )?topic\s+to\b"
+    r"|\bnew (?:research |project )?topic\s*:",
+    re.I,
+)
+# Currency or explicit budget wording prevents numerical scientific targets
+# (e.g. error under 5 mg/L) from being interpreted as spending constraints.
+_MONEY = r"(?:₹|\$|€|£|rs\.?|inr|usd|eur|gbp)"
+_AMOUNT = r"\d[\d,]*(?:\.\d+)?"
+_BUDGET_AMOUNT = re.compile(
+    rf"\b(?:budget(?:\s+(?:of|is))?\s*:?|(?:i (?:can|could)|we can) spend|"
+    rf"(?:can|could) afford)\s*(?:{_MONEY}\s*)?{_AMOUNT}(?:\s*(?:rupees|dollars|inr|usd))?"
+    rf"|\b(?:under|below|less than|up to)\s*{_MONEY}\s*{_AMOUNT}"
+    rf"|\b(?:under|below|less than|up to)\s*{_AMOUNT}\s*(?:rupees|dollars|inr|usd)\b",
+    re.I,
+)
+_RESOURCE_ONLY = re.compile(
+    r"\b(?:i (?:only have|have only|have access to)|all i have is|i have)\s+(?:my |a )?"
+    r"(?:laptop|phone|smartphone|computer|pc|tablet|free colab|google colab)"
+    r"(?:\s*(?:,|and|&)\s*(?:my |a )?(?:laptop|phone|smartphone|computer|pc|tablet|free colab|google colab))*\b",
+    re.I,
+)
+_NO_RESOURCE = re.compile(r"\bno (?:gpu|internet|lab access|laboratory access|hardware|sensors?)\b", re.I)
+
 # Detect an invitation to choose a research direction, not a defined task.
 _EXPLORATION = re.compile(
     r"\b(?:something (?:with|in|using|related to|about)|"
@@ -314,7 +339,11 @@ def _problem_statement(text: str) -> str:
 def _terms(text: str) -> list[str]:
     cleaned = _strip_openers(text or "")
     # Constraints describe feasibility, not the research target.
+    cleaned = _TOPIC_RESET.sub(" ", cleaned)
     cleaned = _RESOURCE_LIST.sub(" ", cleaned)
+    cleaned = _RESOURCE_ONLY.sub(" ", cleaned)
+    cleaned = _NO_RESOURCE.sub(" ", cleaned)
+    cleaned = _BUDGET_AMOUNT.sub(" ", cleaned)
     cleaned = _RESOURCE_DURATION.sub(" ", cleaned)
     cleaned = _ZERO_BUDGET.sub(" ", cleaned)
     cleaned = _DURATION.sub(" ", cleaned)
@@ -355,26 +384,36 @@ def parse_research_intent(
     domain_hint: str | None = None,
 ) -> ResearchIntent:
     """Build one intent from the full idea, message, and recent student text."""
+    history = list(history or [])
     chunks = list(dict.fromkeys([idea or "", message or ""]))
     if history:
         chunks.extend(str(item) for item in history if item and str(item) not in chunks)
     full = "\n".join(part for part in chunks if part and part.strip())
     low = _norm(full)
-    retrieval_text = message if (
-        _TOPIC_CHOICE.search(message or "") and _CONTRAST.search(message or "")
-    ) else full
+    # Recent user turns supersede the original seed when they explicitly change
+    # topics. Keep budget and timing in full context, independent of topic.
+    ordered = list(dict.fromkeys([idea or "", *(history or []), message or ""]))
+    ordered = [str(part) for part in ordered if part and str(part).strip()]
+    # If the latest message repeats a prior turn, it is still the latest turn.
+    ordered = [part for part in ordered if part != message] + [message or ""]
+    topic_start = 0
+    for index, part in enumerate(ordered):
+        if _TOPIC_RESET.search(part) or (_TOPIC_CHOICE.search(part) and _CONTRAST.search(part)):
+            topic_start = index
+    retrieval_text = "\n".join(ordered[topic_start:])
     problem = _problem_statement(retrieval_text)
     terms = _terms(problem + " " + _strip_openers(retrieval_text))
 
     sections: list[str] = []
+    latest = _norm(message or idea)
     for name, phrases in _SECTION_GROUPS:
-        if _has_any(low, phrases) and name not in sections:
+        if _has_any(latest, phrases) and name not in sections:
             sections.append(name)
     if _DATA_REQUEST.search(message or "") and "datasets" not in sections:
         sections.append("datasets")
-    duration = (_DURATION.search(message or "") or _RESOURCE_DURATION.search(message or "")
-                or _DURATION.search(full) or _RESOURCE_DURATION.search(full))
-    if duration and "timeline" not in sections:
+    duration = next((match for part in reversed(ordered)
+                     if (match := _DURATION.search(part) or _RESOURCE_DURATION.search(part))), None)
+    if (_DURATION.search(message or "") or _RESOURCE_DURATION.search(message or "")) and "timeline" not in sections:
         sections.append("timeline")
     if not sections:
         sections.append("direct")
@@ -390,21 +429,26 @@ def parse_research_intent(
         if needle in low:
             constraints.append(needle)
 
-    resources = _RESOURCE_LIST.search(message or "") or _RESOURCE_LIST.search(full)
+    resources = next((match for part in reversed(ordered)
+                      if (match := _RESOURCE_LIST.search(part) or _RESOURCE_ONLY.search(part))), None)
     if resources:
         constraints.append(resources.group(0))
+    for match in _NO_RESOURCE.finditer(full):
+        value = match.group(0).lower()
+        if value not in constraints:
+            constraints.append(value)
 
     budget = None
-    budget_match = re.search(
-        r"(?:budget|under|below|less than)\s*(?:of\s*)?(?:rs\.?|inr|usd|\$|₹)?\s*\d[\d,]*(?:\s*(?:usd|inr|rupees))?",
-        low,
-    )
-    if _ZERO_BUDGET.search(message or "") or (not budget_match and _ZERO_BUDGET.search(full)):
-        budget = "zero budget"
+    for part in reversed(ordered):
+        candidates = [(m.start(), "zero budget") for m in _ZERO_BUDGET.finditer(part)]
+        candidates.extend((m.start(), _norm(m.group(0))) for m in _BUDGET_AMOUNT.finditer(part)
+                          if not _ZERO_BUDGET.search(m.group(0)))
+        if candidates:
+            budget = max(candidates)[1]
+            break
+    if budget == "zero budget":
         constraints.append("zero budget")
-    elif budget_match:
-        budget = budget_match.group(0)
-    elif any(word in low for word in ("cheap", "low-cost", "low cost")):
+    elif budget is None and any(word in low for word in ("cheap", "low-cost", "low cost")):
         budget = "low-cost"
 
     timeline = None

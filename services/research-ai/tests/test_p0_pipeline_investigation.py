@@ -150,6 +150,13 @@ class P0PipelineInvestigationTests(unittest.TestCase):
 
     def test_live_shortlist_end_to_end_across_provider_fallback(self) -> None:
         """Primary provider fails with 429; fallback provider receives full resolved context + retrieved evidence."""
+        self._assert_shortlist_fallback(429, "rate limited")
+
+    def test_live_shortlist_survives_provider_capacity_503(self) -> None:
+        """Capacity exhaustion must preserve evidence and entity context on failover."""
+        self._assert_shortlist_fallback(503, "No capacity available for model on the server")
+
+    def _assert_shortlist_fallback(self, http_status: int, error_message: str) -> None:
         prior = (
             "1. **Speleothem monsoon isotope reconstruction**\n"
             "2. **Aerospace composite ultrasonic delamination**\n"
@@ -180,7 +187,7 @@ class P0PipelineInvestigationTests(unittest.TestCase):
             if provider == "groq":
                 from app.llm import LlmHttpError
 
-                raise LlmHttpError("groq", 429, "rate limited")
+                raise LlmHttpError("groq", http_status, error_message)
             captured_prompts.append(user)
             return {
                 "status": "ok",

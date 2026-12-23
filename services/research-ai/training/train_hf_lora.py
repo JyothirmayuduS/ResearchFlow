@@ -16,8 +16,41 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
+
+
+def preflight_rows(path: str, tokenizer, max_length: int, *, dpo: bool = False) -> dict:
+    """Fail before loading model weights if a complete target would be truncated."""
+    if max_length <= 0:
+        raise ValueError("max_length must be positive")
+    rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not rows:
+        raise ValueError(f"{path}: empty dataset")
+    oversized = []
+    longest = 0
+    for i, row in enumerate(rows):
+        ident = row.get("id", i + 1)
+        if dpo:
+            prompt = row["prompt"]
+            targets = [row["chosen"], row["rejected"]]
+        else:
+            prompt, targets = row["messages"][:-1], [row["messages"][-1:]]
+        for target in targets:
+            if len(target) != 1 or target[0].get("role") != "assistant" or not target[0].get("content", "").strip():
+                raise ValueError(f"{path}: {ident} has no complete assistant target")
+            # Match the conversational template used by the trainers, including
+            # assistant markers and special tokens, without any truncation.
+            tokens = tokenizer.apply_chat_template(prompt + target, tokenize=True, return_dict=False)
+            length = len(tokens)
+            longest = max(longest, length)
+            if length > max_length:
+                oversized.append(f"{ident}: {length} tokens")
+    if oversized:
+        raise ValueError(f"{path}: {len(oversized)} sequence(s) exceed --max-seq-len {max_length}: "
+                         + "; ".join(oversized) + ". Increase context or shorten examples; training aborted.")
+    return {"examples": len(rows), "longest_sequence": longest, "max_length": max_length}
 
 
 def _pick_default_model() -> str:
@@ -55,6 +88,7 @@ def main() -> None:
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     parser.add_argument("--lora-rank", type=int, default=16)
     parser.add_argument("--push-to-hub", default="", help="Optional HF repo id (e.g. user/researchflow-qwen)")
+    parser.add_argument("--preflight-only", action="store_true", help="Validate token lengths without loading model weights")
     args = parser.parse_args()
 
     model_id = args.model.strip() or _pick_default_model()
@@ -74,6 +108,15 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+
+    try:
+        print("[preflight] SFT:", preflight_rows(args.sft_data, tokenizer, args.max_seq_len))
+        if args.run_dpo:
+            print("[preflight] DPO:", preflight_rows(args.dpo_data, tokenizer, args.max_seq_len, dpo=True))
+    except (ValueError, KeyError, OSError) as exc:
+        raise SystemExit(str(exc)) from exc
+    if args.preflight_only:
+        return
 
     model_kwargs: dict = {"trust_remote_code": True}
     if use_cuda:
@@ -107,6 +150,10 @@ def main() -> None:
     )
 
     sft_ds = load_dataset("json", data_files=args.sft_data, split="train")
+    # Train on assistant completions instead of learning to reproduce the
+    # long system/user prompt. The preflight has already checked full lengths.
+    sft_ds = sft_ds.map(lambda row: {"prompt": row["messages"][:-1], "completion": row["messages"][-1:]},
+                        remove_columns=sft_ds.column_names)
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -123,6 +170,7 @@ def main() -> None:
         fp16=bool(use_cuda and not torch.cuda.is_bf16_supported()),
         bf16=bool(use_cuda and torch.cuda.is_bf16_supported()),
         max_length=args.max_seq_len,
+        completion_only_loss=True,
         report_to="none",
     )
 
@@ -140,7 +188,7 @@ def main() -> None:
     print(f"[train] SFT saved to {sft_final}")
 
     final_dir = sft_final
-    if args.run_dpo and Path(args.dpo_data).exists():
+    if args.run_dpo:
         dpo_ds = load_dataset("json", data_files=args.dpo_data, split="train")
         dpo_args = DPOConfig(
             output_dir=str(out_dir / "dpo"),
@@ -152,7 +200,7 @@ def main() -> None:
             logging_steps=1,
             use_cpu=(args.device == "cpu"),
             dataloader_pin_memory=False,
-            max_length=max(args.max_seq_len, 1536),
+            max_length=args.max_seq_len,
             report_to="none",
         )
         dpo_trainer = DPOTrainer(
@@ -163,7 +211,7 @@ def main() -> None:
             args=dpo_args,
         )
         if len(dpo_trainer.train_dataset) == 0:
-            print("[train] Skipping DPO: all examples exceeded max_length; SFT adapter preserved.")
+            raise SystemExit("DPO dataset is empty after preprocessing; SFT adapter preserved, DPO aborted.")
         else:
             dpo_trainer.train()
             dpo_final = out_dir / "dpo_final"

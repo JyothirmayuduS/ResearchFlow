@@ -18,14 +18,30 @@ This writes `training/data/sft_train.jsonl` and `training/data/dpo_train.jsonl`.
 
 ## Step 2 — Train on Colab T4 (or Local M1 Smoke Test)
 
+Run a dataset preflight before loading the model weights. It rejects any example
+whose complete chat template (including the assistant target) exceeds the context
+budget, and validates both chosen and rejected DPO sequences. The current ten-seed
+dataset is a smoke test only; do not treat it as a production training corpus.
+
 ```bash
 pip install torch transformers datasets peft trl accelerate huggingface_hub bitsandbytes
 python training/train_hf_lora.py \
   --model Qwen/Qwen2.5-7B-Instruct \
   --sft-data training/data/sft_train.jsonl \
   --dpo-data training/data/dpo_train.jsonl \
-  --run-dpo
+  --max-seq-len 2048 --run-dpo --preflight-only
+python training/train_hf_lora.py \
+  --model Qwen/Qwen2.5-7B-Instruct \
+  --sft-data training/data/sft_train.jsonl \
+  --dpo-data training/data/dpo_train.jsonl \
+  --max-seq-len 2048 --run-dpo
 ```
+
+SFT uses completion-only loss (assistant targets rather than prompt reproduction).
+If a preflight fails, shorten the examples or use a larger context; never silently
+truncate the assistant target. Evaluate on independent, held-out research topics
+and compare JSON validity, factual grounding, and task quality with the base model
+before publishing or integrating an adapter.
 
 Optional: add `--push-to-hub <your-hf-username>/researchflow-qwen2.5-7b` with `HF_TOKEN` set.
 

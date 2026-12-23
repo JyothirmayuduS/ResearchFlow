@@ -134,6 +134,7 @@ def build_adaptive_prompts(
     domain_hint: str | None = None,
     history: list[dict[str, str]] | None = None,
     dataset_block: str = "",
+    memory_block: str = "",
 ) -> tuple[str, str]:
     """Return (system_prompt, user_prompt) tailored to the ExecutionPlan."""
     u = plan.understanding
@@ -226,9 +227,10 @@ def build_adaptive_prompts(
     evidence_block = format_evidence_for_prompt(evidence)
     ds_section = f"\n\n{dataset_block}" if dataset_block.strip() else ""
     tech_section = f"\n\n{tech_block}" if tech_block.strip() else ""
+    mem_section = f"\n\n{memory_block}" if memory_block.strip() else ""
 
     user_prompt = (
-        f"CONTEXT:\n{context_block}\n\n"
+        f"CONTEXT:\n{context_block}{mem_section}\n\n"
         f"RECENT CONVERSATION:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_message.strip()}\n\n"
         f"{evidence_block}{ds_section}{tech_section}\n\n"

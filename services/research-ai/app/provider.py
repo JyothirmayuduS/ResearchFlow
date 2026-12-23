@@ -2868,17 +2868,30 @@ def _evidence_to_legacy_papers(evidence: Any) -> list[dict[str, Any]]:
 def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     """Stage 5.3 Universal Research Intelligence chat pipeline."""
     from .adaptive_prompts import build_adaptive_prompts
+    from .conversation_memory import (
+        build_conversation_memory,
+        format_conversation_memory_for_prompt,
+        resolve_references,
+    )
     from .provider_router import get_router
     from .render import apply_deterministic_facts, remember_intent, remember_papers, reset_turn
     from .response_verifier import verify_and_repair
     from .semantic_planner import plan_request, plan_telemetry, plan_to_compat_intent
 
     reset_turn()
-    history_dicts = [
+    # Index the COMPLETE persisted conversation before slicing the recent window
+    # so older candidate lists, decisions, and constraints are never silently lost.
+    full_history_dicts = [
         {"role": m.role, "content": m.content}
-        for m in req.messages[-12:]
+        for m in req.messages
         if (m.content or "").strip()
     ]
+    history_dicts = full_history_dicts[-12:]
+    conv_memory = build_conversation_memory(
+        full_history_dicts, req.user_message, recent_window=12
+    )
+    ref_resolution = resolve_references(req.user_message, conv_memory)
+    memory_block = format_conversation_memory_for_prompt(conv_memory, ref_resolution)
 
     # 1. Universal semantic understanding & dynamic execution planning.
     # Quota-safe default: run the deterministic planner first (0 LLM calls, <2ms).
@@ -2927,6 +2940,27 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         if planner_llm is not None
         else det_plan
     )
+    # Synchronize full-history ConversationMemory into the ExecutionPlan so
+    # older constraints and exact document-ordered entities survive slicing.
+    if ref_resolution.resolved and ref_resolution.resolved_entities:
+        cs = plan.understanding.conversation_state
+        cs.referenced_entities = [e.label for e in ref_resolution.resolved_entities[:15]]
+        cs.selection_lock = True
+        if ref_resolution.operation not in ("none", "topic_change"):
+            cs.conversation_operation = ref_resolution.operation  # type: ignore[assignment]
+        cs.is_follow_up = True
+        cs.references_prior_turn = True
+    elif ref_resolution.ambiguous and ref_resolution.clarification_question:
+        plan.understanding.clarification_needed = True
+        plan.understanding.clarification_questions = [ref_resolution.clarification_question]
+    if not plan.understanding.budget and conv_memory.retained_budget:
+        plan.understanding.budget = conv_memory.retained_budget
+    if not plan.understanding.timeline and conv_memory.retained_timeline:
+        plan.understanding.timeline = conv_memory.retained_timeline
+    for rc in conv_memory.retained_constraints:
+        if rc not in plan.understanding.explicit_constraints:
+            plan.understanding.explicit_constraints.append(rc)
+
     compat_intent = plan_to_compat_intent(plan)
     remember_intent(compat_intent)
 
@@ -2956,6 +2990,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         domain_hint=req.domain,
         history=history_dicts,
         dataset_block=dataset_block,
+        memory_block=memory_block,
     )
 
     # 4. Minimum-sufficient generation via capability-aware free-provider router.
@@ -3018,7 +3053,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
     # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan
     # and strictly bounded by the accepted/rejected evidence lifecycle.
-    if (
+    # Never append boilerplate timeline/dataset blocks while still asking for clarification.
+    if plan.response_mode != "collaborative_clarification" and (
         (plan.include_literature_table and legacy_papers)
         or plan.include_dataset_sources
         or plan.include_timeline

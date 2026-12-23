@@ -123,7 +123,7 @@ def render_verified_datasets(intent: ResearchIntent) -> str:
     ]
     for entry in VERIFIED_PORTALS:
         lines.append(
-            f"| {entry.name} | {entry.publisher} | {entry.url} |"
+            f"| [{entry.name}]({entry.url}) | {entry.publisher} | [{entry.url}]({entry.url}) |"
         )
     return "\n".join(lines)
 

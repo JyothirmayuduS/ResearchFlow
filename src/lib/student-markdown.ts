@@ -153,6 +153,28 @@ function stripRedundantTimeline(text: string): string {
   );
 }
 
+const LINK_MARK = /\u0000L(\d+)\u0000/g;
+
+function linkifyUrlsAndDois(text: string): string {
+  const saved: string[] = [];
+  const stash = (chunk: string) => {
+    saved.push(chunk);
+    return `\u0000L${saved.length - 1}\u0000`;
+  };
+  let out = text.replace(/```[\s\S]*?```/g, stash);
+  out = out.replace(/`[^`\n]+`/g, stash);
+  out = out.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (full) => stash(full));
+  out = out.replace(/https?:\/\/[^\s<>[\]()|]+/gi, (url) => {
+    const trimmed = url.replace(/[.,;:]+$/, "");
+    return stash(`[${trimmed}](${trimmed})`) + url.slice(trimmed.length);
+  });
+  out = out.replace(/\b(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/gi, (doi) => {
+    const clean = doi.replace(/[.,;)]+$/, "");
+    return stash(`[${clean}](https://doi.org/${clean})`) + doi.slice(clean.length);
+  });
+  return out.replace(LINK_MARK, (_, idx) => saved[Number(idx)] || "");
+}
+
 export function formatStudentMarkdown(text: string): string {
   if (!text || !text.trim()) return text || "";
   let out = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -160,6 +182,7 @@ export function formatStudentMarkdown(text: string): string {
   out = convertTsvTables(out);
   out = repairDetachedTables(out);
   out = stripRedundantTimeline(out);
+  out = linkifyUrlsAndDois(out);
   out = out.replace(/\n{3,}/g, "\n\n");
   return out.trim() + (text.endsWith("\n") ? "\n" : "");
 }

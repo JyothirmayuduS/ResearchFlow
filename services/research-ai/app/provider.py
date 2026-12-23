@@ -1563,6 +1563,39 @@ def _promote_bare_headings(text: str) -> str:
     return "\n".join(out)
 
 
+_MD_LINK = re.compile(r"\[([^\]]+)\]\((https?:[^)\s]+)\)")
+_BARE_URL = re.compile(r"https?://[^\s<>[\]()|]+", re.I)
+_BARE_DOI = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Z0-9]+)", re.I)
+
+
+def _linkify_urls_and_dois(text: str) -> str:
+    """Turn bare URLs and DOIs into markdown links that open in the client."""
+    saved: list[str] = []
+
+    def stash(chunk: str) -> str:
+        saved.append(chunk)
+        return f"\x00L{len(saved) - 1}\x00"
+
+    out = re.sub(r"```[\s\S]*?```", lambda m: stash(m.group(0)), text)
+    out = re.sub(r"`[^`\n]+`", lambda m: stash(m.group(0)), out)
+    out = _MD_LINK.sub(lambda m: stash(m.group(0)), out)
+
+    def wrap_url(match: re.Match[str]) -> str:
+        url = match.group(0)
+        trimmed = re.sub(r"[.,;:]+$", "", url)
+        return stash(f"[{trimmed}]({trimmed})") + url[len(trimmed) :]
+
+    out = _BARE_URL.sub(wrap_url, out)
+
+    def wrap_doi(match: re.Match[str]) -> str:
+        doi = match.group(1)
+        clean = re.sub(r"[.,;)]+$", "", doi)
+        return stash(f"[{clean}](https://doi.org/{clean})") + doi[len(clean) :]
+
+    out = _BARE_DOI.sub(wrap_doi, out)
+    return re.sub(r"\x00L(\d+)\x00", lambda m: saved[int(m.group(1))], out)
+
+
 def _normalize_student_markdown(text: str) -> str:
     """
     Repair common model mistakes that break ChatGPT-like rendering:
@@ -1668,6 +1701,7 @@ def _normalize_student_markdown(text: str) -> str:
             out,
             flags=re.I,
         )
+    out = _linkify_urls_and_dois(out)
     # Collapse 3+ blank lines outside tables
     out = re.sub(r"\n{3,}", "\n\n", out)
     # Prefer unicode inequality if model wrote words in tables

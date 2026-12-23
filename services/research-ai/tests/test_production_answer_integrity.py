@@ -33,6 +33,20 @@ class AnswerIntegrityTests(unittest.TestCase):
             ])
             self.assertEqual(_normalize_student_markdown(repaired), repaired)
 
+    def test_bare_urls_and_dois_become_markdown_links(self):
+        repaired = _normalize_student_markdown(
+            "Read 10.1109/tbcas.2021.3122017 and https://physionet.org/content/challenge-2017/\n"
+        )
+        self.assertIn(
+            "[10.1109/tbcas.2021.3122017](https://doi.org/10.1109/tbcas.2021.3122017)",
+            repaired,
+        )
+        self.assertIn(
+            "[https://physionet.org/content/challenge-2017/](https://physionet.org/content/challenge-2017/)",
+            repaired,
+        )
+        self.assertEqual(_normalize_student_markdown(repaired), repaired)
+
     def test_prompt_leak_and_tsv_tables_are_repaired(self):
         leaked = (
             "## Quick comparison table (real multiline pipe table)\n\n"
@@ -108,8 +122,8 @@ class AnswerIntegrityTests(unittest.TestCase):
             [
                 "| Dataset Name | Portal URL | What it is good for | What it lacks |",
                 "| --- | --- | --- | --- |",
-                "| PlantVillage (Tomato subset) | https://www.kaggle.com/datasets | Lab baseline | Solid backgrounds |",
-                "| PlantCity / Field Tomato Sets | https://www.kaggle.com/datasets | Farm clutter | Regional gaps |",
+                "| PlantVillage (Tomato subset) | [https://www.kaggle.com/datasets](https://www.kaggle.com/datasets) | Lab baseline | Solid backgrounds |",
+                "| PlantCity / Field Tomato Sets | [https://www.kaggle.com/datasets](https://www.kaggle.com/datasets) | Farm clutter | Regional gaps |",
             ],
         )
         self.assertEqual(_normalize_student_markdown(repaired), repaired)

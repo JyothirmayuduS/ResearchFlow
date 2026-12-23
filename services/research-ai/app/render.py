@@ -111,7 +111,7 @@ def render_citations(papers: list[dict[str, Any]]) -> str:
         doi = str(paper.get("doi") or "").strip()
         year = str(paper.get("year") or "")
         if doi:
-            lines.append(f"- {title} ({year}). https://doi.org/{doi}")
+            lines.append(f"- {title} ({year}). [{doi}](https://doi.org/{doi})")
         else:
             lines.append(f"- {title} ({year})")
     if len(lines) == 1:

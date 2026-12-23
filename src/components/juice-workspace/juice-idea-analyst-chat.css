@@ -1799,6 +1799,8 @@
   color: var(--accent-ai);
   text-decoration: underline;
   text-underline-offset: 2px;
+  font-weight: 550;
+  cursor: pointer;
 }
 
 .juice-workspace .gpt-md a:hover {

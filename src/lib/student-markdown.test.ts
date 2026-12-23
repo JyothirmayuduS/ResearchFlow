@@ -25,7 +25,7 @@ describe("formatStudentMarkdown", () => {
     const repaired = formatStudentMarkdown(raw);
     assert.match(
       repaired,
-      /\| PlantVillage \(Tomato subset\) \| https:\/\/www\.kaggle\.com\/datasets \| Lab baseline \|/,
+      /\| PlantVillage \(Tomato subset\) \| \[https:\/\/www\.kaggle\.com\/datasets\]\(https:\/\/www\.kaggle\.com\/datasets\) \| Lab baseline \|/,
     );
     assert.match(
       repaired,
@@ -41,5 +41,20 @@ describe("formatStudentMarkdown", () => {
     );
     assert.match(repaired, /\| Method \| Strengths \| Fit \|/);
     assert.match(repaired, /\| MobileNetV2 \| Phone-ready \| Best \|/);
+  });
+
+  it("turns bare URLs and DOIs into markdown links", () => {
+    const repaired = formatStudentMarkdown(
+      "See 10.1109/tbcas.2021.3122017 and https://www.kaggle.com/datasets\n",
+    );
+    assert.match(
+      repaired,
+      /\[10\.1109\/tbcas\.2021\.3122017\]\(https:\/\/doi\.org\/10\.1109\/tbcas\.2021\.3122017\)/,
+    );
+    assert.match(
+      repaired,
+      /\[https:\/\/www\.kaggle\.com\/datasets\]\(https:\/\/www\.kaggle\.com\/datasets\)/,
+    );
+    assert.equal(formatStudentMarkdown(repaired), repaired);
   });
 });

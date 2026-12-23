@@ -22,11 +22,15 @@ export function JuiceMarkdown({ children }: { children: string }) {
           }: {
             href?: string;
             children?: ReactNode;
-          }) => (
-            <a href={href} target="_blank" rel="noreferrer noopener">
-              {children}
-            </a>
-          ),
+          }) => {
+            const safe = href && /^(https?:|mailto:)/i.test(href) ? href : "";
+            if (!safe) return <span>{children}</span>;
+            return (
+              <a href={safe} target="_blank" rel="noreferrer noopener">
+                {children}
+              </a>
+            );
+          },
         }}
       >
         {formatStudentMarkdown(children)}

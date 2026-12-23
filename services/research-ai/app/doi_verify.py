@@ -494,14 +494,59 @@ def _term_in_blob(term: str, blob: str) -> bool:
     return any(re.search(rf"\b{re.escape(alias)}\b", blob) for alias in aliases)
 
 
+# Title exception for soil/food conflicts: name the sample, not a location alias.
+_TITLE_WATER_SAMPLE_NAMES = (
+    "drinking-water",
+    "drinking water",
+    "ground-water",
+    "ground water",
+    "groundwater",
+    "fresh-water",
+    "fresh water",
+    "freshwater",
+    "sea-water",
+    "sea water",
+    "seawater",
+    "storm-water",
+    "storm water",
+    "stormwater",
+    "waste-water",
+    "waste water",
+    "wastewater",
+    "wetlands",
+    "wetland",
+    "streams",
+    "stream",
+    "rivers",
+    "river",
+    "lakes",
+    "lake",
+    "waters",
+    "water",
+)
+_TITLE_NON_SAMPLE_WATER_ALIASES = (
+    "potable water",
+    "tap water",
+    "borehole",
+    "aquifer",
+    "runoff",
+)
+
+
 def _title_names_water_matrix(title: str) -> bool:
-    """True when a title names a water sample, including compound tokens.
+    """True when a title itself names a water sample, including compound tokens.
 
     A whole-word match for water does not catch groundwater, freshwater, or seawater.
+    Location or process aliases such as borehole, aquifer, runoff, and tap water
+    do not count as naming a water sample.
     """
-    if re.search(r"\b(?:water|waters)\b", title):
-        return True
-    return any(_term_in_blob(sample, title) for sample in _SPECIFIC_WATER_SAMPLES)
+    cleaned = title
+    for alias in _TITLE_NON_SAMPLE_WATER_ALIASES:
+        cleaned = re.sub(rf"\b{re.escape(alias)}\b", " ", cleaned)
+    return any(
+        re.search(rf"\b{re.escape(name)}\b", cleaned)
+        for name in _TITLE_WATER_SAMPLE_NAMES
+    )
 
 
 def _method_families_in(text: str) -> set[str]:

@@ -890,6 +890,55 @@ class WaterSampleSpecificityTests(unittest.TestCase):
         self.assertFalse(_paper_matches_asked_sample(food_only, intent))
         self.assertNotEqual(classify_relevance(food_only, intent), "direct")
 
+    def test_soil_or_food_titles_are_not_excused_by_water_location_aliases(self) -> None:
+        gw_intent = parse_research_intent(
+            "Measure nitrate in groundwater with a portable colorimetric sensor."
+        )
+        borehole_soil = {
+            "title": "Nitrate in agricultural soil beside a borehole",
+            "abstract": (
+                "A portable colorimetric sensor measures nitrate in agricultural "
+                "soil beside a borehole."
+            ),
+            "doi": "10.1000/n.gw.borehole",
+        }
+        aquifer_soil = {
+            "title": "Soil nitrate above a shallow aquifer",
+            "abstract": (
+                "A portable colorimetric sensor measures soil nitrate above a "
+                "shallow aquifer."
+            ),
+            "doi": "10.1000/n.gw.aquifer",
+        }
+        storm_intent = parse_research_intent(ZINC_PROMPT)
+        soil_runoff = {
+            "title": "Zinc in agricultural soil runoff",
+            "abstract": (
+                "Anodic stripping voltammetry measures dissolved zinc concentration "
+                "in agricultural soil runoff."
+            ),
+            "doi": "10.1000/zn.soil.runoff",
+        }
+        drink_intent = parse_research_intent(
+            "Measure nitrate in drinking water with a portable colorimetric sensor."
+        )
+        food_tap = {
+            "title": "Nitrate in leafy food rinsed with tap water",
+            "abstract": (
+                "A portable colorimetric sensor measures nitrate in leafy food "
+                "rinsed with tap water."
+            ),
+            "doi": "10.1000/n.food.tap",
+        }
+        self.assertFalse(_paper_matches_asked_sample(borehole_soil, gw_intent))
+        self.assertNotEqual(classify_relevance(borehole_soil, gw_intent), "direct")
+        self.assertFalse(_paper_matches_asked_sample(aquifer_soil, gw_intent))
+        self.assertNotEqual(classify_relevance(aquifer_soil, gw_intent), "direct")
+        self.assertFalse(_paper_matches_asked_sample(soil_runoff, storm_intent))
+        self.assertNotEqual(classify_relevance(soil_runoff, storm_intent), "direct")
+        self.assertFalse(_paper_matches_asked_sample(food_tap, drink_intent))
+        self.assertNotEqual(classify_relevance(food_tap, drink_intent), "direct")
+
 
 class RetrievalBlockerTests(unittest.TestCase):
     def tearDown(self) -> None:

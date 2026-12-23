@@ -33,6 +33,33 @@ class AnswerIntegrityTests(unittest.TestCase):
             ])
             self.assertEqual(_normalize_student_markdown(repaired), repaired)
 
+    def test_prompt_leak_and_tsv_tables_are_repaired(self):
+        leaked = (
+            "## Quick comparison table (real multiline pipe table)\n\n"
+            "Electrode\tCost\tWhy\n"
+            "SPCE\t₹200\tDisposable carbon\n"
+            "Copper wire\t₹20\tFouls quickly\n"
+        )
+        repaired = _normalize_student_markdown(leaked)
+        self.assertNotIn("multiline pipe table", repaired.lower())
+        self.assertIn("| Electrode | Cost | Why |", repaired)
+        self.assertIn("| --- | --- | --- |", repaired)
+        self.assertIn("| SPCE | ₹200 | Disposable carbon |", repaired)
+
+    def test_week_plan_does_not_need_generic_timeline_block(self):
+        intent = parse_research_intent(
+            "The project must be completed within 12 weeks. Compare methods."
+        )
+        reply = (
+            "## 12-week plan\n\n"
+            "| Phase | Weeks | Tasks |\n"
+            "| --- | --- | --- |\n"
+            "| Setup | Weeks 1–2 | Lock the protocol |\n"
+        )
+        out = apply_deterministic_facts(reply, intent, [])
+        self.assertNotIn("Plan the work across two weeks", out)
+        self.assertEqual(out.count("## Requested timeline"), 0)
+
     def test_deterministic_sections_are_idempotent(self):
         intent = parse_research_intent("I need datasets and a timeline for crop disease classification.")
         once = apply_deterministic_facts("Start with a baseline.", intent, [])

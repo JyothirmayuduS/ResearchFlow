@@ -52,6 +52,19 @@ class PlainLanguageIntentTests(unittest.TestCase):
         self.assertEqual(parse_research_intent("Only 5 days left", idea="next two weeks").timeline,
                          "5 days")
         self.assertIsNone(parse_research_intent("Measure plant growth for 3 weeks").timeline)
+        twelve = parse_research_intent(
+            "The project must be completed within 12 weeks. Help me establish a research direction."
+        )
+        self.assertEqual(twelve.timeline, "12 weeks")
+        self.assertNotEqual(twelve.timeline, "two weeks")
+        eight = parse_research_intent(
+            "Detect atrial fibrillation from a single-lead ECG in 8 weeks."
+        )
+        self.assertEqual(eight.timeline, "8 weeks")
+        self.assertEqual(
+            parse_research_intent("Give a 12-week plan for this wearable.").timeline,
+            "12 weeks",
+        )
         no_topic = parse_research_intent("I have only 3 weeks and no money")
         self.assertEqual(plan_search_queries(no_topic), [])
         self.assertEqual(_search_queries("I have only 3 weeks and no money"), [])

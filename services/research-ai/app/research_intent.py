@@ -59,11 +59,27 @@ _DATA_REQUEST = re.compile(
     r"[^.!?]{0,40}\bdata\b",
     re.I,
 )
+_COUNT = r"(?P<duration>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_UNIT = r"(?P<unit>days?|weeks?|months?)"
 _DURATION = re.compile(
-    r"\b(?:only|just|within|in the next|next|have|got|finish in|complete in|"
+    r"\b(?:only|just|within|in the next|over|across|in|next|have|got|finish in|complete in|"
     r"deadline(?: is)?(?: in)?|(?:do|finish|complete|build)\s+(?:it|this|the project)\s+in)\s+(?:only\s+)?"
-    r"(?P<duration>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
-    r"\s*[- ]?\s*(?P<unit>days?|weeks?|months?)\b",
+    rf"{_COUNT}\s*[- ]?\s*{_UNIT}\b",
+    re.I,
+)
+# Fallback for "8-week project" / "12 weeks" without a prefix. "for 3 weeks"
+# is an experimental span, not a deadline, so it is stripped first.
+_BARE_DURATION = re.compile(
+    rf"(?<!\d){_COUNT}\s*[- ]?\s*{_UNIT}\b",
+    re.I,
+)
+_FOR_DURATION = re.compile(
+    rf"\bfor\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+    rf"\s*[- ]?\s*(?:days?|weeks?|months?)\b",
+    re.I,
+)
+_TWO_WEEK = re.compile(
+    r"\b(?:next\s+)?two\s*-?\s*weeks?\b|(?<!\d)2\s*-?\s*weeks?\b",
     re.I,
 )
 _RESOURCE_DURATION = re.compile(
@@ -190,8 +206,6 @@ _SECTION_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "week by week",
             "two-week",
             "two week",
-            "2-week",
-            "2 week",
             "next two weeks",
             "next 2 weeks",
             "in two weeks",
@@ -376,6 +390,14 @@ def _has_any(text: str, phrases: Iterable[str]) -> bool:
     return any(phrase in text for phrase in phrases)
 
 
+def _duration_match(text: str) -> re.Match[str] | None:
+    match = _DURATION.search(text or "") or _RESOURCE_DURATION.search(text or "")
+    if match:
+        return match
+    stripped = _FOR_DURATION.sub(" ", text or "")
+    return _BARE_DURATION.search(stripped)
+
+
 def parse_research_intent(
     message: str,
     *,
@@ -411,9 +433,13 @@ def parse_research_intent(
             sections.append(name)
     if _DATA_REQUEST.search(message or "") and "datasets" not in sections:
         sections.append("datasets")
-    duration = next((match for part in reversed(ordered)
-                     if (match := _DURATION.search(part) or _RESOURCE_DURATION.search(part))), None)
-    if (_DURATION.search(message or "") or _RESOURCE_DURATION.search(message or "")) and "timeline" not in sections:
+    duration = next(
+        (match for part in reversed(ordered) if (match := _duration_match(part))),
+        None,
+    )
+    if _duration_match(message or "") and "timeline" not in sections:
+        sections.append("timeline")
+    if _TWO_WEEK.search(latest) and "timeline" not in sections:
         sections.append("timeline")
     if not sections:
         sections.append("direct")
@@ -458,17 +484,7 @@ def parse_research_intent(
         if count == "2" and unit == "week":
             count = "two"  # preserve existing timeline contract
         timeline = f"{count} {unit if count in ('1', 'one') else unit + 's'}"
-    elif _has_any(
-        low,
-        (
-            "next two weeks",
-            "next 2 weeks",
-            "two-week",
-            "two week",
-            "2-week",
-            "2 week",
-        ),
-    ):
+    elif _TWO_WEEK.search(low):
         timeline = "two weeks"
     elif "semester" in low:
         timeline = "semester"

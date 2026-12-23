@@ -685,7 +685,16 @@ export function JuiceIdeaChatWorkspace({
                     }
                   >
                     <div className="gpt-prose gpt-md">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          table: ({ children }) => (
+                            <div className="gpt-md-table-wrap">
+                              <table>{children}</table>
+                            </div>
+                          ),
+                        }}
+                      >
                         {msg.content}
                       </ReactMarkdown>
                     </div>

@@ -240,9 +240,18 @@ def _facts_preserved(reply: str, papers: list[dict[str, Any]], intent: ResearchI
         for entry in VERIFIED_PORTALS[:4]:
             if entry.url not in block:
                 return False
-    if "timeline" in intent.requested_sections and "Requested timeline" not in block:
-        return False
-    return has_marker
+    if "timeline" in intent.requested_sections:
+        has_heading = "Requested timeline" in block
+        has_week_plan = bool(
+            re.search(
+                r"\bweek(?:s)?\s*\d+\b|\bweek-by-week\b|\b\d+\s*-?\s*week\b",
+                block,
+                re.I,
+            )
+        )
+        if not has_heading and not has_week_plan:
+            return False
+    return True
 
 
 def apply_deterministic_facts(

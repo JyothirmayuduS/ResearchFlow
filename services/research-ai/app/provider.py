@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from contextvars import ContextVar
@@ -1313,6 +1314,46 @@ def _literature_block_for_user(user: str, *, ask_text: str = "", resolved_intent
         return (fallback, 0)
 
 
+_PROMPT_LEAK = re.compile(
+    r"\s*\((?:a\s+)?(?:real\s+)?multiline\s+(?:pipe|markdown)\s+tables?\)"
+    r"|\b(?:real|REAL)\s+multiline\s+(?:pipe|markdown)\s+tables?\b",
+    re.I,
+)
+
+
+def _convert_tsv_tables(text: str) -> str:
+    """Turn tab-separated row blocks into GitHub-flavored markdown tables."""
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.count("\t") >= 2:
+            block = [line]
+            j = i + 1
+            while j < len(lines) and lines[j].count("\t") >= 2:
+                block.append(lines[j])
+                j += 1
+            if len(block) >= 2:
+                rows = [row.split("\t") for row in block]
+                width = max(len(row) for row in rows)
+                rows = [row + [""] * (width - len(row)) for row in rows]
+                header = "| " + " | ".join(cell.strip() or " " for cell in rows[0]) + " |"
+                sep = "| " + " | ".join("---" for _ in rows[0]) + " |"
+                body = [
+                    "| " + " | ".join(cell.strip() or " " for cell in row) + " |"
+                    for row in rows[1:]
+                ]
+                if out and out[-1].strip():
+                    out.append("")
+                out.extend([header, sep, *body])
+                i = j
+                continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
 def _normalize_student_markdown(text: str) -> str:
     """
     Repair common model mistakes that break ChatGPT-like rendering:
@@ -1325,6 +1366,8 @@ def _normalize_student_markdown(text: str) -> str:
         return text if isinstance(text, str) else ""
 
     out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = _PROMPT_LEAK.sub("", out)
+    out = _convert_tsv_tables(out)
     # Ban common LaTeX that leaks into student replies.
     out = re.sub(r"\$\\le\s*\$", "≤", out)
     out = re.sub(r"\$\\ge\s*\$", "≥", out)

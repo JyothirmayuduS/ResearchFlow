@@ -130,21 +130,38 @@ def _producer_before(sentence: str, index: int) -> str:
 
 
 def _value_near(sentence: str, start: int, end: int) -> tuple[str, str | None] | None:
-    after = sentence[end : end + 48]
-    before = sentence[max(0, start - 28) : start]
-    number = r"(\d+(?:\.\d+)?(?:\s*(?:–|-|to)\s*\d+(?:\.\d+)?)?)"
-    unit = r"\s*(%|percent|bpm|NTU|ms)?"
-    match = re.search(
-        r"(?:of|was|were|=|:|is|at|to|attaining|reaching)?\s*" + number + unit,
-        after,
-        re.I,
+    """Bind numbers to the metric's immediate clause, preserving uncertainty."""
+    after = sentence[end : end + 80]
+    before = sentence[max(0, start - 80) : start]
+    numeral = r"\d+(?:\.\d+)?"
+    value_expr = (
+        rf"(?P<value>{numeral}(?:\s*(?:–|-|to)\s*{numeral})?)"
+        r"\s*(?P<unit>%|percent|bpm|NTU|ms)?"
+        rf"(?:\s*(?:±|\+/-)\s*(?P<uncertainty>{numeral})"
+        r"\s*(?P<uncertainty_unit>%|percent|bpm|NTU|ms)?)?"
     )
-    if match:
-        return match.group(1).replace(" ", ""), match.group(2)
-    match = re.search(number + unit + r"\s*$", before, re.I)
-    if match:
-        return match.group(1).replace(" ", ""), match.group(2)
-    return None
+    # Anchor the number: a metric mention followed by an unrelated year,
+    # number of observations, or another metric is not a reported value.
+    match = re.match(
+        r"\s*(?:range\s+)?(?:of|was|were|=|:|is|at|attaining|reaching)?\s*" + value_expr,
+        after, re.I,
+    )
+    if not match:
+        match = re.search(
+            r"(?<![\d.])" + value_expr + r"\s*$",
+            before, re.I,
+        )
+    if not match:
+        return None
+    value = match.group("value").replace(" ", "")
+    unit = match.group("unit")
+    if match.group("uncertainty"):
+        uncertainty_unit = match.group("uncertainty_unit")
+        if unit and uncertainty_unit and unit.lower() != uncertainty_unit.lower():
+            return None
+        value += " ± " + match.group("uncertainty")
+        unit = unit or uncertainty_unit
+    return value, unit
 
 
 def extract_results(abstract: str, *, source_id: str = "") -> list[ExtractedResult]:

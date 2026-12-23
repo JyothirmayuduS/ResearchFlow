@@ -5,13 +5,30 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from .research_intent import ResearchIntent
+from .research_intent import ResearchIntent, _terms
 
 RelevanceClass = Literal["direct", "methodological", "background", "irrelevant"]
 
 
 def _tokens(text: str) -> set[str]:
-    return {word for word in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
+    # Shared, discourse-filtered intent terms; preserve short scientific symbols.
+    # Normalize simple grammatical variants without conflating unrelated prefixes.
+    def canonical(word: str) -> str:
+        if len(word) > 5 and word.endswith("ies"):
+            return word[:-3] + "y"
+        if len(word) > 4 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+            return word[:-1]
+        return word
+
+    # _terms caps a search query. Apply to each token separately so an abstract
+    # does not lose evidence appearing after its first 16 words.
+    terms = {canonical(token) for word in re.findall(r"[A-Za-z][A-Za-z0-9.+/-]{1,}", text or "")
+             for token in _terms(word)}
+    if re.search(r"\b(?:artificial intelligence|machine learning|deep learning|neural networks?)\b", text, re.I):
+        terms.add("ai")
+    if re.search(r"\bagricultur(?:e|al)\b", text, re.I):
+        terms.add("agriculture")
+    return terms
 
 
 def normalize_doi(doi: str | None) -> str:
@@ -29,7 +46,6 @@ def problem_needles(intent: ResearchIntent) -> set[str]:
             intent.search_terms
             + intent.sensors_or_technologies
             + intent.methods_named
-            + [intent.problem_statement or ""]
         )
     )
 
@@ -59,6 +75,7 @@ def paper_passes_topic_gate(
     # Single strong sensor/modality hit is enough when the pool names that sensor.
     sensors = _tokens(" ".join(intent.sensors_or_technologies))
     blob = _tokens(f"{paper.get('title') or ''} {paper.get('abstract') or ''}")
+    sensors -= {"sensor", "probe", "camera", "wearable", "microcontroller"}
     if sensors and (sensors & blob):
         return True
     return False
@@ -67,7 +84,7 @@ def paper_passes_topic_gate(
 def classify_relevance(paper: dict[str, Any], intent: ResearchIntent) -> RelevanceClass:
     """Explainable label for audit logs — not a keep/drop rule by itself."""
     blob = _tokens(f"{paper.get('title') or ''} {paper.get('abstract') or ''}")
-    problem = _tokens(" ".join(intent.search_terms + [intent.problem_statement or ""]))
+    problem = _tokens(" ".join(intent.search_terms))
     methods = _tokens(" ".join(intent.methods_named + intent.sensors_or_technologies))
     # Exclude ultra-generic tokens so "sensor" alone is not "direct".
     generic = {"sensor", "sensors", "probe", "system", "based", "using", "data", "study"}

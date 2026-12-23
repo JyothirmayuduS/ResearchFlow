@@ -21,6 +21,7 @@ class ResearchIntent(BaseModel):
     search_terms: list[str] = Field(default_factory=list)
     sensors_or_technologies: list[str] = Field(default_factory=list)
     methods_named: list[str] = Field(default_factory=list)
+    exploratory: bool = False
 
 
 _GREETING = re.compile(
@@ -37,6 +38,73 @@ _NEGATE_TOPIC = re.compile(
     r"convert\s+this(?:\s+into)?)\s+[^.?!]*[.?!]?",
     re.I,
 )
+# Only remove clearly contrasted alternatives from retrieval context. Do not
+# treat every "not" as a topic rejection (e.g. "not enough data", "not only").
+_CONTRAST = re.compile(
+    r"\b(?:rather than|instead of)\s+[^,.?!;]+"
+    r"|(?<=,)\s*not\s+(?!(?:only|just|necessarily|sure|enough)\b)[^,.?!;]+"
+    r"|(?P<choice>\b(?:want to|focus on|study)\b[^,.?!;]+?)\s+not\s+"
+    r"(?!(?:only|just|necessarily|sure|enough)\b)[^,.?!;]+",
+    re.I,
+)
+# A complete, explicitly contrasted topic choice should lead retrieval even
+# when the original project idea and previous turns describe the old topic.
+_TOPIC_CHOICE = re.compile(
+    r"\b(?:want to (?:study|research|work on|do)|focus on|"
+    r"switch(?: my topic)? to)\b",
+    re.I,
+)
+_DATA_REQUEST = re.compile(
+    r"\b(?:how|where)\b[^.!?]{0,70}\b(?:get|find|download|access|collect|obtain)\b"
+    r"[^.!?]{0,40}\bdata\b",
+    re.I,
+)
+_DURATION = re.compile(
+    r"\b(?:only|just|within|in the next|next|have|got|finish in|complete in|"
+    r"deadline(?: is)?(?: in)?|(?:do|finish|complete|build)\s+(?:it|this|the project)\s+in)\s+(?:only\s+)?"
+    r"(?P<duration>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+    r"\s*[- ]?\s*(?P<unit>days?|weeks?|months?)\b",
+    re.I,
+)
+_RESOURCE_DURATION = re.compile(
+    r"\b(?:no (?:money|budget|funding)|zero[- ](?:budget|cost|funding))"
+    r"\s*(?:,|and)\s*(?P<duration>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+    r"\s*[- ]?\s*(?P<unit>days?|weeks?|months?)\b",
+    re.I,
+)
+_RESOURCE_LIST = re.compile(
+    r"\b(?:i (?:have|only have)|all i have is)\s+(?:only\s+)?(?:my\s+)?"
+    r"[^.!?;]{1,80}?(?=,\s*(?:no (?:money|budget|funding)|zero[- ]budget))",
+    re.I,
+)
+_ZERO_BUDGET = re.compile(
+    r"\b(?:no (?:money|budget|funding)|zero[- ](?:budget|cost|funding)|"
+    r"budget(?: of| is|:)?\s*(?:₹|rs\.?|usd|inr|\$)?\s*0(?![\d.,]))\b",
+    re.I,
+)
+# Detect an invitation to choose a research direction, not a defined task.
+_EXPLORATION = re.compile(
+    r"\b(?:something (?:with|in|using|related to|about)|"
+    r"(?:give|suggest|recommend)(?: me)? (?:some |a few )?(?:research |project )?ideas|"
+    r"what (?:can|should) i (?:research|study|work on|do)|"
+    r"(?:don'?t|do not) know (?:what|which) (?:to|idea|topic|project))\b",
+    re.I,
+)
+_SHORT_NOISE = frozenset(
+    "am an as at be by do go he if im in is it me my no of oh ok on or so to up us we".split()
+)
+
+
+def _technology_mentioned(text: str, term: str) -> bool:
+    """Require complete tokens, including short scientific symbols."""
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text, re.I))
+
+
+def _short_technical_token(word: str, key: str) -> bool:
+    # Keep new/unknown acronyms and symbols without a discipline-specific list.
+    return len(key) == 2 and (key not in _SHORT_NOISE or word.isupper())
+
+
 _STOP = frozenset(
     """
     about after again also been being both could does doing each from have having
@@ -51,7 +119,8 @@ _STOP = frozenset(
     questions give also don't dont turn into stay on
     hey hi hello dear please our show guide panicked thin idea ping even sure
     watch when goes bad wardens warden
-    study did don cite has project
+    study did don cite has project final-year b.tech btech projects make know how get read
+    different existing suggest recommend ideas topics topic choose interested interest confused like actually
     """.split()
 )
 
@@ -215,6 +284,7 @@ def _strip_openers(text: str) -> str:
             lines.append(line)
     cleaned = " ".join(lines)
     cleaned = _NEGATE_TOPIC.sub(" ", cleaned)
+    cleaned = _CONTRAST.sub(lambda match: match.group("choice") or " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned or (text or "").strip()
 
@@ -243,12 +313,17 @@ def _problem_statement(text: str) -> str:
 
 def _terms(text: str) -> list[str]:
     cleaned = _strip_openers(text or "")
+    # Constraints describe feasibility, not the research target.
+    cleaned = _RESOURCE_LIST.sub(" ", cleaned)
+    cleaned = _RESOURCE_DURATION.sub(" ", cleaned)
+    cleaned = _ZERO_BUDGET.sub(" ", cleaned)
+    cleaned = _DURATION.sub(" ", cleaned)
     words = re.findall(r"[A-Za-z][A-Za-z0-9.+/-]{1,}", cleaned)
     out: list[str] = []
     seen: set[str] = set()
     for word in words:
         key = word.lower().strip(".-")
-        if len(key) < 3 or key in _STOP or key in seen:
+        if (len(key) < 3 and not _short_technical_token(word, key)) or key in _STOP or key in seen:
             continue
         seen.add(key)
         out.append(key)
@@ -280,18 +355,27 @@ def parse_research_intent(
     domain_hint: str | None = None,
 ) -> ResearchIntent:
     """Build one intent from the full idea, message, and recent student text."""
-    chunks = [idea or "", message or ""]
+    chunks = list(dict.fromkeys([idea or "", message or ""]))
     if history:
-        chunks.extend(str(item) for item in history if item)
+        chunks.extend(str(item) for item in history if item and str(item) not in chunks)
     full = "\n".join(part for part in chunks if part and part.strip())
     low = _norm(full)
-    problem = _problem_statement(full)
-    terms = _terms(problem + " " + _strip_openers(full))
+    retrieval_text = message if (
+        _TOPIC_CHOICE.search(message or "") and _CONTRAST.search(message or "")
+    ) else full
+    problem = _problem_statement(retrieval_text)
+    terms = _terms(problem + " " + _strip_openers(retrieval_text))
 
     sections: list[str] = []
     for name, phrases in _SECTION_GROUPS:
         if _has_any(low, phrases) and name not in sections:
             sections.append(name)
+    if _DATA_REQUEST.search(message or "") and "datasets" not in sections:
+        sections.append("datasets")
+    duration = (_DURATION.search(message or "") or _RESOURCE_DURATION.search(message or "")
+                or _DURATION.search(full) or _RESOURCE_DURATION.search(full))
+    if duration and "timeline" not in sections:
+        sections.append("timeline")
     if not sections:
         sections.append("direct")
 
@@ -306,18 +390,31 @@ def parse_research_intent(
         if needle in low:
             constraints.append(needle)
 
+    resources = _RESOURCE_LIST.search(message or "") or _RESOURCE_LIST.search(full)
+    if resources:
+        constraints.append(resources.group(0))
+
     budget = None
     budget_match = re.search(
         r"(?:budget|under|below|less than)\s*(?:of\s*)?(?:rs\.?|inr|usd|\$|₹)?\s*\d[\d,]*(?:\s*(?:usd|inr|rupees))?",
         low,
     )
-    if budget_match:
+    if _ZERO_BUDGET.search(message or "") or (not budget_match and _ZERO_BUDGET.search(full)):
+        budget = "zero budget"
+        constraints.append("zero budget")
+    elif budget_match:
         budget = budget_match.group(0)
     elif any(word in low for word in ("cheap", "low-cost", "low cost")):
         budget = "low-cost"
 
     timeline = None
-    if _has_any(
+    if duration:
+        count = duration.group("duration").lower()
+        unit = duration.group("unit").lower().rstrip("s")
+        if count == "2" and unit == "week":
+            count = "two"  # preserve existing timeline contract
+        timeline = f"{count} {unit if count in ('1', 'one') else unit + 's'}"
+    elif _has_any(
         low,
         (
             "next two weeks",
@@ -339,17 +436,27 @@ def parse_research_intent(
         dataset_requirements.append("public or free data matching this problem")
         dataset_requirements.append("student-collected measurements where public data is not enough")
 
-    sensors = [term for term in terms if any(tech in term or term in tech for tech in _TECH)]
+    asked = _norm(_strip_openers(retrieval_text))
+    sensors = [term for term in terms if any(_technology_mentioned(term, tech) for tech in _TECH)]
     for tech in _TECH:
-        if tech in low and tech not in sensors:
+        if _technology_mentioned(asked, tech) and tech not in sensors:
             sensors.append(tech)
 
-    methods = [name for name in _METHODS if name in low]
+    methods = [name for name in _METHODS if _technology_mentioned(asked, name)]
     domain = (domain_hint or "").strip()
     if not domain:
         domain = " ".join(terms[:4]) or "general"
 
-    if "datasets" in sections or "literature" in sections:
+    exploratory = bool(
+        _EXPLORATION.search(message or "")
+        and len(terms) <= 4
+        and not sensors
+        and not methods
+        and not set(sections).intersection({"literature", "datasets", "evaluation", "methods", "implement"})
+    )
+    if exploratory:
+        user_intent = "explore candidate research directions"
+    elif "datasets" in sections or "literature" in sections:
         user_intent = "research coaching with prior work"
     elif "timeline" in sections:
         user_intent = "planning"
@@ -371,6 +478,7 @@ def parse_research_intent(
         search_terms=terms,
         sensors_or_technologies=sensors[:8],
         methods_named=methods,
+        exploratory=exploratory,
     )
 
 
@@ -408,6 +516,8 @@ def plan_search_queries(intent: ResearchIntent) -> list[str]:
     """Search variations from the full structured context, not the first line."""
     core_terms = list(dict.fromkeys(intent.search_terms[:10] + intent.sensors_or_technologies[:6]))
     terms = " ".join(core_terms).strip()
+    if not terms:
+        return []
     problem = " ".join(core_terms[:8]).strip() or _strip_openers(intent.problem_statement)[:160]
     sensors = " ".join(intent.sensors_or_technologies[:6]).strip()
     methods = " ".join(intent.methods_named[:4]).strip()

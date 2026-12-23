@@ -58,7 +58,9 @@ _TOPIC_CHOICE = re.compile(
 )
 _DATA_REQUEST = re.compile(
     r"\b(?:how|where)\b[^.!?]{0,70}\b(?:get|find|download|access|collect|obtain)\b"
-    r"[^.!?]{0,40}\bdata\b",
+    r"[^.!?]{0,40}\bdata\b"
+    r"|\b(?:what|which)\b[^.!?]{0,45}\bdata\b[^.!?]{0,35}"
+    r"\b(?:should|can|could|do)\s+(?:i|we)\s+(?:use|get|find|download|collect|access|obtain)\b",
     re.I,
 )
 _DURATION = re.compile(
@@ -102,7 +104,7 @@ _BUDGET_AMOUNT = re.compile(
     re.I,
 )
 _RESOURCE_ONLY = re.compile(
-    r"\b(?:i (?:only have|have only|have access to)|all i have is|i have)\s+(?:my |a )?"
+    r"\b(?:i (?:still )?(?:only have|have only|have access to|have)|all i have is)\s+(?:just |only )?(?:my |a )?"
     r"(?:laptop|phone|smartphone|computer|pc|tablet|free colab|google colab)"
     r"(?:\s*(?:,|and|&)\s*(?:my |a )?(?:laptop|phone|smartphone|computer|pc|tablet|free colab|google colab))*\b",
     re.I,
@@ -135,7 +137,7 @@ def _short_technical_token(word: str, key: str) -> bool:
 _STOP = frozenset(
     """
     about after again also been being both could does doing each from have having
-    here into just more most only other over same some such than that their them
+    here into just more most only other over same some such than that their them now still
     then there these they this those through under until very were what when where
     which while will with would your you are was the and for not but want build
     during

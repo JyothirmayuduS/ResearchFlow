@@ -87,11 +87,16 @@ _TARGET_ALIASES = {
 
 
 def _tokens(text: str) -> set[str]:
-    return {
-        word
-        for word in re.findall(r"[a-z0-9]{3,}", (text or "").lower())
-        if word not in _CONTENT_STOP
+    terms = {
+        word for word in re.findall(r"[a-z0-9]{2,}", (text or "").lower())
+        if word not in _CONTENT_STOP and
+        (len(word) >= 3 or word in {"ai", "ml", "vr", "ar", "uv", "rf", "ph", "ec"})
     }
+    if re.search(r"\b(?:artificial intelligence|machine learning|deep learning|neural networks?)\b", text, re.I):
+        terms.add("ai")
+    if re.search(r"\bagricultur(?:e|al)\b", text, re.I):
+        terms.add("agriculture")
+    return terms
 
 
 def normalize_doi(doi: str | None) -> str:

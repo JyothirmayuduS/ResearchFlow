@@ -248,7 +248,14 @@ RESEARCH_QUALITY_RULES = (
     "coaching — never as 'Paper X reports…'. Name FREE DATASETS with URLs. If retrieval "
     "is empty, still teach with priors + datasets + Scholar/OpenAlex/IEEE queries. "
     "Skip off-topic papers. Do not name providers or API keys.\n"
-    "10) Never paste prompt instructions, schema hints, or template meta-text into the "
+    "10) NOVELTY IS A HYPOTHESIS: a small or empty retrieval pool cannot establish novelty, "
+    "and unrelated papers never prove a research gap. State whether novelty is unassessed, "
+    "tentative, or supported by specific comparable studies. Do not claim that no one has "
+    "done a project, or guarantee acceptance. For an open-ended domain-only request, "
+    "offer multiple small candidate tasks and compare available data, cost/time assumptions, "
+    "baseline and a testable potential contribution. Do not choose an expensive stack without "
+    "knowing the student's constraints. Ask one useful question at the end. "
+    "11) Never paste prompt instructions, schema hints, or template meta-text into the "
     "student reply. Only write the coaching answer itself.\n"
 )
 
@@ -279,8 +286,7 @@ ADAPTIVE_COACHING = (
     "- Also give 2–3 Google Scholar / OpenAlex / IEEE search queries for THIS topic.\n"
     "If Retrieved literature is (none): still answer with coaching priors + datasets + "
     "queries — never invent DOIs or phrase coaching ranges as paper results. "
-    "Never tell the student that retrieval failed, crossed domains, or returned papers "
-    "from another field. Just coach this idea.\n"
+    "If the evidence is insufficient, say so plainly without discussing internal systems.\n"
     "Plain text ≤ and % — never LaTeX.\n"
     "When THIS idea is soil-moisture sensing: prefer falsifiable VWC RMSE vs "
     "gravimetric (≤3%, stretch ≤2%), baselines/ablation, multi-soil credibility.\n"
@@ -2374,10 +2380,23 @@ def run_chat(req: ChatRequest) -> ChatOutput:
     search_q = search_context_from_intent(intent) or (
         f"{req.raw_idea} {req.user_message}"
     )
-    lit_block, _lit_n = _literature_block_for_user(
-        search_q,
-        ask_text=req.user_message,
-    )
+    if intent.exploratory:
+        from .render import remember_papers
+        remember_papers([], query=search_q)
+        lit_block = (
+            "Retrieved literature: (none — research direction not yet defined). "
+            "COACHING ACCURACY PRIORS: none until the task is defined. "
+            "This is an exploratory turn. Offer 2–4 feasible candidate tasks; for each "
+            "give the problem, a data acquisition route, a simple baseline and a "
+            "possible measurable contribution. No paper titles, citations or claims "
+            "of confirmed novelty. Explain what must be checked after a task is chosen. "
+            "Ask about budget, available data or preferred topic, not all at once."
+        )
+    else:
+        lit_block, _lit_n = _literature_block_for_user(
+            search_q,
+            ask_text=req.user_message,
+        )
     ask_block = coaching_for_asks(req.user_message, req.raw_idea)
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"

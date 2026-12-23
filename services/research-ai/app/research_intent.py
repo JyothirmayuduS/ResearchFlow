@@ -21,6 +21,7 @@ class ResearchIntent(BaseModel):
     search_terms: list[str] = Field(default_factory=list)
     sensors_or_technologies: list[str] = Field(default_factory=list)
     methods_named: list[str] = Field(default_factory=list)
+    exploratory: bool = False
 
 
 _GREETING = re.compile(
@@ -67,9 +68,28 @@ _DURATION = re.compile(
     r"\s*[- ]?\s*(?P<unit>days?|weeks?|months?)\b",
     re.I,
 )
+_RESOURCE_DURATION = re.compile(
+    r"\b(?:no (?:money|budget|funding)|zero[- ](?:budget|cost|funding))"
+    r"\s*(?:,|and)\s*(?P<duration>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+    r"\s*[- ]?\s*(?P<unit>days?|weeks?|months?)\b",
+    re.I,
+)
+_RESOURCE_LIST = re.compile(
+    r"\b(?:i (?:have|only have)|all i have is)\s+(?:only\s+)?(?:my\s+)?"
+    r"[^.!?;]{1,80}?(?=,\s*(?:no (?:money|budget|funding)|zero[- ]budget))",
+    re.I,
+)
 _ZERO_BUDGET = re.compile(
     r"\b(?:no (?:money|budget|funding)|zero[- ](?:budget|cost|funding)|"
     r"budget(?: of| is|:)?\s*(?:₹|rs\.?|usd|inr|\$)?\s*0(?![\d.,]))\b",
+    re.I,
+)
+# Detect an invitation to choose a research direction, not a defined task.
+_EXPLORATION = re.compile(
+    r"\b(?:something (?:with|in|using|related to|about)|"
+    r"(?:give|suggest|recommend)(?: me)? (?:some |a few )?(?:research |project )?ideas|"
+    r"what (?:can|should) i (?:research|study|work on|do)|"
+    r"(?:don'?t|do not) know (?:what|which) (?:to|idea|topic|project))\b",
     re.I,
 )
 _SHORT_NOISE = frozenset(
@@ -102,7 +122,7 @@ _STOP = frozenset(
     questions give also don't dont turn into stay on
     hey hi hello dear please our show guide panicked thin idea ping even sure
     watch when goes bad wardens warden
-    study did don cite has project projects make know how get read different existing
+    study did don cite has project final-year b.tech btech projects make know how get read different existing suggest recommend ideas topics topic choose interested interest confused like actually
     develop objective analyse analyze thoroughly identify recommend provide
     improve compared conventional include system estimation actual problem
     find closely related compare existing reported possible gaps feasible
@@ -413,6 +433,8 @@ def _terms(text: str) -> list[str]:
     """Keep scientific terms from the whole ask, not the first surviving words."""
     cleaned = _strip_openers(text or "")
     # Constraints describe feasibility, not the research target.
+    cleaned = _RESOURCE_LIST.sub(" ", cleaned)
+    cleaned = _RESOURCE_DURATION.sub(" ", cleaned)
     cleaned = _ZERO_BUDGET.sub(" ", cleaned)
     cleaned = _DURATION.sub(" ", cleaned)
     words = re.findall(r"[A-Za-z][A-Za-z0-9.+/-]{1,}", cleaned)
@@ -533,9 +555,9 @@ def parse_research_intent(
     domain_hint: str | None = None,
 ) -> ResearchIntent:
     """Build one intent from the full idea, message, and recent student text."""
-    chunks = [idea or "", message or ""]
+    chunks = list(dict.fromkeys([idea or "", message or ""]))
     if history:
-        chunks.extend(str(item) for item in history if item)
+        chunks.extend(str(item) for item in history if item and str(item) not in chunks)
     full = "\n".join(part for part in chunks if part and part.strip())
     low = _norm(full)
     retrieval_text = message if (
@@ -551,7 +573,8 @@ def parse_research_intent(
             sections.append(name)
     if _DATA_REQUEST.search(message or "") and "datasets" not in sections:
         sections.append("datasets")
-    duration = _DURATION.search(message or "") or _DURATION.search(full)
+    duration = (_DURATION.search(message or "") or _RESOURCE_DURATION.search(message or "")
+                or _DURATION.search(full) or _RESOURCE_DURATION.search(full))
     if duration and "timeline" not in sections:
         sections.append("timeline")
     if not sections:
@@ -567,6 +590,10 @@ def parse_research_intent(
     for needle in ("low-cost", "low cost", "cheap", "no gpu", "offline", "on-device", "budget"):
         if needle in low:
             constraints.append(needle)
+
+    resources = _RESOURCE_LIST.search(message or "") or _RESOURCE_LIST.search(full)
+    if resources:
+        constraints.append(resources.group(0))
 
     budget = None
     budget_match = re.search(
@@ -674,7 +701,16 @@ def parse_research_intent(
     if not domain:
         domain = " ".join(terms[:4]) or "general"
 
-    if "datasets" in sections or "literature" in sections:
+    exploratory = bool(
+        _EXPLORATION.search(message or "")
+        and len(terms) <= 4
+        and not sensors
+        and not methods
+        and not set(sections).intersection({"literature", "datasets", "evaluation", "methods", "implement"})
+    )
+    if exploratory:
+        user_intent = "explore candidate research directions"
+    elif "datasets" in sections or "literature" in sections:
         user_intent = "research coaching with prior work"
     elif "timeline" in sections:
         user_intent = "planning"
@@ -696,6 +732,7 @@ def parse_research_intent(
         search_terms=terms,
         sensors_or_technologies=sensors[:8],
         methods_named=methods,
+        exploratory=exploratory,
     )
 
 

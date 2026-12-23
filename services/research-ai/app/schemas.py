@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -10,6 +10,7 @@ class ModuleMeta(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.5, ge=0, le=1)
+    research_context: dict[str, Any] | None = None
 
 
 class ClarifyQuestion(BaseModel):
@@ -26,6 +27,7 @@ class ClarifyRequest(BaseModel):
     raw_idea: str
     domain: str | None = None
     project_title: str | None = None
+    prior_context: dict[str, Any] | None = None
 
 
 class AnswerItem(BaseModel):
@@ -37,6 +39,7 @@ class BriefRequest(BaseModel):
     raw_idea: str
     domain: str | None = None
     answers: list[AnswerItem] = Field(default_factory=list)
+    prior_context: dict[str, Any] | None = None
 
 
 class BriefBody(BaseModel):
@@ -57,6 +60,8 @@ class BriefOutput(ModuleMeta):
 class QuestionsRequest(BaseModel):
     brief_title: str
     brief_body: BriefBody
+    prior_context: dict[str, Any] | None = None
+    raw_idea: str | None = None
 
 
 class QuestionsOutput(ModuleMeta):
@@ -74,6 +79,20 @@ class ChatRequest(BaseModel):
     project_title: str | None = None
     messages: list[ChatMessage] = Field(default_factory=list)
     user_message: str
+    prior_context: dict[str, Any] | None = None
+
+
+class ContextRequest(BaseModel):
+    text: str
+    idea: str = ""
+    history: list[str] = Field(default_factory=list)
+    domain: str | None = None
+    prior_context: dict[str, Any] | None = None
+    artifact_text: str | None = None
+
+
+class ContextOutput(ModuleMeta):
+    output: dict
 
 
 class ChatOutput(ModuleMeta):

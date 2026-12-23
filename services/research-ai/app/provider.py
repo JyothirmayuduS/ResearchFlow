@@ -2133,6 +2133,70 @@ CHAT_SCHEMA = (
 )
 
 
+def _attach_research_context(result: Any, context: Any) -> Any:
+    from .research_context import context_as_dict
+
+    payload = context_as_dict(context)
+    if hasattr(result, "research_context"):
+        result.research_context = payload
+        if getattr(context, "needs_clarification", False):
+            warnings = list(getattr(result, "warnings", []) or [])
+            note = (
+                "Research context has an unresolved conflict. "
+                "Ask the student to clarify before treating both values as valid."
+            )
+            if note not in warnings:
+                warnings.append(note)
+            result.warnings = warnings
+            if getattr(result, "status", "") == "ok":
+                result.status = "needs_input"
+    return result
+
+
+def _resolve_turn_context(
+    message: str,
+    *,
+    idea: str = "",
+    history: list[str] | None = None,
+    domain: str | None = None,
+    intent: Any = None,
+    prior_context: Any = None,
+    artifact_text: str | None = None,
+):
+    from .research_context import format_research_context_for_prompt, resolve_research_context
+
+    context = resolve_research_context(
+        message,
+        idea=idea,
+        history=history,
+        domain_hint=domain,
+        intent=intent,
+        prior_context=prior_context,
+        artifact_text=artifact_text,
+    )
+    return context, format_research_context_for_prompt(context)
+
+
+def run_context(req: Any) -> Any:
+    from .schemas import ContextOutput
+
+    context, _block = _resolve_turn_context(
+        req.text,
+        idea=req.idea,
+        history=req.history,
+        domain=req.domain,
+        prior_context=req.prior_context,
+        artifact_text=req.artifact_text,
+    )
+    result = ContextOutput(
+        status="needs_input" if context.needs_clarification else "ok",
+        output={"research_context": context.model_dump()},
+        warnings=list(context.clarification_prompts),
+        confidence=0.7,
+    )
+    return _attach_research_context(result, context)
+
+
 def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
     """Run the same chat prompt on every configured provider (no first-wins)."""
     import time
@@ -2142,8 +2206,22 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
     )
     from .research_intent import parse_research_intent, search_context_from_intent
 
+    history_bits = [
+        m.content for m in req.messages[-12:] if getattr(m, "role", "") == "user"
+    ]
     compare_intent = parse_research_intent(
-        req.user_message, idea=req.raw_idea or "", domain_hint=req.domain
+        req.user_message,
+        idea=req.raw_idea or "",
+        history=history_bits,
+        domain_hint=req.domain,
+    )
+    compare_context, context_block = _resolve_turn_context(
+        req.user_message,
+        idea=req.raw_idea or "",
+        history=history_bits,
+        domain=req.domain,
+        intent=compare_intent,
+        prior_context=req.prior_context,
     )
     lit_block, _lit_n = _literature_block_for_user(
         search_context_from_intent(compare_intent) or f"{req.raw_idea} {req.user_message}",
@@ -2155,6 +2233,7 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{context_block}\n\n"
         f"{ask_block}\n\n"
         f"{lit_block}\n\n"
         "Answer that message helpfully and specifically. Adapt structure to THEIR ask — "
@@ -2196,10 +2275,13 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
                 "error": None,
             }
         )
+        from .research_context import context_as_dict
+
         return {
             "prompt": req.user_message,
             "raw_idea": req.raw_idea,
             "results": results,
+            "research_context": context_as_dict(compare_context),
             "missing_brands": [
                 "ChatGPT (OpenAI)",
                 "Claude (Anthropic)",
@@ -2250,16 +2332,19 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
             missing.append(label)
 
     results.sort(key=lambda r: (0 if r.get("ok") else 1, r.get("latency_ms") or 10**9))
+    from .research_context import context_as_dict
+
     return {
         "prompt": req.user_message,
         "raw_idea": req.raw_idea,
         "results": results,
+        "research_context": context_as_dict(compare_context),
         "missing_brands": missing,
     }
 
 
 def run_chat(req: ChatRequest) -> ChatOutput:
-    from .render import remember_intent, reset_turn
+    from .render import remember_context, remember_intent, reset_turn
     from .research_intent import parse_research_intent, search_context_from_intent
 
     # Isolate each request so retries cannot inherit another project's papers.
@@ -2274,6 +2359,15 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         domain_hint=req.domain,
     )
     remember_intent(intent)
+    research_context, context_block = _resolve_turn_context(
+        req.user_message,
+        idea=req.raw_idea or "",
+        history=history_bits,
+        domain=req.domain,
+        intent=intent,
+        prior_context=req.prior_context,
+    )
+    remember_context(research_context)
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
@@ -2290,6 +2384,7 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{context_block}\n\n"
         f"{ask_block}\n\n"
         f"{lit_block}\n\n"
         "Answer that message like Claude/ChatGPT for a student: clear markdown, real "
@@ -2319,18 +2414,28 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         raise live_http_error(exc) from exc
     if isinstance(raw, dict):
         raw = _normalize_chat_payload(raw)
-    return _run_with_validate(
-        raw,
-        ChatOutput.model_validate,
-        lambda: fixture_chat(req),
-        "chat",
+    return _attach_research_context(
+        _run_with_validate(
+            raw,
+            ChatOutput.model_validate,
+            lambda: fixture_chat(req),
+            "chat",
+        ),
+        research_context,
     )
 
 
 def run_clarify(req: ClarifyRequest) -> ClarifyOutput:
+    research_context, context_block = _resolve_turn_context(
+        req.raw_idea,
+        idea=req.raw_idea,
+        domain=req.domain,
+        prior_context=req.prior_context,
+    )
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Idea:\n{req.raw_idea}\n\n"
+        f"{context_block}\n\n"
         "The student came here because they are unsure what to build. "
         "Coach them like ChatGPT: affirm the seed idea, help them discover direction, "
         "do not make them feel ignorant."
@@ -2346,19 +2451,37 @@ def run_clarify(req: ClarifyRequest) -> ClarifyOutput:
         )
     except LiveProviderError as exc:
         raise live_http_error(exc) from exc
-    return _run_with_validate(
+    result = _run_with_validate(
         raw,
         ClarifyOutput.model_validate,
         lambda: fixture_clarify(req),
         "clarify",
     )
+    if research_context.needs_clarification and isinstance(result.output, dict):
+        questions = list(result.output.get("questions") or [])
+        next_order = max((int(item.get("sort_order") or 0) for item in questions), default=-1) + 1
+        for prompt in research_context.clarification_prompts:
+            questions.append(
+                {"sort_order": next_order, "question": prompt, "required": True}
+            )
+            next_order += 1
+        result.output["questions"] = questions[:12]
+    return _attach_research_context(result, research_context)
 
 
 def run_brief(req: BriefRequest) -> BriefOutput:
     answers = "\n".join(f"Q: {a.question}\nA: {a.answer}" for a in req.answers)
+    brief_message = answers if req.prior_context else (req.raw_idea + "\n" + answers)
+    research_context, context_block = _resolve_turn_context(
+        brief_message,
+        idea=req.raw_idea,
+        domain=req.domain,
+        prior_context=req.prior_context,
+    )
     user = (
         f"Domain: {req.domain or ''}\nIdea:\n{req.raw_idea}\n\n"
-        f"Clarification answers:\n{answers}"
+        f"Clarification answers:\n{answers}\n\n"
+        f"{context_block}"
     )
     try:
         raw = _llm_json(
@@ -2369,18 +2492,31 @@ def run_brief(req: BriefRequest) -> BriefOutput:
         )
     except LiveProviderError as exc:
         raise live_http_error(exc) from exc
-    return _run_with_validate(
-        raw,
-        BriefOutput.model_validate,
-        lambda: fixture_brief(req),
-        "brief",
+    return _attach_research_context(
+        _run_with_validate(
+            raw,
+            BriefOutput.model_validate,
+            lambda: fixture_brief(req),
+            "brief",
+        ),
+        research_context,
     )
 
 
 def run_questions(req: QuestionsRequest) -> QuestionsOutput:
+    artifact_text = (
+        f"{req.brief_title}\n{req.brief_body.model_dump_json()}"
+    )
+    research_context, context_block = _resolve_turn_context(
+        req.raw_idea or req.brief_title,
+        idea=req.raw_idea or "",
+        prior_context=req.prior_context,
+        artifact_text=artifact_text,
+    )
     user = (
         f"Brief title: {req.brief_title}\n"
-        f"Brief body JSON:\n{req.brief_body.model_dump_json()}"
+        f"Brief body JSON:\n{req.brief_body.model_dump_json()}\n\n"
+        f"{context_block}"
     )
     try:
         raw = _llm_json(
@@ -2391,9 +2527,12 @@ def run_questions(req: QuestionsRequest) -> QuestionsOutput:
         )
     except LiveProviderError as exc:
         raise live_http_error(exc) from exc
-    return _run_with_validate(
-        raw,
-        QuestionsOutput.model_validate,
-        lambda: fixture_questions(req),
-        "questions",
+    return _attach_research_context(
+        _run_with_validate(
+            raw,
+            QuestionsOutput.model_validate,
+            lambda: fixture_questions(req),
+            "questions",
+        ),
+        research_context,
     )

@@ -21,6 +21,7 @@ from .doi_verify import normalize_doi
 from .retrieval_intelligence import EvidencePackage
 from .scientific_verifier import run_scientific_reasoning_checks
 from .semantic_planner import ExecutionPlan
+from .technical_reasoning import run_technical_reasoning_checks
 
 IssueSeverity = Literal["minor", "major", "critical"]
 
@@ -291,6 +292,49 @@ def run_deterministic_checks(
                 repair_hint=si["repair_hint"],
             )
         )
+
+    # 10. Universal technical compatibility, cost/timeline estimate, & combo-novelty checks.
+    tech_issues, tech_checks = run_technical_reasoning_checks(text)
+    checks.update(tech_checks)
+    for ti in tech_issues:
+        issues.append(
+            VerificationIssue(
+                code=ti["code"],
+                severity=ti["severity"],  # type: ignore[arg-type]
+                message=ti["message"],
+                repair_hint=ti["repair_hint"],
+            )
+        )
+
+    # 11. Multi-turn semantic context grounding (selection lock check).
+    cs = plan.understanding.conversation_state
+    if cs.selection_lock and cs.referenced_entities:
+        low_text = text.lower()
+        # Require at least one distinctive token (>=4 chars) from any referenced entity.
+        matched_entity = False
+        for ent in cs.referenced_entities:
+            tokens = [
+                t for t in re.findall(r"[a-z0-9]{4,}", ent.lower())
+                if t not in {"option", "idea", "direction", "system", "systems", "model", "models", "prediction", "using", "based"}
+            ]
+            if tokens and any(t in low_text for t in tokens):
+                matched_entity = True
+                break
+        checks["context_selection_retained"] = matched_entity
+        if not matched_entity:
+            issues.append(
+                VerificationIssue(
+                    code="selection_lock_dropped",
+                    severity="major",
+                    message=(
+                        f"User asked to {cs.conversation_operation} previously discussed option(s) "
+                        f"({', '.join(cs.referenced_entities[:4])}), but reply replaced or ignored them."
+                    ),
+                    repair_hint="Answer directly about the previously discussed candidate(s) instead of substituting new unrelated ideas.",
+                )
+            )
+    else:
+        checks["context_selection_retained"] = True
 
     severity = _max_severity(issues)
     passed = severity in ("none", "minor")

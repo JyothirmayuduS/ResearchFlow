@@ -1395,10 +1395,14 @@ def _normalize_student_markdown(text: str) -> str:
         return line
 
     out = re.sub(r"^[^\n]*\|[^\n]*---[^\n]*\|[^\n]*$", _break_oneline_table, out, flags=re.M)
+    # Trim trailing spaces/tabs on pipe-table rows so the prose-separator regex below
+    # never mistakes trailing whitespace after a closing '|' for a prose line and
+    # inserts a blank line between Row 1 and Row 2 (breaking GFM tables).
+    out = re.sub(r"(\|)[ \t]+$", r"\1", out, flags=re.M)
     # Remove accidental blank lines inside a pipe-table block (GFM smash)
     out = re.sub(r"(\|[^\n]*\|)\n[ \t]*\n+(?=\|)", r"\1\n", out)
-    # Ensure a blank line before a table that starts right after prose
-    out = re.sub(r"([^\n|])\n(\|[^\n]*\|)", r"\1\n\n\2", out)
+    # Ensure a blank line before a table that starts right after a NON-pipe prose line.
+    out = re.sub(r"(^[^|\n][^\n]*?)\n(\|[^\n]*\|)", r"\1\n\n\2", out, flags=re.M)
     # Models sometimes append extra trailing pipes or a stray blockquote marker
     # to the separator. GFM then renders the entire table as plain text.
     lines = out.split("\n")
@@ -3042,6 +3046,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     router_snap = get_router().health_snapshot()
     roles_info = (
         f"planner={tele['planner_source']};mode={tele['response_mode']};"
+        f"op={plan.understanding.conversation_state.conversation_operation};"
+        f"lock={plan.understanding.conversation_state.selection_lock};"
         f"tier={tele['model_tier']};domain_specified={tele['domain_specified']};"
         f"retrieval={evidence.retrieval_executed};kept={len(evidence.papers)};"
         f"rejected={evidence.rejected_count};reranked={evidence.reranker_used};"

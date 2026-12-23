@@ -11,6 +11,7 @@ from typing import Any
 
 from .retrieval_intelligence import EvidencePackage, format_evidence_for_prompt
 from .semantic_planner import ExecutionPlan
+from .technical_reasoning import technical_reasoning_prompt_guidance
 
 UNIVERSAL_SCIENTIFIC_RULES = (
     "SCIENTIFIC & EPISTEMIC INTEGRITY (always apply):\n"
@@ -152,13 +153,17 @@ def build_adaptive_prompts(
     )
 
     # Keep conversation history clean and avoid contaminating topic-shifted requests.
+    # Preserve longer snippets for recent assistant messages so multi-option lists
+    # (e.g. 4 candidate ideas) are never silently truncated during follow-up turns.
     hist_lines: list[str] = []
     if not u.conversation_state.stale_context_discarded and history:
-        for m in history[-10:]:
+        recent = list(history)[-10:]
+        for idx, m in enumerate(recent):
             role = str(m.get("role") or "user").upper()
             content = str(m.get("content") or "").strip()
             if content:
-                hist_lines.append(f"{role}: {content[:900]}")
+                cap = 2800 if (role == "ASSISTANT" and idx >= len(recent) - 2) else 1000
+                hist_lines.append(f"{role}: {content[:cap]}")
     history_block = "\n".join(hist_lines) if hist_lines else "(none relevant)"
 
     # Only include project seed/title/domain when NOT invalidated by a topic shift
@@ -191,18 +196,42 @@ def build_adaptive_prompts(
     if len(u.multi_intent_goals) > 1:
         context_parts.append(f"Objectives to satisfy: {'; '.join(u.multi_intent_goals)}")
 
+    if u.conversation_state.selection_lock and u.conversation_state.referenced_entities:
+        ent_list = "; ".join(u.conversation_state.referenced_entities[:6])
+        context_parts.append(
+            f"CONTEXT GROUNDING LOCK (operation={u.conversation_state.conversation_operation}): "
+            f"The user is referring to previously discussed candidate(s): {ent_list}. "
+            "Work STRICTLY on this candidate set. Do NOT silently replace these with newly generated alternatives."
+        )
+
     if plan.response_mode == "exploratory_ideas" and not u.domain_specified:
         context_parts.append("Domain specified by user: NO — do NOT invent or commit to one domain.")
+
+    tech_block = technical_reasoning_prompt_guidance(
+        needs_compatibility=bool(
+            plan.include_experiment_protocol
+            or u.conversation_state.conversation_operation == "implement"
+            or "code_assistance" in plan.capabilities
+        ),
+        needs_dataset_fit=bool(plan.include_dataset_sources or u.output_preferences.wants_datasets),
+        needs_feasibility=bool(
+            plan.include_experiment_protocol
+            or plan.include_timeline
+            or u.conversation_state.conversation_operation in ("shortlist", "rank", "compare", "implement")
+            or bool(u.explicit_constraints)
+        ),
+    )
 
     context_block = "\n".join(context_parts) or "(no extra project context)"
     evidence_block = format_evidence_for_prompt(evidence)
     ds_section = f"\n\n{dataset_block}" if dataset_block.strip() else ""
+    tech_section = f"\n\n{tech_block}" if tech_block.strip() else ""
 
     user_prompt = (
         f"CONTEXT:\n{context_block}\n\n"
         f"RECENT CONVERSATION:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_message.strip()}\n\n"
-        f"{evidence_block}{ds_section}\n\n"
+        f"{evidence_block}{ds_section}{tech_section}\n\n"
         "Respond directly to the USER MESSAGE following all integrity rules and the adaptive style guidance. "
         "Do not output internal planning metadata."
     )

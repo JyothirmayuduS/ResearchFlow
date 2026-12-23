@@ -2788,8 +2788,14 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
     )
 
     if not plan.run_literature_retrieval or not plan.understanding.domain_specified:
+        status = (
+            "skipped_no_topic"
+            if not plan.understanding.domain_specified
+            else "not_required"
+        )
         return EvidencePackage(
             retrieval_executed=False,
+            retrieval_status=status,
             queries_used=[],
             evidence_summary_note="Skipped retrieval: no concrete scientific topic or unnecessary for turn.",
         )
@@ -2797,6 +2803,7 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
     if not queries:
         return EvidencePackage(
             retrieval_executed=False,
+            retrieval_status="skipped_no_topic",
             queries_used=[],
             evidence_summary_note="Skipped retrieval: no substantive scientific query terms.",
         )
@@ -2899,12 +2906,25 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # genuinely benefits from semantic disambiguation (or UNIVERSAL_LLM_PLANNER=always).
     from .semantic_planner import build_deterministic_plan
 
+    resolved_ent_labels = (
+        [e.label for e in ref_resolution.resolved_entities[:12]]
+        if ref_resolution.resolved and ref_resolution.resolved_entities
+        else None
+    )
+    resolved_op = (
+        ref_resolution.operation
+        if ref_resolution.resolved and ref_resolution.operation not in ("none", "topic_change")
+        else None
+    )
+
     det_plan = build_deterministic_plan(
         req.user_message,
         raw_idea=req.raw_idea or "",
         history=history_dicts,
         domain_hint=req.domain,
         project_title=req.project_title,
+        resolved_entities=resolved_ent_labels,
+        resolved_operation=resolved_op,
     )
     llm_planner_policy = os.getenv("UNIVERSAL_LLM_PLANNER", "auto").strip().lower()
     needs_llm_planner = (
@@ -2935,6 +2955,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
             history=history_dicts,
             domain_hint=req.domain,
             project_title=req.project_title,
+            resolved_entities=resolved_ent_labels,
+            resolved_operation=resolved_op,
             llm_call=planner_llm,
         )
         if planner_llm is not None
@@ -3146,7 +3168,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         f"op={plan.understanding.conversation_state.conversation_operation};"
         f"lock={plan.understanding.conversation_state.selection_lock};"
         f"tier={tele['model_tier']};domain_specified={tele['domain_specified']};"
-        f"retrieval={evidence.retrieval_executed};kept={len(evidence.papers)};"
+        f"retrieval={evidence.retrieval_executed};retrieval_status={evidence.retrieval_status};"
+        f"kept={len(evidence.papers)};"
         f"rejected={evidence.rejected_count};reranked={evidence.reranker_used};"
         f"verified={v_report.passed};severity={v_report.severity};"
         f"issues={len(v_report.issues)};repaired={v_report.repaired};"

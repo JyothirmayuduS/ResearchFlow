@@ -189,6 +189,12 @@ META_DISCOURSE_WORDS: frozenset[str] = frozenset(
     month months budget cost funding money resources
     idk im ive dont cant wont beat high low compare comparing unique novel novelty
     yr yrs sem sems
+    shortlist shortlisting rank ranking prioritize prioritizing narrow narrowing
+    select selecting selection choose choosing based feasible feasibility
+    published publish unpublished experimental experiment experiments
+    limitation limitations finding findings evidence compatible compatibility
+    previously earlier original originally following each every between among
+    one two three four five six seven eight nine ten
     """.split()
 )
 
@@ -690,6 +696,8 @@ def build_deterministic_plan(
     history: list[dict[str, str]] | None = None,
     domain_hint: str | None = None,
     project_title: str | None = None,
+    resolved_entities: list[str] | None = None,
+    resolved_operation: str | None = None,
 ) -> ExecutionPlan:
     """Domain-free fallback & fixture planner. Never fabricates domains or searches filler."""
     msg = (user_message or "").strip()
@@ -755,6 +763,11 @@ def build_deterministic_plan(
         is_correction=is_correction,
         prior_entities=prior_entities,
     )
+    if resolved_entities and not is_topic_change:
+        referenced_entities = list(resolved_entities[:12])
+        selection_lock = True
+        if resolved_operation and resolved_operation not in ("none", "topic_change"):
+            conv_op = resolved_operation  # type: ignore[assignment]
     if selection_lock:
         is_follow_up = True
 
@@ -788,11 +801,20 @@ def build_deterministic_plan(
                 raw_concepts.append(hc)
 
     subject_concepts = _substantive_subject_concepts(raw_concepts)
+    # When selection_lock is active with resolved entities, those entities ARE
+    # the active scientific domain/concepts — never let meta-only follow-up phrasing
+    # hide the referenced candidates.
+    if selection_lock and referenced_entities:
+        ent_concepts = extract_substantive_concepts(" ".join(referenced_entities[:8]), excluded=excluded)
+        for ec in ent_concepts:
+            if ec.lower() not in {c.lower() for c in raw_concepts}:
+                raw_concepts.append(ec)
+        subject_concepts = _substantive_subject_concepts(raw_concepts)
     # Treat concepts as real ONLY when at least one non-generic subject word exists.
     msg_concepts = _substantive_subject_concepts(
         extract_substantive_concepts(msg, excluded=excluded)
     )
-    domain_specified = bool(subject_concepts)
+    domain_specified = bool(subject_concepts) or (selection_lock and bool(referenced_entities))
     broad_exploration = _is_broad_exploration(msg, subject_concepts, intent)
 
     # Wait: if the message asks for general "best paper ideas" with NO topic, even if
@@ -1412,6 +1434,8 @@ def plan_request(
     history: list[dict[str, str]] | None = None,
     domain_hint: str | None = None,
     project_title: str | None = None,
+    resolved_entities: list[str] | None = None,
+    resolved_operation: str | None = None,
     llm_call: Callable[[str, str, str], dict[str, Any]] | None = None,
 ) -> ExecutionPlan:
     """Create the dynamic execution plan for any user request.
@@ -1427,6 +1451,8 @@ def plan_request(
         history=history,
         domain_hint=domain_hint,
         project_title=project_title,
+        resolved_entities=resolved_entities,
+        resolved_operation=resolved_operation,
     )
     if llm_call is None:
         return fallback

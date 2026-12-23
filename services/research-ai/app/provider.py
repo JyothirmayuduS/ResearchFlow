@@ -36,6 +36,7 @@ from .idea_analyst import chat as fixture_chat
 from .idea_analyst import clarify as fixture_clarify
 from .idea_analyst import questions as fixture_questions
 from .huggingface import call_huggingface_json, huggingface_configured
+from .custom_model import custom_only, custom_configured, custom_model_id, custom_base_url
 from .llm import (
     LlmHttpError,
     anthropic_json,
@@ -59,7 +60,7 @@ from .schemas import (
 
 PROMPT_VERSION = "idea-analyst-v16.0-universal-intelligence"
 AiMode = Literal["fixture", "live"]
-ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
+ProviderId = Literal["researchflow", "groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
 _EMPTY_LIVE_META: dict[str, str] = {
     "provider": "fixture",
@@ -104,6 +105,7 @@ class ProviderSpec:
 
 
 PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
+    "researchflow": ProviderSpec("researchflow", "researchflow", "RESEARCHFLOW_MODEL_ID", "", ("RESEARCHFLOW_MODEL_API_KEY",)),
     "groq": ProviderSpec(
         "groq",
         "groq",
@@ -370,16 +372,24 @@ def _env_first(*names: str) -> str:
 
 
 def _has_provider_key(spec: ProviderSpec) -> bool:
+    if custom_only():
+        return spec.id == "researchflow" and custom_configured()
+    if spec.id == "researchflow":
+        return False
     if spec.id == "huggingface":
         return huggingface_configured()
     return bool(_env_first(*spec.key_envs))
 
 
 def any_live_key_configured() -> bool:
+    if custom_only():
+        return custom_configured()
     return any(_has_provider_key(PROVIDER_SPECS[p]) for p in DEFAULT_CASCADE) or huggingface_configured()
 
 
 def ai_mode() -> AiMode:
+    if custom_only():
+        return "live"  # never fall back to fixture if the owned endpoint fails
     raw = os.getenv("AI_MODE", "").strip().lower()
     if raw in ("fixture", "live"):
         return raw  # type: ignore[return-value]
@@ -393,6 +403,8 @@ def orchestration_mode() -> OrchestrationMode:
     Live Idea Analyst defaults to **debate** (multi-draft → judge → critique →
     revise). First-wins **race** is opt-in only.
     """
+    if custom_only():
+        return "single"
     if ai_mode() == "fixture":
         return "cascade"
     explicit = os.getenv("ORCHESTRATION_MODE", "").strip().lower()
@@ -459,6 +471,8 @@ def _require_panel_keys() -> None:
 
 
 def pinned_provider() -> ProviderId | None:
+    if custom_only():
+        return "researchflow"
     explicit = os.getenv("AI_PROVIDER", "").strip().lower()
     if explicit == "fixture":
         return None
@@ -477,6 +491,8 @@ def pinned_provider() -> ProviderId | None:
 
 def live_cascade_order() -> list[ProviderId]:
     """Configured providers for the active non-panel strategy (health + callers)."""
+    if custom_only():
+        return ["researchflow"] if custom_configured() else []
     pin = pinned_provider()
     if pin:
         return [pin]
@@ -493,6 +509,8 @@ def live_cascade_order() -> list[ProviderId]:
 
 
 def model_for_provider(provider: ProviderId) -> str:
+    if provider == "researchflow":
+        return custom_model_id()
     spec = PROVIDER_SPECS[provider]
     return os.getenv(spec.model_env, spec.default_model).strip() or spec.default_model
 
@@ -581,6 +599,10 @@ def _usable_model_id(provider: ProviderId, model: str) -> bool:
 
 
 def _models_to_try(provider: ProviderId) -> list[str]:
+    if custom_only():
+        return [custom_model_id()] if provider == "researchflow" and custom_configured() else []
+    if provider == "researchflow":
+        return []
     primary = model_for_provider(provider)
     models: list[str] = []
     if _usable_model_id(provider, primary):
@@ -653,6 +675,14 @@ def _invoke_provider_model(
     key: str,
     timeout: float = 90.0,
 ) -> dict[str, Any]:
+    if custom_only() and provider != "researchflow":
+        raise LiveProviderError("[not_configured] External model routing disabled in custom mode")
+    if provider == "researchflow":
+        if not custom_only() or not custom_configured() or model != custom_model_id():
+            raise LiveProviderError("[not_configured] ResearchFlow checkpoint endpoint not configured")
+        return openai_compatible_json(base_url=custom_base_url(), api_key=key, model=model,
+                                      system=system, user=user, schema_hint=schema_hint,
+                                      timeout=timeout, provider_label="researchflow", require_model_match=True)
     if provider == "groq":
         return openai_compatible_json(
             base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
@@ -733,6 +763,8 @@ def _call_provider(
 ) -> tuple[dict[str, Any], str]:
     from .provider_router import get_router
 
+    if custom_only() and (provider != "researchflow" or not custom_configured()):
+        raise LiveProviderError("[not_configured] Only the configured ResearchFlow checkpoint is permitted")
     spec = PROVIDER_SPECS[provider]
     key = _env_first(*spec.key_envs)
     if not key and provider != "huggingface":
@@ -2285,6 +2317,10 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
 
 
 def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str, Any] | None:
+    if custom_only():
+        raw, model = _call_provider("researchflow", system, user, schema_hint)
+        _set_live_meta(provider="researchflow", model=model, orchestration="single")
+        return raw
     if ai_mode() == "fixture":
         return None
 
@@ -2440,6 +2476,8 @@ def _run_with_validate(
     phase: str,
 ) -> Any:
     if raw is None:
+        if custom_only():
+            raise live_http_error(LiveProviderError("[invalid_response] ResearchFlow model returned no output"))
         return fixture_fn()
     try:
         return validate(raw)
@@ -2482,6 +2520,16 @@ CHAT_SCHEMA = (
 def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
     """Run the same chat prompt on every configured provider (no first-wins)."""
     import time
+
+    if custom_only():
+        # Comparison is a legacy feature. In owned-model mode it must not spend
+        # tokens on any other provider or silently return a fixture.
+        started = time.perf_counter()
+        out = run_chat(req)
+        return {"prompt": req.user_message, "raw_idea": req.raw_idea, "missing_brands": [],
+                "results": [{"provider": "researchflow", "brand": "ResearchFlow", "model": custom_model_id(),
+                             "ok": True, "latency_ms": int((time.perf_counter()-started)*1000),
+                             "reply": out.output.get("reply", ""), "error": None}]}
 
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
@@ -2616,6 +2664,13 @@ def _call_routed_json(
     """Select the healthiest, capability-matched provider for `tier` with bounded failover."""
     from .provider_router import get_router
 
+    if custom_only():
+        if not custom_configured():
+            raise LiveProviderError("[not_configured] ResearchFlow checkpoint endpoint not configured")
+        if exclude_providers and "researchflow" in exclude_providers:
+            raise LiveProviderError("[model_unavailable] ResearchFlow checkpoint excluded")
+        raw, model = _call_provider("researchflow", system, user, schema_hint, timeout_cap=timeout_cap)
+        return raw, "researchflow", model
     configured = list(live_cascade_order())
     if not configured:
         raise LiveProviderError(
@@ -2949,7 +3004,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     )
     planner_llm = None
     rem = remaining_budget_sec()
-    if needs_llm_planner and ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
+    if not custom_only() and needs_llm_planner and ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
         def _planner_call(sys_p: str, usr_p: str, schema_h: str) -> dict[str, Any]:
             raw, _prov, _mod = _call_routed_json(
                 "fast", sys_p, usr_p, schema_h, timeout_cap=18.0
@@ -3106,7 +3161,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     repair_llm = None
     if ai_mode() == "live" and live_cascade_order():
         rem_v = remaining_budget_sec()
-        if plan.use_independent_verifier and (rem_v is None or rem_v >= 28.0):
+        if not custom_only() and plan.use_independent_verifier and (rem_v is None or rem_v >= 28.0):
             # Prefer a DIFFERENT provider than the generator for independence.
             alt_providers = get_router().rank_providers(
                 list(live_cascade_order()),
@@ -3323,6 +3378,10 @@ def run_chat(req: ChatRequest) -> ChatOutput:
     from .observability import log_ai_event
     from .semantic_planner import build_deterministic_plan, plan_telemetry, universal_intelligence_mode
 
+    if custom_only():
+        if not custom_configured():
+            raise live_http_error(LiveProviderError("[not_configured] ResearchFlow checkpoint endpoint not configured"))
+        return _run_universal_chat(req)
     mode = universal_intelligence_mode()
     if mode == "off":
         return _run_legacy_chat(req)

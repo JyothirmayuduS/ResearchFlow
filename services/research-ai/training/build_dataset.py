@@ -28,6 +28,9 @@ from app.conversation_memory import (  # noqa: E402
 from app.response_verifier import run_deterministic_checks  # noqa: E402
 from app.retrieval_intelligence import EvaluatedPaper, EvidencePackage  # noqa: E402
 from app.semantic_planner import build_deterministic_plan  # noqa: E402
+from app.llm import system_text  # noqa: E402
+from app.provider import ADAPTIVE_CHAT_SCHEMA  # noqa: E402
+from training.curriculum import authored_scenarios  # noqa: E402
 
 
 def _as_json_reply(reply: str, evidence_refs: list[str] | None = None, warnings: list[str] | None = None) -> str:
@@ -314,8 +317,13 @@ def build_datasets(out_dir: Path) -> dict[str, int]:
     out_dir.mkdir(parents=True, exist_ok=True)
     sft_rows: list[dict[str, Any]] = []
     dpo_rows: list[dict[str, Any]] = []
+    eval_rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
 
-    for sc in _seed_scenarios():
+    for split, sc in [("train", s) for s in _seed_scenarios() + authored_scenarios("train")] + [("eval", s) for s in authored_scenarios("eval")]:
+        if sc["id"] in seen_ids:
+            raise ValueError(f"duplicate scenario {sc['id']}")
+        seen_ids.add(sc["id"])
         history = sc["history"]
         mem = build_conversation_memory(history, sc["user_message"])
         res = resolve_references(sc["user_message"], mem)
@@ -344,8 +352,17 @@ def build_datasets(out_dir: Path) -> dict[str, int]:
                 f"Scenario {sc['id']} chosen_reply failed verifier: {[i.model_dump() for i in report.issues]}"
             )
 
-        chosen_json = _as_json_reply(sc["chosen_reply"], evidence_refs=ev.allowed_dois)
+        # Train exactly the system prompt delivered by the HTTP model client.
+        # Evidence references are populated by the pipeline, not invented by the model.
+        sys_p = system_text(sys_p, ADAPTIVE_CHAT_SCHEMA)
+        chosen_json = _as_json_reply(sc["chosen_reply"])
         rejected_json = _as_json_reply(sc["rejected_reply"])
+
+        if split == "eval":
+            eval_rows.append({"id": sc["id"], "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}],
+                              "user_message": sc["user_message"], "plan": plan.model_dump(mode="json"), "evidence": ev.model_dump(mode="json"),
+                              "reference": chosen_json, "negative_example": rejected_json})
+            continue
 
         sft_rows.append(
             {
@@ -373,7 +390,8 @@ def build_datasets(out_dir: Path) -> dict[str, int]:
     dpo_path = out_dir / "dpo_train.jsonl"
     sft_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in sft_rows) + "\n", encoding="utf-8")
     dpo_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in dpo_rows) + "\n", encoding="utf-8")
-    return {"sft_count": len(sft_rows), "dpo_count": len(dpo_rows)}
+    (out_dir / "heldout_eval.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in eval_rows) + "\n", encoding="utf-8")
+    return {"sft_count": len(sft_rows), "dpo_count": len(dpo_rows), "heldout_count": len(eval_rows)}
 
 
 def main() -> None:

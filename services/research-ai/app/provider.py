@@ -151,6 +151,23 @@ PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
     ),
 }
 
+# Groq free/dev keys 404 these retired or enterprise-only IDs.
+# llama-3.1-8b-instant is now "Llama 3.1 8B Enterprise" on GroqCloud.
+GROQ_UNAVAILABLE_MODELS = frozenset(
+    {
+        "llama-3.1-8b-instant",
+        "llama-3.3-70b-versatile",
+        "llama3-8b-8192",
+        "llama3-70b-8192",
+        "mixtral-8x7b-32768",
+        "gemma2-9b-it",
+        "llama-3.2-1b-preview",
+        "llama-3.2-3b-preview",
+        "llama-3.2-11b-vision-preview",
+        "llama-3.2-90b-vision-preview",
+    }
+)
+
 # Tried after the primary (env or default) on 404 / 503 / retired-model errors.
 PROVIDER_MODEL_FALLBACKS: dict[ProviderId, tuple[str, ...]] = {
     "gemini": (
@@ -168,7 +185,7 @@ PROVIDER_MODEL_FALLBACKS: dict[ProviderId, tuple[str, ...]] = {
     ),
     "groq": (
         "openai/gpt-oss-20b",
-        "llama-3.1-8b-instant",
+        "openai/gpt-oss-120b",
     ),
     "huggingface": (
         "Qwen/Qwen2.5-7B-Instruct",
@@ -554,13 +571,27 @@ def _set_live_meta(
     current["roles_contributed"] = roles_contributed
 
 
+def _usable_model_id(provider: ProviderId, model: str) -> bool:
+    name = (model or "").strip()
+    if not name:
+        return False
+    if provider == "groq" and name in GROQ_UNAVAILABLE_MODELS:
+        return False
+    return True
+
+
 def _models_to_try(provider: ProviderId) -> list[str]:
     primary = model_for_provider(provider)
-    models = [primary]
+    models: list[str] = []
+    if _usable_model_id(provider, primary):
+        models.append(primary)
     for alt in PROVIDER_MODEL_FALLBACKS.get(provider, ()):
-        if alt not in models:
+        if alt not in models and _usable_model_id(provider, alt):
             models.append(alt)
-    return models
+    if models:
+        return models
+    fallback = PROVIDER_SPECS[provider].default_model
+    return [fallback] if _usable_model_id(provider, fallback) else []
 
 
 def deadline_exhausted() -> bool:
@@ -803,10 +834,12 @@ def _llm_json_cascade(system: str, user: str, schema_hint: str) -> dict[str, Any
             return raw
         except LiveProviderError as exc:
             errors.append(str(exc))
-            if pin:
+            if pin or request_stopped(exc) or deadline_exhausted():
                 break
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{PROVIDER_SPECS[provider].label}: {exc}")
+            if deadline_exhausted():
+                break
 
     raise LiveProviderError(
         "All configured live providers failed. "
@@ -2265,7 +2298,7 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
         try:
             return _llm_json_debate(system, user, schema_hint)
         except LiveProviderError as exc:
-            if request_stopped(exc):
+            if request_stopped(exc) or deadline_exhausted():
                 raise
             if os.getenv("ORCHESTRATION_FALLBACK_CASCADE", "true").strip().lower() in (
                 "0",
@@ -2280,6 +2313,20 @@ def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str,
         return _llm_json_race(system, user, schema_hint)
 
     return _llm_json_cascade(system, user, schema_hint)
+
+
+_STUDENT_ERROR_DETAIL = {
+    "timeout": "Idea Analyst took too long. The reply was not saved. Please retry.",
+    "model_unavailable": "Idea Analyst is temporarily unavailable. The reply was not saved. Please retry.",
+    "unavailable": "Idea Analyst is temporarily unavailable. The reply was not saved. Please retry.",
+    "rate_limit": "Idea Analyst is busy. Please retry in a moment.",
+    "auth": "Idea Analyst could not reach the research model. Please retry.",
+    "quota": "Idea Analyst is temporarily unavailable. Please retry.",
+    "internal_error": "Idea Analyst hit an internal error. The reply was not saved. Please retry.",
+    "invalid_response": "Idea Analyst returned an unreadable reply. Please retry.",
+    "client_cancelled": "The request was cancelled. The reply was not saved.",
+    "not_configured": "Idea Analyst is not configured.",
+}
 
 
 def live_http_error(exc: LiveProviderError) -> HTTPException:
@@ -2325,7 +2372,8 @@ def live_http_error(exc: LiveProviderError) -> HTTPException:
         status = 502
         if not category:
             set_failure_category("unavailable")
-    return HTTPException(status_code=status, detail=detail)
+    public = _STUDENT_ERROR_DETAIL.get(failure_category_safe() or category, "")
+    return HTTPException(status_code=status, detail=public or "Idea Analyst could not complete this reply. Please retry.")
 
 
 def failure_category_safe() -> str:

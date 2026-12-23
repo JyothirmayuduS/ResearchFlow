@@ -25,7 +25,7 @@ This document covers FastAPI deploy, Vercel wiring, and the Stage 3 fail-closed 
 
 Do **not** put `GROQ_API_KEY`, `GEMINI_API_KEY`, `AI_MODE`, or other LLM keys on Vercel.
 
-`:free` model IDs are not proof that a model is available or unmetered. Keep the existing provider IDs, model IDs, and fallback order.
+`:free` model IDs are not proof that a model is available or unmetered. Keep the existing provider IDs except Groq `llama-3.1-8b-instant`, which free keys 404.
 
 ## Free LLM keys (recommended for live)
 
@@ -49,7 +49,7 @@ Free Render instances sleep when idle. The first request after wake can take ten
 | `RESEARCH_AI_SERVICE_TOKEN` | long random string | Required. Empty config fails closed. |
 | `AI_MODE` | `live` | Use `live` + at least one free key |
 | `ORCHESTRATION_MODE` | `debate` | Default quality path |
-| `GROQ_MODEL` | `openai/gpt-oss-20b` | Do not change for Stage 3 |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Do not pin `llama-3.1-8b-instant` — Groq now treats that id as enterprise-only and free keys 404 |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Do not change for Stage 3 |
 | `OPENROUTER_MODEL` | `google/gemma-4-31b-it:free` | Do not change for Stage 3 |
 | `HF_MODEL` | `Qwen/Qwen2.5-7B-Instruct` | Do not change for Stage 3 |

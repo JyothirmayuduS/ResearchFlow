@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { JuiceMarkdown } from "@/components/juice-workspace/juice-markdown";
 
 type CompareResult = {
   provider: string;
@@ -185,17 +186,7 @@ export default function ModelComparePage() {
               </div>
             </header>
             {r.ok ? (
-              <pre
-                style={{
-                  whiteSpace: "pre-wrap",
-                  fontFamily: "inherit",
-                  margin: 0,
-                  lineHeight: 1.55,
-                  fontSize: 14,
-                }}
-              >
-                {r.reply}
-              </pre>
+              <JuiceMarkdown>{r.reply}</JuiceMarkdown>
             ) : (
               <p style={{ color: "#b00020", margin: 0 }}>{r.error}</p>
             )}

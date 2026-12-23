@@ -1711,15 +1711,16 @@
 .juice-workspace .gpt-md h2,
 .juice-workspace .gpt-md h3,
 .juice-workspace .gpt-md h4 {
-  margin: 1.1em 0 0.45em;
+  margin: 1.35em 0 0.5em;
   font-weight: 650;
   color: var(--ink-primary);
   line-height: 1.35;
+  letter-spacing: -0.01em;
 }
 
-.juice-workspace .gpt-md h1 { font-size: 1.25em; }
-.juice-workspace .gpt-md h2 { font-size: 1.15em; }
-.juice-workspace .gpt-md h3 { font-size: 1.05em; }
+.juice-workspace .gpt-md h1 { font-size: 1.28em; }
+.juice-workspace .gpt-md h2 { font-size: 1.12em; }
+.juice-workspace .gpt-md h3 { font-size: 1.02em; }
 
 .juice-workspace .gpt-md ul,
 .juice-workspace .gpt-md ol {
@@ -1736,37 +1737,74 @@
   color: var(--ink-primary);
 }
 
-.juice-workspace .gpt-md table {
+.juice-workspace .gpt-md-table-wrap {
   width: 100%;
-  border-collapse: collapse;
-  margin: 0.35em 0 1em;
-  font-size: 14px;
-  display: block;
+  max-width: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
+  margin: 0.7em 0 1.2em;
+  border: 1px solid var(--line-e5e5e5);
+  border-radius: 12px;
+  background: var(--bg-page);
 }
 
-.juice-workspace .gpt-md thead {
-  background: var(--bg-f5f5f5);
+.juice-workspace .gpt-md table,
+.juice-workspace .gpt-md-table-wrap table {
+  width: 100%;
+  min-width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+  font-size: 13.5px;
+  display: table;
+  table-layout: auto;
+}
+
+.juice-workspace .gpt-md thead,
+.juice-workspace .gpt-md-table-wrap thead {
+  background: var(--bg-f8f8f8);
 }
 
 .juice-workspace .gpt-md th,
-.juice-workspace .gpt-md td {
-  border: 1px solid var(--grey-ddd, #ddd);
-  padding: 0.55em 0.75em;
+.juice-workspace .gpt-md td,
+.juice-workspace .gpt-md-table-wrap th,
+.juice-workspace .gpt-md-table-wrap td {
+  border: none;
+  border-bottom: 1px solid var(--line-eee);
+  padding: 0.7em 0.9em;
   text-align: left;
   vertical-align: top;
   line-height: 1.45;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  white-space: normal;
 }
 
-.juice-workspace .gpt-md th {
+.juice-workspace .gpt-md th,
+.juice-workspace .gpt-md-table-wrap th {
   font-weight: 650;
   color: var(--ink-primary);
-  white-space: nowrap;
+  background: var(--bg-f8f8f8);
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
-.juice-workspace .gpt-md tr:nth-child(even) td {
-  background: rgba(0, 0, 0, 0.015);
+.juice-workspace .gpt-md tr:last-child td,
+.juice-workspace .gpt-md-table-wrap tr:last-child td {
+  border-bottom: none;
+}
+
+.juice-workspace .gpt-md a {
+  color: var(--accent-ai);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.juice-workspace .gpt-md a:hover {
+  color: var(--ink-primary);
 }
 
 .juice-workspace .gpt-md blockquote {

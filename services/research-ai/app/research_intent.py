@@ -46,6 +46,13 @@ _CONTRAST = re.compile(
     r"(?!(?:only|just|necessarily|sure|enough)\b)[^,.?!;]+",
     re.I,
 )
+# A complete, explicitly contrasted topic choice should lead retrieval even
+# when the original project idea and previous turns describe the old topic.
+_TOPIC_CHOICE = re.compile(
+    r"\b(?:want to (?:study|research|work on|do)|focus on|"
+    r"switch(?: my topic)? to)\b",
+    re.I,
+)
 _DATA_REQUEST = re.compile(
     r"\b(?:how|where)\b[^.!?]{0,70}\b(?:get|find|download|access|collect|obtain)\b"
     r"[^.!?]{0,40}\bdata\b",
@@ -331,8 +338,11 @@ def parse_research_intent(
         chunks.extend(str(item) for item in history if item)
     full = "\n".join(part for part in chunks if part and part.strip())
     low = _norm(full)
-    problem = _problem_statement(full)
-    terms = _terms(problem + " " + _strip_openers(full))
+    retrieval_text = message if (
+        _TOPIC_CHOICE.search(message or "") and _CONTRAST.search(message or "")
+    ) else full
+    problem = _problem_statement(retrieval_text)
+    terms = _terms(problem + " " + _strip_openers(retrieval_text))
 
     sections: list[str] = []
     for name, phrases in _SECTION_GROUPS:
@@ -399,7 +409,7 @@ def parse_research_intent(
         dataset_requirements.append("public or free data matching this problem")
         dataset_requirements.append("student-collected measurements where public data is not enough")
 
-    asked = _norm(_strip_openers(full))
+    asked = _norm(_strip_openers(retrieval_text))
     sensors = [term for term in terms if any(_technology_mentioned(term, tech) for tech in _TECH)]
     for tech in _TECH:
         if _technology_mentioned(asked, tech) and tech not in sensors:

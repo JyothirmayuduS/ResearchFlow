@@ -76,6 +76,21 @@ class PlainLanguageIntentTests(unittest.TestCase):
         self.assertIn("ai", both.search_terms)
         self.assertIn("ml", both.search_terms)
 
+    def test_explicit_new_topic_outranks_old_project_title_and_history(self):
+        i = parse_research_intent(
+            "Actually I want to study rainwater harvesting not soil moisture",
+            idea="Monitor soil moisture with a cheap probe under a budget of ₹1000",
+            history=["Can I use a soil sensor?"],
+        )
+        combined = " ".join(plan_search_queries(i)).split()
+        self.assertIn("rainwater", combined)
+        self.assertNotIn("soil", combined)
+        self.assertIn("1000", i.budget)
+        # A method change alone should not erase the original scientific target.
+        method = parse_research_intent("Can I use a camera instead of a probe?",
+                                       idea="Measure water turbidity")
+        self.assertIn("turbidity", method.search_terms)
+
     def test_finance_topic_is_not_removed_as_budget_noise(self):
         intent = parse_research_intent("Study money supply and inflation.")
         self.assertIn("money", intent.search_terms)

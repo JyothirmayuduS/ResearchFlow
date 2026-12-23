@@ -2145,16 +2145,26 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
     compare_intent = parse_research_intent(
         req.user_message, idea=req.raw_idea or "", domain_hint=req.domain
     )
+    from .research_context import format_research_context_for_prompt, parse_research_context
+
+    compare_context = parse_research_context(
+        req.user_message,
+        idea=req.raw_idea or "",
+        domain_hint=req.domain,
+        intent=compare_intent,
+    )
     lit_block, _lit_n = _literature_block_for_user(
         search_context_from_intent(compare_intent) or f"{req.raw_idea} {req.user_message}",
         ask_text=req.user_message,
     )
     ask_block = coaching_for_asks(req.user_message, req.raw_idea)
+    context_block = format_research_context_for_prompt(compare_context)
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{context_block}\n\n"
         f"{ask_block}\n\n"
         f"{lit_block}\n\n"
         "Answer that message helpfully and specifically. Adapt structure to THEIR ask — "
@@ -2259,7 +2269,8 @@ def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
 
 
 def run_chat(req: ChatRequest) -> ChatOutput:
-    from .render import remember_intent, reset_turn
+    from .render import remember_context, remember_intent, reset_turn
+    from .research_context import format_research_context_for_prompt, parse_research_context
     from .research_intent import parse_research_intent, search_context_from_intent
 
     # Isolate each request so retries cannot inherit another project's papers.
@@ -2274,6 +2285,15 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         domain_hint=req.domain,
     )
     remember_intent(intent)
+    research_context = parse_research_context(
+        req.user_message,
+        idea=req.raw_idea or "",
+        history=history_bits,
+        domain_hint=req.domain,
+        intent=intent,
+    )
+    remember_context(research_context)
+    context_block = format_research_context_for_prompt(research_context)
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
     )
@@ -2290,6 +2310,7 @@ def run_chat(req: ChatRequest) -> ChatOutput:
         f"Core research idea:\n{req.raw_idea}\n\n"
         f"Conversation so far:\n{history or '(none yet)'}\n\n"
         f"Student's latest message:\n{req.user_message}\n\n"
+        f"{context_block}\n\n"
         f"{ask_block}\n\n"
         f"{lit_block}\n\n"
         "Answer that message like Claude/ChatGPT for a student: clear markdown, real "
@@ -2328,9 +2349,15 @@ def run_chat(req: ChatRequest) -> ChatOutput:
 
 
 def run_clarify(req: ClarifyRequest) -> ClarifyOutput:
+    from .research_context import format_research_context_for_prompt, parse_research_context
+
+    context_block = format_research_context_for_prompt(
+        parse_research_context(req.raw_idea, domain_hint=req.domain)
+    )
     user = (
         f"Project title: {req.project_title or ''}\nDomain: {req.domain or ''}\n"
         f"Idea:\n{req.raw_idea}\n\n"
+        f"{context_block}\n\n"
         "The student came here because they are unsure what to build. "
         "Coach them like ChatGPT: affirm the seed idea, help them discover direction, "
         "do not make them feel ignorant."
@@ -2356,9 +2383,18 @@ def run_clarify(req: ClarifyRequest) -> ClarifyOutput:
 
 def run_brief(req: BriefRequest) -> BriefOutput:
     answers = "\n".join(f"Q: {a.question}\nA: {a.answer}" for a in req.answers)
+    from .research_context import format_research_context_for_prompt, parse_research_context
+
+    context_block = format_research_context_for_prompt(
+        parse_research_context(
+            req.raw_idea + "\n" + answers,
+            domain_hint=req.domain,
+        )
+    )
     user = (
         f"Domain: {req.domain or ''}\nIdea:\n{req.raw_idea}\n\n"
-        f"Clarification answers:\n{answers}"
+        f"Clarification answers:\n{answers}\n\n"
+        f"{context_block}"
     )
     try:
         raw = _llm_json(

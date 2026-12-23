@@ -40,6 +40,13 @@ def remember_intent(intent: ResearchIntent | None) -> None:
     _TURN.set(current)
 
 
+def remember_context(context: object | None) -> None:
+    current = dict(_TURN.get() or {})
+    current["context"] = context
+    current.setdefault("papers", [])
+    _TURN.set(current)
+
+
 def remember_papers(papers: list[dict[str, Any]] | None, query: str = "") -> None:
     current = dict(_TURN.get() or {})
     if current.get("intent") is None and query:

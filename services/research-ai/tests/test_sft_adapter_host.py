@@ -117,3 +117,32 @@ class InferenceLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "already launched"):
                 model_lab.launch_lab()
             self.assertEqual(launch.call_count, 1)
+
+    def test_local_server_reserves_unique_loopback_socket(self):
+        import httpx
+        from training.model_lab import _reserve_loopback_socket, _start_local_server
+        # Keep another loopback port occupied while launching the real Uvicorn
+        # server. The reserved socket is handed over without closing/rebinding.
+        occupied = _reserve_loopback_socket()
+        listener = _reserve_loopback_socket()
+        server = thread = None
+        try:
+            reserved_port = listener.getsockname()[1]
+            self.assertNotEqual(occupied.getsockname()[1], reserved_port)
+            self.assertEqual(listener.getsockname()[0], "127.0.0.1")
+            app = create_app(lambda *args: ('{"output":{}}',1,1,"stop"),
+                             token=TOKEN, identity={})
+            server, thread, port = _start_local_server(app, listener)
+            self.assertEqual(port, reserved_port)
+            with httpx.Client(trust_env=False, timeout=5) as client:
+                response = client.get(f"http://127.0.0.1:{port}/v1/status", headers=AUTH)
+                self.assertEqual(response.status_code, 200)
+                self.assertFalse(response.json()["busy"])
+        finally:
+            if server is not None:
+                server.should_exit = True
+            if thread is not None:
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+            listener.close()
+            occupied.close()

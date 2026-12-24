@@ -105,3 +105,9 @@ Only launch once per kernel: duplicate attempts (even after a failed
 load) are rejected before allocating weights. Closing does not guarantee
 that Python releases all CUDA references; restart the kernel to relaunch.
 These safeguards require actual T4 validation with the real adapter.
+
+The notebook reserves a unique OS-assigned port on 127.0.0.1 before
+loading weights and hands the reserved socket directly to Uvicorn.
+It no longer depends on port 8001 being free. No public listener is
+created. A local HTTP regression test uses a fixture generator (not
+the actual GPU) to validate this startup path.

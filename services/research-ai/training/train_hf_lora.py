@@ -18,7 +18,12 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 def preflight_rows(path: str, tokenizer, max_length: int, *, dpo: bool = False) -> dict:
@@ -58,6 +63,12 @@ def native_bf16_supported(cuda) -> bool:
     return bool(cuda.is_available() and cuda.get_device_capability()[0] >= 8)
 
 
+def require_reviewed_dataset(path: str, *, expected_file: str | None = None) -> dict:
+    """Reproduce the content-bound candidate package before model loading."""
+    from training.reviewed_curriculum import verify_candidate
+    return verify_candidate(path, expected_file=expected_file)
+
+
 def _pick_default_model() -> str:
     import torch
 
@@ -67,18 +78,6 @@ def _pick_default_model() -> str:
 
 
 def main() -> None:
-    try:
-        import torch
-        from datasets import load_dataset
-        from peft import LoraConfig
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-        from trl import DPOConfig, DPOTrainer, SFTConfig, SFTTrainer
-    except ImportError as exc:
-        raise SystemExit(
-            f"Missing ML dependency ({exc}). Install with:\n"
-            "  pip install torch transformers datasets peft trl accelerate huggingface_hub"
-        ) from exc
-
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="", help="Hugging Face model ID")
     parser.add_argument("--sft-data", default="training/data/sft_train.jsonl")
@@ -92,10 +91,73 @@ def main() -> None:
     parser.add_argument("--max-seq-len", type=int, default=2048)
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     parser.add_argument("--lora-rank", type=int, default=16)
+    parser.add_argument("--save-steps", type=int, default=100, help="Periodic SFT and DPO checkpoint interval")
+    parser.add_argument("--save-total-limit", type=int, default=2, help="Number of recent local periodic checkpoints to retain")
     parser.add_argument("--push-to-hub", default="", help="Optional HF repo id (e.g. user/researchflow-qwen)")
     parser.add_argument("--preflight-only", action="store_true", help="Validate token lengths without loading model weights")
     parser.add_argument("--smoke-test", action="store_true", help="Explicitly permit small seed runs; never upload a smoke adapter")
+    parser.add_argument("--prior-sft")
+    parser.add_argument("--prior-dpo")
+    parser.add_argument("--fresh-base-run", action="store_true")
+    parser.add_argument("--base-revision", help="Immutable base model commit SHA")
+    parser.add_argument("--confirm-reviewed-training", action="store_true")
     args = parser.parse_args()
+    if args.save_steps < 1 or args.save_total_limit < 1:
+        parser.error("Checkpoint interval and retention must be positive")
+
+    if Path(args.sft_data).name == "heldout_eval.jsonl" or (args.run_dpo and Path(args.dpo_data).name == "heldout_eval.jsonl"):
+        raise SystemExit("Evaluation files cannot be passed to the trainer")
+    if not args.preflight_only:
+        if args.push_to_hub:
+            raise SystemExit("Automatic publishing is disabled. Evaluate and human-review the checkpoint before publishing separately.")
+        if not args.smoke_test:
+            try:
+                require_reviewed_dataset(args.sft_data, expected_file="sft_train.jsonl")
+                from training.candidate_readiness import verify_readiness
+                import re
+                if not args.confirm_reviewed_training or not re.fullmatch(r"[0-9a-f]{40}", args.base_revision or ""):
+                    raise ValueError("Candidate requires explicit training confirmation and pinned --base-revision")
+                if Path(args.output_dir).exists() and any(Path(args.output_dir).iterdir()):
+                    raise ValueError("Candidate output directory must be empty")
+                readiness = verify_readiness(args.sft_data, prior_sft=args.prior_sft,
+                    prior_dpo=args.prior_dpo, fresh_base=args.fresh_base_run)
+                print("[candidate readiness]", readiness)
+                if args.run_dpo:
+                    if Path(args.sft_data).resolve().parent != Path(args.dpo_data).resolve().parent:
+                        raise ValueError("SFT and DPO must come from the same reviewed package")
+                    # Candidate verification recompiles and checks both files.
+                    if Path(args.dpo_data).name != "dpo_train.jsonl":
+                        raise ValueError("DPO must use the compiled dpo_train.jsonl")
+            except (ValueError, OSError) as exc:
+                raise SystemExit(str(exc)) from exc
+
+    # Even in explicit smoke-test mode, a compiled bundle must reproduce.
+    # Legacy smoke datasets remain allowed, but are never candidate eligible.
+    if args.smoke_test and not args.preflight_only:
+        try:
+            from training.reviewed_curriculum import BUNDLE_NAME, read_json, verify_candidate
+            for path, expected in [(args.sft_data, "sft_train.jsonl")] + ([(args.dpo_data, "dpo_train.jsonl")] if args.run_dpo else []):
+                parent = Path(path).parent
+                manifest_path = parent / "dataset_manifest.json"
+                declared = read_json(manifest_path) if manifest_path.exists() else {}
+                if (parent/BUNDLE_NAME).exists() or declared.get("profile") == "reviewed-curriculum-v1":
+                    verify_candidate(path, expected_file=expected, require_eligible=False)
+                    if args.run_dpo and Path(args.sft_data).resolve().parent != Path(args.dpo_data).resolve().parent:
+                        raise ValueError("Compiled SFT and DPO must use the same bundle")
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from exc
+
+    try:
+        import torch
+        from datasets import load_dataset
+        from peft import LoraConfig
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from trl import DPOConfig, DPOTrainer, SFTConfig, SFTTrainer
+    except ImportError as exc:
+        raise SystemExit(
+            f"Missing ML dependency ({exc}). Install with:\n"
+            "  pip install torch transformers datasets peft trl accelerate huggingface_hub"
+        ) from exc
 
     model_id = args.model.strip() or _pick_default_model()
     use_cuda = args.device == "cuda" or (args.device == "auto" and torch.cuda.is_available())
@@ -111,7 +173,7 @@ def main() -> None:
 
     print(f"[train] model={model_id} | cuda={use_cuda} | mps={use_mps} | device={args.device}")
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=False, **({"revision": args.base_revision} if args.base_revision else {}))
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -125,15 +187,17 @@ def main() -> None:
         raise SystemExit(str(exc)) from exc
     if args.preflight_only:
         return
-    if args.push_to_hub:
-        raise SystemExit("Automatic publishing is disabled. Evaluate and human-review the checkpoint before publishing separately.")
     if not args.smoke_test and (sft_stats["examples"] < 500 or (args.run_dpo and dpo_stats["examples"] < 250)):
         raise SystemExit("Too few examples for a candidate run. Use --smoke-test for pipeline verification or expand a reviewed corpus first.")
 
+    if use_cuda and (not torch.cuda.is_available() or torch.cuda.device_count() != 1):
+        raise SystemExit("This trainer supports exactly one visible CUDA GPU. Set CUDA_VISIBLE_DEVICES=0; distributed training is not implemented.")
     use_bf16 = use_cuda and native_bf16_supported(torch.cuda)
     use_fp16 = use_cuda and not use_bf16
     print(f"[precision] fp16={use_fp16} | bf16={use_bf16}")
-    model_kwargs: dict = {"trust_remote_code": True}
+    model_kwargs: dict = {"trust_remote_code": False}
+    if args.base_revision:
+        model_kwargs["revision"] = args.base_revision
     if use_cuda:
         try:
             from transformers import BitsAndBytesConfig
@@ -144,7 +208,7 @@ def main() -> None:
                 bnb_4bit_compute_dtype=torch.bfloat16 if use_bf16 else torch.float16,
                 bnb_4bit_use_double_quant=True,
             )
-            model_kwargs["device_map"] = "auto"
+            model_kwargs["device_map"] = {"": 0}
             model_kwargs["torch_dtype"] = torch.bfloat16 if use_bf16 else torch.float16
         except ImportError as exc:
             raise SystemExit("CUDA training requires 4-bit bitsandbytes; refusing costly full-precision fallback") from exc
@@ -179,7 +243,9 @@ def main() -> None:
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
         logging_steps=1,
-        save_strategy="epoch",
+        save_strategy="steps",
+        save_steps=args.save_steps,
+        save_total_limit=args.save_total_limit,
         use_cpu=(args.device == "cpu"),
         dataloader_pin_memory=False,
         fp16=use_fp16,
@@ -219,6 +285,9 @@ def main() -> None:
             learning_rate=5e-5,
             beta=0.1,
             logging_steps=1,
+            save_strategy="steps",
+            save_steps=args.save_steps,
+            save_total_limit=args.save_total_limit,
             use_cpu=(args.device == "cpu"),
             dataloader_pin_memory=False,
             fp16=use_fp16,

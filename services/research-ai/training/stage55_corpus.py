@@ -319,6 +319,7 @@ def _gen_scientific_technical(topics: tuple[TopicSpec, ...], count: int, prefix:
         rows.append({
             "id": sc_id,
             "category": "scientific_technical_reasoning",
+            "scenario_family": v,
             "topic_slug": t.slug,
             "user_message": msg,
             "raw_idea": raw_idea,
@@ -436,6 +437,7 @@ def _gen_literature_evidence(topics: tuple[TopicSpec, ...], count: int, prefix: 
         rows.append({
             "id": sc_id,
             "category": "literature_evidence_grounding",
+            "scenario_family": mode,
             "topic_slug": t.slug,
             "user_message": msg,
             "raw_idea": t.topic,
@@ -504,6 +506,7 @@ def _gen_methodology(topics: tuple[TopicSpec, ...], count: int, prefix: str) -> 
         rows.append({
             "id": sc_id,
             "category": "methodology_experimental_design",
+            "scenario_family": mode,
             "topic_slug": t.slug,
             "user_message": msg,
             "raw_idea": t.topic,
@@ -606,6 +609,7 @@ def _gen_math_stats(topics: tuple[TopicSpec, ...], count: int, prefix: str) -> l
         rows.append({
             "id": sc_id,
             "category": "mathematical_statistical_reasoning",
+            "scenario_family": mode,
             "topic_slug": t.slug,
             "user_message": msg,
             "raw_idea": t.topic,
@@ -692,6 +696,7 @@ def _gen_multiturn(topics: tuple[TopicSpec, ...], count: int, prefix: str) -> li
         rows.append({
             "id": sc_id,
             "category": "multiturn_conversation_context",
+            "scenario_family": mode,
             "topic_slug": chosen_t.slug,
             "user_message": msg,
             "raw_idea": chosen_t.topic,
@@ -754,6 +759,7 @@ def _gen_feasibility(topics: tuple[TopicSpec, ...], count: int, prefix: str) -> 
         rows.append({
             "id": sc_id,
             "category": "hardware_software_feasibility",
+            "scenario_family": mode,
             "topic_slug": t.slug,
             "user_message": msg,
             "raw_idea": t.topic,
@@ -810,6 +816,7 @@ def _gen_hallucination_uncertainty(topics: tuple[TopicSpec, ...], count: int, pr
         rows.append({
             "id": sc_id,
             "category": "hallucination_uncertainty_prevention",
+            "scenario_family": mode,
             "topic_slug": t.slug,
             "user_message": msg,
             "raw_idea": t.topic,

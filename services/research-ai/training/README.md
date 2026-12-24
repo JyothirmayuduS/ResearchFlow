@@ -2,11 +2,17 @@
 
 This directory provides a complete, reproducible **SFT + DPO LoRA/QLoRA** pipeline that trains an open-weights Hugging Face model to follow ResearchFlow's scientific integrity, evidence grounding, and multi-turn entity-locking rules.
 
+> **Stage 5.5.1 containment:** See [offline integrity audit](STAGE551_AUDIT.md). The generated Stage 5.5/seed curricula are experimental only, contain synthetic evidence fixtures, and cannot authorize candidate training. The evaluator cannot independently approve release.
+
 ## Hardware Note
 - **Google Colab Free T4 (16 GB VRAM) / Kaggle GPU (recommended):** Trains `Qwen/Qwen2.5-7B-Instruct` or `Qwen/Qwen2.5-3B-Instruct` in 4-bit QLoRA.
 - **8 GB Apple M1 Mac:** Cannot fit a 7B model in memory for fine-tuning; use `Qwen/Qwen2.5-0.5B-Instruct` for local smoke tests.
 
-## Step 1 — Generate Verified SFT & DPO Datasets (Zero Dependencies)
+## Step 1 — Build datasets (CPU only)
+
+**For candidate training:** use the [Stage 5.5.1 C reviewed curriculum compiler](STAGE551_C_CURRICULUM.md). It reproduces a source-bound, reviewed package with leakage and diversity gates. The included pilot is development-only and cannot authorize training.
+
+The legacy command below generates experimental seed/Stage 5.5 fixtures, not verified literature.
 Every `chosen` target is checked by `app.response_verifier.run_deterministic_checks()` before writing:
 
 ```bash
@@ -14,7 +20,7 @@ cd services/research-ai
 /opt/homebrew/bin/python3.13 training/build_dataset.py --out-dir training/data
 ```
 
-This writes `training/data/sft_train.jsonl`, `training/data/dpo_train.jsonl` and `training/data/heldout_eval.jsonl`. The current 42 training and 8 held-out cases are a seed curriculum, not a release corpus. Expand with independently reviewed, rights-cleared examples spanning varied disciplines, languages, multi-turn references, evidence failures, and actual academic evidence before running a release candidate. Never include held-out topics or private production logs in training without explicit data review.
+This writes `training/data/sft_train.jsonl`, `training/data/dpo_train.jsonl` and `training/data/heldout_eval.jsonl`. The default Stage 5.5 profile generates 5,500 training and 320 held-out rows from shared templates; the smaller seed profile is also experimental. Neither profile is a release corpus. Expand with independently reviewed, rights-cleared examples spanning varied disciplines, languages, multi-turn references, evidence failures, and actual academic evidence before running a release candidate. Never include held-out topics or private production logs in training without explicit data review.
 
 ## Step 2 — Train on Colab T4 (or Local M1 Smoke Test)
 
@@ -37,13 +43,15 @@ python training/train_hf_lora.py \
   --max-seq-len 2048 --run-dpo --smoke-test --epochs 1
 ```
 
+On CUDA, set `CUDA_VISIBLE_DEVICES=0` before launch; the trainer rejects multiple visible GPUs until real distributed training is implemented. Periodic checkpoints use `--save-steps 100 --save-total-limit 2` by default; copy checkpoints to persistent storage before session termination. Exact resume and DPO-only loading remain unimplemented.
+
 SFT uses completion-only loss (assistant targets rather than prompt reproduction).
 If a preflight fails, shorten the examples or use a larger context; never silently
 truncate the assistant target. Evaluate on independent, held-out research topics
 and compare JSON validity, factual grounding, and task quality with the base model
 before publishing or integrating an adapter.
 
-Automatic uploading is disabled: the smoke checkpoint must not replace the production model. Candidate training is blocked until at least 500 SFT and (if enabled) 250 DPO examples exist. These are provisional engineering minimums, not evidence of sufficient generalization. Evaluate the full checkpoint:
+Automatic uploading is disabled: the smoke checkpoint must not replace the production model. Candidate training requires the Stage 5.5.1 C content-bound package, recompilation of the exact SFT/DPO/evaluation exports and complete independent human review declarations, including the provisional diversity and minimum-count gates in STAGE551_C_CURRICULUM.md. A manifest flag alone cannot authorize candidate training. Review declarations are not proof of identity or sufficient generalization. Evaluate the full checkpoint:
 
 ```bash
 python training/evaluate_checkpoint.py --model Qwen/Qwen2.5-7B-Instruct \

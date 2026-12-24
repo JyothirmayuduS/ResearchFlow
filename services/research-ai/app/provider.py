@@ -36,6 +36,7 @@ from .idea_analyst import chat as fixture_chat
 from .idea_analyst import clarify as fixture_clarify
 from .idea_analyst import questions as fixture_questions
 from .huggingface import call_huggingface_json, huggingface_configured
+from .custom_model import custom_only, custom_configured, custom_model_id, custom_base_url
 from .llm import (
     LlmHttpError,
     anthropic_json,
@@ -59,7 +60,7 @@ from .schemas import (
 
 PROMPT_VERSION = "idea-analyst-v16.0-universal-intelligence"
 AiMode = Literal["fixture", "live"]
-ProviderId = Literal["groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
+ProviderId = Literal["researchflow", "groq", "gemini", "huggingface", "openrouter", "openai", "anthropic"]
 
 _EMPTY_LIVE_META: dict[str, str] = {
     "provider": "fixture",
@@ -104,6 +105,7 @@ class ProviderSpec:
 
 
 PROVIDER_SPECS: dict[ProviderId, ProviderSpec] = {
+    "researchflow": ProviderSpec("researchflow", "researchflow", "RESEARCHFLOW_MODEL_ID", "", ("RESEARCHFLOW_MODEL_API_KEY",)),
     "groq": ProviderSpec(
         "groq",
         "groq",
@@ -370,16 +372,24 @@ def _env_first(*names: str) -> str:
 
 
 def _has_provider_key(spec: ProviderSpec) -> bool:
+    if custom_only():
+        return spec.id == "researchflow" and custom_configured()
+    if spec.id == "researchflow":
+        return False
     if spec.id == "huggingface":
         return huggingface_configured()
     return bool(_env_first(*spec.key_envs))
 
 
 def any_live_key_configured() -> bool:
+    if custom_only():
+        return custom_configured()
     return any(_has_provider_key(PROVIDER_SPECS[p]) for p in DEFAULT_CASCADE) or huggingface_configured()
 
 
 def ai_mode() -> AiMode:
+    if custom_only():
+        return "live"  # never fall back to fixture if the owned endpoint fails
     raw = os.getenv("AI_MODE", "").strip().lower()
     if raw in ("fixture", "live"):
         return raw  # type: ignore[return-value]
@@ -393,6 +403,8 @@ def orchestration_mode() -> OrchestrationMode:
     Live Idea Analyst defaults to **debate** (multi-draft → judge → critique →
     revise). First-wins **race** is opt-in only.
     """
+    if custom_only():
+        return "single"
     if ai_mode() == "fixture":
         return "cascade"
     explicit = os.getenv("ORCHESTRATION_MODE", "").strip().lower()
@@ -459,6 +471,8 @@ def _require_panel_keys() -> None:
 
 
 def pinned_provider() -> ProviderId | None:
+    if custom_only():
+        return "researchflow"
     explicit = os.getenv("AI_PROVIDER", "").strip().lower()
     if explicit == "fixture":
         return None
@@ -477,6 +491,8 @@ def pinned_provider() -> ProviderId | None:
 
 def live_cascade_order() -> list[ProviderId]:
     """Configured providers for the active non-panel strategy (health + callers)."""
+    if custom_only():
+        return ["researchflow"] if custom_configured() else []
     pin = pinned_provider()
     if pin:
         return [pin]
@@ -493,6 +509,8 @@ def live_cascade_order() -> list[ProviderId]:
 
 
 def model_for_provider(provider: ProviderId) -> str:
+    if provider == "researchflow":
+        return custom_model_id()
     spec = PROVIDER_SPECS[provider]
     return os.getenv(spec.model_env, spec.default_model).strip() or spec.default_model
 
@@ -581,6 +599,10 @@ def _usable_model_id(provider: ProviderId, model: str) -> bool:
 
 
 def _models_to_try(provider: ProviderId) -> list[str]:
+    if custom_only():
+        return [custom_model_id()] if provider == "researchflow" and custom_configured() else []
+    if provider == "researchflow":
+        return []
     primary = model_for_provider(provider)
     models: list[str] = []
     if _usable_model_id(provider, primary):
@@ -653,6 +675,14 @@ def _invoke_provider_model(
     key: str,
     timeout: float = 90.0,
 ) -> dict[str, Any]:
+    if custom_only() and provider != "researchflow":
+        raise LiveProviderError("[not_configured] External model routing disabled in custom mode")
+    if provider == "researchflow":
+        if not custom_only() or not custom_configured() or model != custom_model_id():
+            raise LiveProviderError("[not_configured] ResearchFlow checkpoint endpoint not configured")
+        return openai_compatible_json(base_url=custom_base_url(), api_key=key, model=model,
+                                      system=system, user=user, schema_hint=schema_hint,
+                                      timeout=timeout, provider_label="researchflow", require_model_match=True)
     if provider == "groq":
         return openai_compatible_json(
             base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
@@ -733,6 +763,8 @@ def _call_provider(
 ) -> tuple[dict[str, Any], str]:
     from .provider_router import get_router
 
+    if custom_only() and (provider != "researchflow" or not custom_configured()):
+        raise LiveProviderError("[not_configured] Only the configured ResearchFlow checkpoint is permitted")
     spec = PROVIDER_SPECS[provider]
     key = _env_first(*spec.key_envs)
     if not key and provider != "huggingface":
@@ -775,7 +807,10 @@ def _call_provider(
                 if category == "client_cancelled" or request_cancelled():
                     set_failure_category("client_cancelled")
                     raise LiveProviderError("[client_cancelled] client disconnected") from exc
-                router.record_failure(provider, model, category)
+                # A single owned GPU can still be generating after the HTTP
+                # caller times out. Busy is capacity, not a broken model.
+                if not (provider == "researchflow" and category == "rate_limit"):
+                    router.record_failure(provider, model, category)
                 set_failure_category(category)
                 # Auth and quota failures are permanent for this provider key.
                 if is_permanent_provider_failure(category):
@@ -785,6 +820,7 @@ def _call_provider(
                 # One bounded retry only when the class allows it and budget remains.
                 if (
                     attempts == 1
+                    and provider != "researchflow"
                     and allows_same_model_retry(category)
                     and provider_attempt_timeout() is not None
                     and not request_cancelled()
@@ -2285,6 +2321,10 @@ def _llm_json_debate(system: str, user: str, schema_hint: str) -> dict[str, Any]
 
 
 def _llm_json(system: str, user: str, schema_hint: str, phase: str) -> dict[str, Any] | None:
+    if custom_only():
+        raw, model = _call_provider("researchflow", system, user, schema_hint)
+        _set_live_meta(provider="researchflow", model=model, orchestration="single")
+        return raw
     if ai_mode() == "fixture":
         return None
 
@@ -2440,6 +2480,8 @@ def _run_with_validate(
     phase: str,
 ) -> Any:
     if raw is None:
+        if custom_only():
+            raise live_http_error(LiveProviderError("[invalid_response] ResearchFlow model returned no output"))
         return fixture_fn()
     try:
         return validate(raw)
@@ -2482,6 +2524,16 @@ CHAT_SCHEMA = (
 def run_chat_compare(req: ChatRequest) -> dict[str, Any]:
     """Run the same chat prompt on every configured provider (no first-wins)."""
     import time
+
+    if custom_only():
+        # Comparison is a legacy feature. In owned-model mode it must not spend
+        # tokens on any other provider or silently return a fixture.
+        started = time.perf_counter()
+        out = run_chat(req)
+        return {"prompt": req.user_message, "raw_idea": req.raw_idea, "missing_brands": [],
+                "results": [{"provider": "researchflow", "brand": "ResearchFlow", "model": custom_model_id(),
+                             "ok": True, "latency_ms": int((time.perf_counter()-started)*1000),
+                             "reply": out.output.get("reply", ""), "error": None}]}
 
     history = "\n".join(
         f"{m.role.upper()}: {m.content}" for m in req.messages[-12:]
@@ -2616,6 +2668,13 @@ def _call_routed_json(
     """Select the healthiest, capability-matched provider for `tier` with bounded failover."""
     from .provider_router import get_router
 
+    if custom_only():
+        if not custom_configured():
+            raise LiveProviderError("[not_configured] ResearchFlow checkpoint endpoint not configured")
+        if exclude_providers and "researchflow" in exclude_providers:
+            raise LiveProviderError("[model_unavailable] ResearchFlow checkpoint excluded")
+        raw, model = _call_provider("researchflow", system, user, schema_hint, timeout_cap=timeout_cap)
+        return raw, "researchflow", model
     configured = list(live_cascade_order())
     if not configured:
         raise LiveProviderError(
@@ -2823,7 +2882,8 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
     rerank_fn = None
     rem = remaining_budget_sec()
     if (
-        ai_mode() == "live"
+        not custom_only()
+        and ai_mode() == "live"
         and len(raw_papers) >= 3
         and (rem is None or rem >= 30.0)
         and live_cascade_order()
@@ -2903,7 +2963,12 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         for m in req.messages
         if (m.content or "").strip()
     ]
-    history_dicts = full_history_dicts[-12:]
+    from .topic_scope import active_topic_history
+    active_history, epoch_seed, _ = active_topic_history(full_history_dicts, req.user_message)
+    history_dicts = active_history[-12:]
+    active_idea = epoch_seed or req.raw_idea or ""
+    active_domain = None if epoch_seed else req.domain
+    active_title = None if epoch_seed else req.project_title
     conv_memory = build_conversation_memory(
         full_history_dicts, req.user_message, recent_window=12
     )
@@ -2929,10 +2994,10 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
     det_plan = build_deterministic_plan(
         req.user_message,
-        raw_idea=req.raw_idea or "",
-        history=history_dicts,
-        domain_hint=req.domain,
-        project_title=req.project_title,
+        raw_idea=active_idea,
+        history=full_history_dicts,
+        domain_hint=active_domain,
+        project_title=active_title,
         resolved_entities=resolved_ent_labels,
         resolved_operation=resolved_op,
     )
@@ -2949,7 +3014,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     )
     planner_llm = None
     rem = remaining_budget_sec()
-    if needs_llm_planner and ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
+    if not custom_only() and needs_llm_planner and ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
         def _planner_call(sys_p: str, usr_p: str, schema_h: str) -> dict[str, Any]:
             raw, _prov, _mod = _call_routed_json(
                 "fast", sys_p, usr_p, schema_h, timeout_cap=18.0
@@ -2961,10 +3026,10 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     plan = (
         plan_request(
             user_message=req.user_message,
-            raw_idea=req.raw_idea or "",
-            history=history_dicts,
-            domain_hint=req.domain,
-            project_title=req.project_title,
+            raw_idea=active_idea,
+            history=full_history_dicts,
+            domain_hint=active_domain,
+            project_title=active_title,
             resolved_entities=resolved_ent_labels,
             resolved_operation=resolved_op,
             llm_call=planner_llm,
@@ -2997,7 +3062,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     remember_intent(compat_intent)
 
     # 2. Universal retrieval intelligence (ONLY when ExecutionPlan warrants it).
-    from .dataset_intelligence import format_datasets_for_prompt, retrieve_dataset_records
+    from .dataset_intelligence import (format_datasets_for_prompt, retrieve_dataset_records,
+        render_catalog_records, scrub_unconfirmed_dataset_links)
 
     evidence = _retrieve_evidence_for_plan(plan)
     legacy_papers = _evidence_to_legacy_papers(evidence) if (plan.include_literature_table and evidence.papers) else []
@@ -3008,18 +3074,25 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     )
 
     dataset_block = ""
+    ds_pkg = None
     if plan.include_dataset_sources and plan.understanding.domain_specified and ai_mode() == "live":
         ds_pkg = retrieve_dataset_records(plan)
         dataset_block = format_datasets_for_prompt(ds_pkg)
+        # The universal pipeline renders actual records (or an honest empty
+        # result), not the legacy seven-portal filler section.
+        if ds_pkg.retrieval_executed:
+            compat_intent = compat_intent.model_copy(update={
+                "requested_sections":[s for s in compat_intent.requested_sections if s != "datasets"]
+            })
 
     # 3. Adaptive prompt synthesis (no forced domain checklists or rigid templates).
     sys_prompt, usr_prompt = build_adaptive_prompts(
         plan=plan,
         evidence=evidence,
         user_message=req.user_message,
-        raw_idea=req.raw_idea or "",
-        project_title=req.project_title,
-        domain_hint=req.domain,
+        raw_idea=active_idea,
+        project_title=active_title,
+        domain_hint=active_domain,
         history=history_dicts,
         dataset_block=dataset_block,
         memory_block=memory_block,
@@ -3083,6 +3156,44 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         out_obj = raw_payload.get("output")
         reply_text = str(out_obj.get("reply") or "") if isinstance(out_obj, dict) else ""
 
+    # Independently computed standalone comparisons replace the draft's arithmetic
+    # with a bounded, complete deterministic answer. The actual model was called;
+    # disclose the replacement and do not fabricate model-review status.
+    from .task_scope import standalone_comparison, local_task, grouped_observation, group_isolation_explicit, group_protocol_anchor, ungrounded_dataset_directive, integrity_plan_anchor
+    from .comparison_math import parse_comparison, render_comparison
+    computed_reply = False
+    group_anchor_added = False
+    integrity_draft_replaced = False
+    scoped_answer = None
+    if standalone_comparison(req.user_message):
+        calculation = parse_comparison(req.user_message)
+        if calculation:
+            reply_text = render_comparison(calculation)
+            computed_reply = True
+    # Owned SFT checkpoint has no independent semantic reviewer. Do not combine
+    # a guaranteed procedural constraint with a contradictory unreviewed draft.
+    from .scoped_answer import bounded_owned_answer
+    if custom_only() and not computed_reply:
+        scoped_answer = bounded_owned_answer(req.user_message,
+            timeline=plan.understanding.timeline,budget=plan.understanding.budget)
+    if scoped_answer:
+        reply_text = scoped_answer.reply
+    group = grouped_observation(req.user_message)
+    if not scoped_answer and group and not group_isolation_explicit(reply_text, group):
+        reply_text = group_protocol_anchor(group) + "\n\n" + reply_text
+        group_anchor_added = True
+    if not scoped_answer and local_task(req.user_message) == "integrity_planning" and ungrounded_dataset_directive(
+            reply_text, req.user_message + "\n" + active_idea + "\n" + json.dumps(history_dicts,ensure_ascii=False)):
+        # A named record may be real, but task fit has not been established.
+        # Return a transparent conditional plan instead of the ungrounded draft.
+        reply_text = integrity_plan_anchor()
+        integrity_draft_replaced = True
+    # A timeline constraint informs the user's experiment design, not a generic
+    # appended checklist that falsely implies papers or data were collected.
+    if local_task(req.user_message) in ("grouped_validation", "integrity_planning"):
+        compat_intent = compat_intent.model_copy(update={"requested_sections":[
+            section for section in compat_intent.requested_sections if section != "timeline"]})
+
     # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan
     # and strictly bounded by the accepted/rejected evidence lifecycle.
     # Never append boilerplate timeline/dataset blocks while still asking for clarification.
@@ -3106,7 +3217,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     repair_llm = None
     if ai_mode() == "live" and live_cascade_order():
         rem_v = remaining_budget_sec()
-        if plan.use_independent_verifier and (rem_v is None or rem_v >= 28.0):
+        if not custom_only() and plan.use_independent_verifier and (rem_v is None or rem_v >= 28.0):
             # Prefer a DIFFERENT provider than the generator for independence.
             alt_providers = get_router().rank_providers(
                 list(live_cascade_order()),
@@ -3130,7 +3241,10 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
             verifier_llm = _verifier_call
 
-        if rem_v is None or rem_v >= 22.0:
+        # A 35-second repair call is unsuitable for the unvalidated single-T4
+        # checkpoint: it can outlive its HTTP request and block the next turn.
+        # Deterministic checking/sanitization remains enabled.
+        if not custom_only() and (rem_v is None or rem_v >= 22.0):
             def _repair_call(sys_p: str, usr_p: str, _schema_h: str) -> str:
                 raw_r, _pr, _mr = _call_routed_json(
                     plan.model_tier,
@@ -3153,20 +3267,56 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         verifier_llm_call=verifier_llm,
         verifier_provider_label=verifier_provider_label,
         repair_llm_call=repair_llm,
+        context=("" if plan.understanding.conversation_state.stale_context_discarded else
+                 memory_block + "\nRECENT MESSAGES:\n" + json.dumps(history_dicts, ensure_ascii=False)),
     )
     verified_reply = _normalize_student_markdown(verified_reply)
+    omitted_dataset_links = 0
+    if ds_pkg is not None and ds_pkg.retrieval_executed:
+        verified_reply, omitted_dataset_links = scrub_unconfirmed_dataset_links(verified_reply, ds_pkg)
+        catalog = render_catalog_records(ds_pkg)
+        if catalog:
+            verified_reply = (verified_reply + "\n\n" + catalog).strip()
 
     # Preserve verified evidence DOIs only (never invent evidence_refs).
     warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
+    review_warnings = []
+    if scoped_answer:
+        warnings = []
+        review_warnings.append(scoped_answer.warning)
+    if computed_reply:
+        warnings = []  # model draft was superseded, not the returned answer
+        review_warnings.append("Numerical answer computed from the supplied counts independently of the model draft; not independent model review.")
+    if integrity_draft_replaced:
+        warnings = []
+        review_warnings.append("A specific dataset recommendation was not grounded in the supplied task. Returned a conditional planning scaffold instead; actual dataset suitability remains unverified.")
+    if group_anchor_added:
+        review_warnings.append("The draft did not explicitly establish individual-source isolation. Follow the validation requirement above; check model suggestions for conflicts.")
+    if omitted_dataset_links:
+        review_warnings.append("Unconfirmed dataset record links were omitted; inspect the returned catalog metadata.")
+    if not v_report.passed:
+        review_warnings.append("The final answer has not passed all applicable integrity checks; verify before relying on it.")
+    if v_report.model_review_status == "unavailable":
+        review_warnings.append("Independent model review was unavailable; the response is not independently verified.")
+    elif v_report.model_review_status == "stale_after_edit":
+        review_warnings.append("Response was edited after model review; the final version has not been independently reviewed.")
     if v_report.repaired:
-        warnings.append("Response was automatically refined after independent grounding checks.")
+        review_warnings.append("Response was automatically refined; this does not establish factual correctness.")
+    if v_report.numeric_status == "unverified":
+        review_warnings.append("Explicit numerical results could not be fully checked by the arithmetic verifier.")
+    if any(i.code == "phantom_source_reference" for i in v_report.issues):
+        review_warnings.append("The model referred to source material not supplied or retrieved. That attribution is unsupported.")
+    if v_report.context_review_spans and (plan.direct_diagnostic or plan.understanding.conversation_state.is_follow_up) and v_report.model_review_status != "reviewed":
+        review_warnings.append("The answer introduces terms not found in the supplied context; verify any asserted facts.")
+    # Put integrity warnings first so generator-supplied warnings cannot hide them.
+    warnings = review_warnings + warnings
     final_payload: dict[str, Any] = {
-        "status": raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok",
+        "status": "ok" if computed_reply or integrity_draft_replaced or scoped_answer else (raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok"),
         "evidence_refs": list(evidence.allowed_dois),
         "warnings": [str(w) for w in warnings[:6]],
-        "confidence": float(raw_payload.get("confidence", 0.6))
-        if isinstance(raw_payload.get("confidence"), (int, float))
-        else 0.6,
+        "confidence": 0.5 if (scoped_answer or computed_reply or integrity_draft_replaced) else (
+            float(raw_payload.get("confidence", 0.6))
+            if isinstance(raw_payload.get("confidence"), (int, float)) else 0.6),
         "output": {"reply": verified_reply},
     }
 
@@ -3192,6 +3342,13 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
             model=gen_model,
             orchestration=orch_label,
             roles_contributed=roles_info,
+        )
+
+    if ai_mode() == "live":
+        _current_live_meta()["answer_source"] = (
+            scoped_answer.source if scoped_answer else "deterministic_comparison" if computed_reply else
+            "deterministic_integrity_plan" if integrity_draft_replaced else
+            "model_draft_with_group_anchor" if group_anchor_added else "model_draft_verified_pipeline"
         )
 
     return _run_with_validate(
@@ -3323,6 +3480,10 @@ def run_chat(req: ChatRequest) -> ChatOutput:
     from .observability import log_ai_event
     from .semantic_planner import build_deterministic_plan, plan_telemetry, universal_intelligence_mode
 
+    if custom_only():
+        if not custom_configured():
+            raise live_http_error(LiveProviderError("[not_configured] ResearchFlow checkpoint endpoint not configured"))
+        return _run_universal_chat(req)
     mode = universal_intelligence_mode()
     if mode == "off":
         return _run_legacy_chat(req)

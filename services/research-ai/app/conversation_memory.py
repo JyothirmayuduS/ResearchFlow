@@ -288,6 +288,11 @@ def build_conversation_memory(
         for m in (messages or [])
         if str(m.get("content") or "").strip()
     ]
+    # Retain explicit cross-conversation constraints, but isolate scientific
+    # entities and older-turn recovery to the current user-established topic.
+    from .topic_scope import active_topic_history
+    retained, budget, timeline = _extract_constraints_across_history(msgs, current_message)
+    msgs, _, _ = active_topic_history(msgs, current_message)
     total = len(msgs)
     candidate_lists: list[CandidateList] = []
     list_id = 0
@@ -311,8 +316,6 @@ def build_conversation_memory(
                     heading=heading,
                 )
             )
-
-    retained, budget, timeline = _extract_constraints_across_history(msgs, current_message)
 
     # Loss-aware historical turn recovery for messages older than the recent window.
     dropped_count = max(0, total - recent_window)

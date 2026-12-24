@@ -674,7 +674,7 @@ def _openalex_search(
         "sort": "relevance_score:desc",
         "select": (
             "id,doi,title,publication_year,authorships,primary_location,"
-            "cited_by_count,abstract_inverted_index"
+            "cited_by_count,abstract_inverted_index,is_retracted"
         ),
         "mailto": _openalex_mailto(),
     }
@@ -720,6 +720,7 @@ def _openalex_search(
                 "venue": venue,
                 "cited_by_count": r.get("cited_by_count"),
                 "abstract": _reconstruct_abstract(r.get("abstract_inverted_index")),
+                "is_retracted": r.get("is_retracted"),
             }
         )
     return out
@@ -1254,13 +1255,16 @@ def _merge_papers(
     limit: int,
 ) -> list[dict[str, Any]]:
     seen = {_paper_dedupe_key(p) for p in primary if _paper_dedupe_key(p)}
-    out = list(primary)
+    retracted = {_paper_dedupe_key(p) for p in [*primary, *extra] if p.get("is_retracted") is True} - {""}
+    out = [dict(p, is_retracted=True) if _paper_dedupe_key(p) in retracted else p for p in primary]
     for p in extra:
         item = dict(p)
         doi = normalize_doi(str(item.get("doi") or ""))
         if doi:
             item["doi"] = doi
         key = _paper_dedupe_key(item)
+        if key in retracted:
+            item["is_retracted"] = True
         if key and key not in seen:
             out.append(item)
             seen.add(key)

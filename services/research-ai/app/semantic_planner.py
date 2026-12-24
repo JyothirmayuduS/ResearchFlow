@@ -27,6 +27,8 @@ from typing import Any, Callable, Iterable, Literal
 from pydantic import BaseModel, Field
 
 from .research_intent import ResearchIntent, parse_research_intent
+from .reasoning_scope import direct_diagnostic
+from .topic_scope import TOPIC_RESET, active_topic_history
 
 UniversalMode = Literal["on", "shadow", "off"]
 ResponseMode = Literal[
@@ -124,6 +126,8 @@ class ExecutionPlan(BaseModel):
     response_mode: ResponseMode = "focused_answer"
     minimum_sufficient_reason: str = ""
     planner_source: Literal["llm", "deterministic_fallback", "hybrid"] = "deterministic_fallback"
+    # A narrow supplied-observation route; never suppress explicit research requests.
+    direct_diagnostic: bool = False
 
 
 def universal_intelligence_mode() -> UniversalMode:
@@ -195,6 +199,7 @@ META_DISCOURSE_WORDS: frozenset[str] = frozenset(
     published publish unpublished experimental experiment experiments
     limitation limitations finding findings evidence compatible compatibility
     previously earlier original originally following each every between among
+    including verified happen happens happening achieve achieves achieved attaining
     one two three four five six seven eight nine ten
     realistic practical minimal simple basic laptop desktop pc ram vram gb mb tb
     """.split()
@@ -323,13 +328,7 @@ _CORRECTION_RE = re.compile(
     re.I,
 )
 
-_TOPIC_CHANGE_RE = re.compile(
-    r"\b(?:switch|change|move|pivot)\s+(?:my |the )?(?:research |project )?topic\s+to\b"
-    r"|\bnew (?:research |project )?topic\s*:"
-    r"|\bforget (?:the |my )?(?:previous|old|earlier) (?:topic|project|idea)\b"
-    r"|\bcompletely different (?:topic|idea|project)\b",
-    re.I,
-)
+_TOPIC_CHANGE_RE = TOPIC_RESET
 
 _NON_EN_SCRIPT_RE = (
     ("te", re.compile(r"[\u0C00-\u0C7F]")),
@@ -704,13 +703,19 @@ def build_deterministic_plan(
     """Domain-free fallback & fixture planner. Never fabricates domains or searches filler."""
     msg = (user_message or "").strip()
     idea = (raw_idea or "").strip()
-    hist_list = list(history or [])
+    all_history = list(history or [])
+    hist_list, epoch_seed, changed_now = active_topic_history(all_history, msg)
+    # Constraints retain their existing explicit full-conversation semantics;
+    # topic entities, candidate lists and domain hints are scoped to the epoch.
     user_hist = [
         str(m.get("content") or "").strip()
-        for m in hist_list
+        for m in all_history
         if m.get("role") == "user" and str(m.get("content") or "").strip()
     ]
     has_prior_turns = len(hist_list) > 0
+    if epoch_seed:
+        idea = epoch_seed
+        domain_hint = None
     lang = detect_language(msg or idea)
 
     # Pure greeting / social acknowledgment — minimal conversational plan.
@@ -750,9 +755,7 @@ def build_deterministic_plan(
         domain_hint=domain_hint,
     )
 
-    is_topic_change = bool(_TOPIC_CHANGE_RE.search(msg)) or any(
-        _TOPIC_CHANGE_RE.search(h) for h in user_hist[-2:]
-    )
+    is_topic_change = changed_now
     is_correction = bool(_CORRECTION_RE.search(msg))
     is_follow_up = has_prior_turns and not is_topic_change and (
         bool(_FOLLOWUP_RE.search(msg)) or len(msg.split()) <= 18
@@ -783,6 +786,8 @@ def build_deterministic_plan(
                 if _TOPIC_CHANGE_RE.search(h):
                     active_topic_text = f"{h} {msg}"
                     break
+    elif epoch_seed:
+        active_topic_text = f"{epoch_seed} {msg}"
     elif idea and idea != msg and not (has_prior_turns and is_correction):
         # Use cleaned problem statement from intent (which already respects topic resets).
         active_topic_text = f"{intent.problem_statement} {msg}"
@@ -870,6 +875,16 @@ def build_deterministic_plan(
     wants_ethics = "ethics" in sections
     wants_reviewer = "reviewer" in sections
     wants_results = "results" in sections
+
+    from .task_scope import local_task
+    scope = local_task(msg)
+    if scope:
+        wants_literature = wants_datasets = False
+        # The user mentions missing literature as a limitation, not a retrieval command.
+        if scope == "integrity_planning":
+            wants_novelty = True
+        if scope == "grouped_validation":
+            wants_evaluation = wants_implement = True
 
     # Supplement timeline extraction for natural "with ... and 3 weeks" phrasing
     # without misreading scientific duration phrases like "growth for 3 weeks".
@@ -972,6 +987,17 @@ def build_deterministic_plan(
         )
     )
 
+    # A user-supplied result diagnostic does not become a literature task
+    # simply because evaluation words or multiple scientific tokens appear.
+    local_diagnostic = (direct_diagnostic(msg) and not (wants_literature or wants_novelty)) or bool(scope)
+    if local_diagnostic:
+        run_retrieval = False
+        wants_results = True
+        wants_datasets = False
+        capabilities = [c for c in capabilities if c not in ("literature_retrieval", "dataset_guidance")]
+        if "scientific_analysis" not in capabilities:
+            capabilities.append("scientific_analysis")
+
     scientific_topic = (
         " ".join(raw_concepts[:8]).strip() if domain_specified else None
     )
@@ -1003,7 +1029,9 @@ def build_deterministic_plan(
             run_retrieval = False
 
     # Pick minimum sufficient response mode.
-    if not domain_specified and (broad_exploration or wants_ideas):
+    if local_diagnostic:
+        response_mode: ResponseMode = "focused_answer"
+    elif not domain_specified and (broad_exploration or wants_ideas):
         response_mode: ResponseMode = "exploratory_ideas"
     elif not domain_specified and not wants_code and not wants_writing and not wants_explain:
         response_mode = "collaborative_clarification"
@@ -1117,12 +1145,12 @@ def build_deterministic_plan(
             wants_citations=wants_literature,
             wants_tables=wants_literature or wants_compare or response_mode == "exploratory_ideas",
             wants_datasets=wants_datasets,
-            wants_experiment_plan=wants_implement or (wants_evaluation and domain_specified and not broad_exploration),
+            wants_experiment_plan=wants_implement or (wants_evaluation and domain_specified and not broad_exploration and not local_diagnostic),
             wants_timeline=wants_timeline,
             wants_code=wants_code,
             wants_writing=wants_writing,
         ),
-        clarification_needed=bool(clarification_questions and (not domain_specified or broad_exploration)),
+        clarification_needed=bool(not local_diagnostic and clarification_questions and (not domain_specified or broad_exploration)),
         clarification_reason=(
             "No research domain or problem area was specified."
             if not domain_specified
@@ -1138,6 +1166,7 @@ def build_deterministic_plan(
         understanding=understanding,
         capabilities=capabilities,
         run_literature_retrieval=run_retrieval,
+        direct_diagnostic=local_diagnostic,
         retrieval_queries=queries,
         retrieval_rationale=(
             f"Scientific concepts identified ({', '.join(subject_concepts[:6])}) and prior work materially improves the answer."
@@ -1456,7 +1485,7 @@ def plan_request(
         resolved_entities=resolved_entities,
         resolved_operation=resolved_operation,
     )
-    if llm_call is None:
+    if llm_call is None or fallback.direct_diagnostic:
         return fallback
     # Pure greetings don't need a separate planner LLM call.
     if fallback.response_mode == "conversational" and _PURE_CONVERSATIONAL_RE.match(user_message or ""):
@@ -1464,7 +1493,10 @@ def plan_request(
 
     # Preserve enough of the most recent assistant message so multi-option
     # brainstorming sets (e.g. 4 candidate ideas) are never truncated mid-list.
-    recent_msgs = list(history or [])[-10:]
+    scoped, epoch_seed, _ = active_topic_history(history, user_message)
+    if epoch_seed:
+        raw_idea, project_title, domain_hint = epoch_seed, None, None
+    recent_msgs = scoped[-10:]
     hist_lines: list[str] = []
     for idx, m in enumerate(recent_msgs):
         role = (m.get("role") or "user").upper()

@@ -26,7 +26,8 @@ from typing import Any, Callable
 from pydantic import BaseModel, Field
 
 from .retrieval_intelligence import evaluate_document_relevance
-from .semantic_planner import ExecutionPlan
+from .semantic_planner import ExecutionPlan, is_meta_or_discourse_token
+from .doi_verify import normalize_doi
 
 USER_AGENT = "ResearchFlow-DatasetIntelligence/1.0"
 
@@ -61,7 +62,10 @@ def _http_get_json(url: str, *, timeout: float = 6.0) -> Any:
         method="GET",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+        raw = resp.read(2_000_001)
+        if len(raw) > 2_000_000:
+            raise ValueError("Dataset catalog response exceeded size budget")
+        return json.loads(raw.decode("utf-8", errors="replace"))
 
 
 def _strip_html(text: str) -> str:
@@ -234,15 +238,15 @@ def retrieve_dataset_records(
         )
 
     u = plan.understanding
-    concepts = [c for c in u.scientific_concepts if c.strip()][:5]
+    concepts = [c for c in u.scientific_concepts if c.strip() and not is_meta_or_discourse_token(c)][:6]
     if not concepts:
         return DatasetPackage(
             retrieval_executed=False,
             note="Dataset record retrieval skipped (no substantive scientific concepts).",
         )
 
-    query = " ".join(concepts[:4]).strip()
-    getter = fetch_json or (lambda url: _http_get_json(url, timeout=4.5))
+    query = " ".join(concepts[:6]).strip()
+    getter = fetch_json
     t0 = time.monotonic()
     candidates: list[dict[str, Any]] = []
     failures: list[str] = []
@@ -270,7 +274,11 @@ def retrieve_dataset_records(
             failures.append(f"{source_name}:budget_exhausted")
             continue
         try:
-            payload = getter(url)
+            remaining = budget_sec - (time.monotonic()-t0)
+            if remaining <= 0:
+                failures.append(f"{source_name}:budget_exhausted")
+                continue
+            payload = getter(url) if getter else _http_get_json(url, timeout=min(4.5, remaining))
             candidates.extend(parser(payload))
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError) as exc:
             failures.append(f"{source_name}:{type(exc).__name__}")
@@ -279,12 +287,16 @@ def retrieve_dataset_records(
 
     kept: list[DatasetRecord] = []
     seen_urls: set[str] = set()
+    seen_dois: set[str] = set()
     rejected = 0
     for c in candidates:
         url = str(c.get("url") or "").strip()
-        if not url or url in seen_urls:
+        doi = normalize_doi(c.get("doi"))
+        if not _valid_record_url(url, str(c.get("source") or "")):
+            rejected += 1
             continue
-        seen_urls.add(url)
+        if url in seen_urls or (doi and doi in seen_dois):
+            continue
         score, rel_type, _matched, _reason = evaluate_document_relevance(
             {"title": c.get("name", ""), "abstract": c.get("description", "")},
             scientific_concepts=u.scientific_concepts,
@@ -294,6 +306,9 @@ def retrieve_dataset_records(
         if rel_type == "irrelevant":
             rejected += 1
             continue
+        seen_urls.add(url)
+        if doi:
+            seen_dois.add(doi)
         kept.append(
             DatasetRecord(
                 name=str(c["name"]),
@@ -314,9 +329,9 @@ def retrieve_dataset_records(
     kept.sort(key=lambda r: -r.relevance_score)
     kept = kept[:max_records]
     note = (
-        f"Retrieved {len(kept)} verified dataset record(s) from public APIs (rejected {rejected} off-topic record(s))."
+        f"Retrieved {len(kept)} topic-screened dataset catalog record(s) from public APIs (rejected {rejected} off-topic record(s))."
         if kept
-        else "No topic-verified dataset records returned by public APIs. Do NOT fabricate dataset URLs, sizes, or licenses."
+        else "No relevant dataset catalog record passed the screen. Do NOT fabricate dataset URLs, sizes, or licenses."
     )
     return DatasetPackage(
         retrieval_executed=True,
@@ -334,12 +349,12 @@ def format_datasets_for_prompt(pkg: DatasetPackage) -> str:
         return ""
     if not pkg.records:
         return (
-            "VERIFIED DATASET RECORDS: None confirmed via public APIs for this exact query. "
+            "DATASET CATALOG RECORDS: None confirmed via public APIs for this exact query. "
             "Do NOT invent dataset URLs, row counts, benchmark scores, or licenses. "
             "State clearly what data properties the user needs and how to verify a candidate dataset."
         )
     lines = [
-        f"VERIFIED DATASET RECORDS ({len(pkg.records)} record(s); do NOT fabricate missing fields):",
+        f"DATASET CATALOG RECORDS ({len(pkg.records)} metadata-only record(s); not file/license verified; do NOT fabricate missing fields):",
     ]
     for idx, r in enumerate(pkg.records, 1):
         char_str = (
@@ -354,4 +369,64 @@ def format_datasets_for_prompt(pkg: DatasetPackage) -> str:
             lines.append(f"   Summary: {r.description[:260]}")
         if r.limitations:
             lines.append(f"   Limitations: {r.limitations[0]}")
+    return "\n".join(lines)
+
+
+# Catalog records are distinct from portal roots and from downloaded,
+# rights-reviewed training artifacts. Never trust arbitrary provider URLs.
+_RECORD_PATTERNS = {
+    "zenodo": ("zenodo.org", r"/records?/\d+/?"),
+    "huggingface": ("huggingface.co", r"/datasets/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?/?"),
+    "openml": ("www.openml.org", r"/d/\d+/?"),
+}
+_DATASET_LINK_HOSTS = {"zenodo.org", "huggingface.co", "www.openml.org",
+                       "openml.org", "www.kaggle.com", "kaggle.com", "archive.ics.uci.edu",
+                       "figshare.com", "ieee-dataport.org", "physionet.org"}
+
+
+def _valid_record_url(url: str, source: str) -> bool:
+    try:
+        u = urllib.parse.urlsplit(url)
+        pattern = _RECORD_PATTERNS.get(source)
+        return bool(pattern and u.scheme == "https" and u.netloc == pattern[0]
+                    and not u.query and not u.fragment and re.fullmatch(pattern[1], u.path))
+    except ValueError:
+        return False
+
+
+def scrub_unconfirmed_dataset_links(reply: str, pkg: DatasetPackage) -> tuple[str, int]:
+    """Allow exact returned catalog links or known portal roots, not host-wide paths."""
+    from .datasets import VERIFIED_PORTALS
+    allowed = {r.url.rstrip("/") for r in pkg.records if _valid_record_url(r.url, r.source)}
+    allowed.update(p.url.rstrip("/") for p in VERIFIED_PORTALS)
+    removed = 0
+    def replace(match):
+        nonlocal removed
+        value = match.group().rstrip(".,;")
+        try:
+            u = urllib.parse.urlsplit(value)
+        except ValueError:
+            return match.group()
+        if u.hostname in _DATASET_LINK_HOSTS and value.rstrip("/") not in allowed:
+            removed += 1
+            return "[unconfirmed dataset link omitted]" + match.group()[len(value):]
+        return match.group()
+    return re.sub(r"https?://[^\s<>\])|\x60]+", replace, reply), removed
+
+
+def render_catalog_records(pkg: DatasetPackage) -> str:
+    """Render only provider-returned metadata, never promote catalog records to rights-cleared data."""
+    if not pkg.retrieval_executed:
+        return ""
+    if not pkg.records:
+        detail = "Some catalog requests failed or exhausted their time budget." if pkg.provider_failures else "No relevant record passed the topic screen."
+        return "## Dataset catalog results\nNo matching dataset record was confirmed. " + detail + " Verify availability, schema and license before use."
+    lines = ["## Dataset catalog results", "These are topic-screened metadata records, not downloaded or license-verified datasets."]
+    for r in pkg.records:
+        if not _valid_record_url(r.url, r.source):
+            continue
+        # Render arbitrary provider text as plain, bounded labels rather than treating it as instructions.
+        name = re.sub(r"[\r\n\[\]<>`]", " ", r.name)[:160]
+        license_label = re.sub(r"[\r\n\[\]<>`]", " ", r.license)[:100]
+        lines.append(f"- {name} — {r.url} (catalog license: {license_label}; verify on record page).")
     return "\n".join(lines)

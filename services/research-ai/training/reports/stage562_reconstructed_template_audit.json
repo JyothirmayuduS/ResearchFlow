@@ -1,0 +1,92 @@
+{
+  "provenance": "synthetic template-generated curriculum; not independently reviewed",
+  "train": {
+    "rows": 5500,
+    "topic_slugs": 40,
+    "categories": {
+      "multiturn_conversation_context": 750,
+      "hallucination_uncertainty_prevention": 500,
+      "methodology_experimental_design": 1000,
+      "literature_evidence_grounding": 1000,
+      "scientific_technical_reasoning": 1000,
+      "mathematical_statistical_reasoning": 750,
+      "hardware_software_feasibility": 500
+    },
+    "synthetic_evidence_cases": 500,
+    "fields": {
+      "user_message": {
+        "unique_normalized_texts": 4905,
+        "duplicate_rows_beyond_first": 595,
+        "unique_masked_templates": 439,
+        "largest_masked_template_group": 250
+      },
+      "chosen_reply": {
+        "unique_normalized_texts": 1779,
+        "duplicate_rows_beyond_first": 3721,
+        "unique_masked_templates": 120,
+        "largest_masked_template_group": 250
+      },
+      "rejected_reply": {
+        "unique_normalized_texts": 1281,
+        "duplicate_rows_beyond_first": 4219,
+        "unique_masked_templates": 31,
+        "largest_masked_template_group": 250
+      }
+    }
+  },
+  "eval": {
+    "rows": 320,
+    "topic_slugs": 18,
+    "categories": {
+      "scientific_technical_reasoning": 55,
+      "literature_evidence_grounding": 55,
+      "methodology_experimental_design": 55,
+      "mathematical_statistical_reasoning": 45,
+      "multiturn_conversation_context": 45,
+      "hardware_software_feasibility": 35,
+      "hallucination_uncertainty_prevention": 30
+    },
+    "synthetic_evidence_cases": 28,
+    "fields": {
+      "user_message": {
+        "unique_normalized_texts": 311,
+        "duplicate_rows_beyond_first": 9,
+        "unique_masked_templates": 98,
+        "largest_masked_template_group": 14
+      },
+      "chosen_reply": {
+        "unique_normalized_texts": 300,
+        "duplicate_rows_beyond_first": 20,
+        "unique_masked_templates": 65,
+        "largest_masked_template_group": 14
+      },
+      "rejected_reply": {
+        "unique_normalized_texts": 188,
+        "duplicate_rows_beyond_first": 132,
+        "unique_masked_templates": 31,
+        "largest_masked_template_group": 14
+      }
+    }
+  },
+  "topic_overlap": [],
+  "cross_split_overlap": {
+    "user_message": {
+      "eval_rows_matching_exact_train_text": 34,
+      "eval_rows_matching_masked_train_template": 320
+    },
+    "chosen_reply": {
+      "eval_rows_matching_exact_train_text": 39,
+      "eval_rows_matching_masked_train_template": 320
+    },
+    "rejected_reply": {
+      "eval_rows_matching_exact_train_text": 211,
+      "eval_rows_matching_masked_train_template": 320
+    }
+  },
+  "limitations": [
+    "Lexical masking is a heuristic, not semantic deduplication.",
+    "No real-paper evidence verification or independent human annotation performed.",
+    "Synthetic allowlisted paper titles, methods, scores and DOI associations are not factual literature."
+  ],
+  "release_eligible": false
+}

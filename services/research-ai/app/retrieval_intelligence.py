@@ -34,6 +34,7 @@ RetrievalStatus = Literal[
     "attempted_failed",
     "completed_empty",
     "completed_with_evidence",
+    "supplied_snapshot",  # offline curriculum source records, not live retrieval
 ]
 
 
@@ -51,6 +52,7 @@ class EvaluatedPaper(BaseModel):
     relevance_type: RelevanceType = "irrelevant"
     relevance_reason: str = ""
     doi_verified: bool = False
+    doi_metadata_reported: bool = False
     matched_concepts: list[str] = Field(default_factory=list)
     extracted_methods: list[str] = Field(default_factory=list)
     extracted_results: list[dict[str, Any]] = Field(default_factory=list)
@@ -438,11 +440,16 @@ def filter_and_package_evidence(
         if len(rejected_samples) < 12:
             rejected_samples.append({"title": title_str[:120], "doi": doi_str, "reason": reason_str})
 
+    retracted_dois = {normalize_doi(str(p.get("doi") or "")) for p in raw_papers
+                      if isinstance(p, dict) and p.get("is_retracted") is True} - {""}
     for paper in raw_papers:
         if not isinstance(paper, dict):
             continue
         title = str(paper.get("title") or "").strip()
         doi = normalize_doi(str(paper.get("doi") or ""))
+        if paper.get("is_retracted") is True or doi in retracted_dois:
+            _record_reject(title, doi, "known_retraction")
+            continue
         if not title or title.lower().startswith(("table ", "figure ", "fig. ")):
             _record_reject(title, doi, "non_paper_entry")
             continue
@@ -476,7 +483,8 @@ def filter_and_package_evidence(
 
         item = dict(paper)
         item["doi"] = doi or None
-        item["doi_verified"] = bool(doi and re.match(r"^10\.\d{4,9}/\S+", doi))
+        item["doi_metadata_reported"] = bool(doi and re.match(r"^10\.\d{4,9}/\S+", doi))
+        item["doi_verified"] = False
         item["relevance_score"] = score
         item["relevance_type"] = rel_type
         item["relevance_reason"] = reason
@@ -561,6 +569,7 @@ def filter_and_package_evidence(
                 relevance_type=p.get("relevance_type", "background"),
                 relevance_reason=str(p.get("relevance_reason") or ""),
                 doi_verified=bool(p.get("doi_verified")),
+                doi_metadata_reported=bool(p.get("doi_metadata_reported")),
                 matched_concepts=list(p.get("matched_concepts") or []),
                 extracted_methods=list(ev.methods),
                 extracted_results=results_dicts,
@@ -603,6 +612,18 @@ def filter_and_package_evidence(
 
 def format_evidence_for_prompt(pkg: EvidencePackage) -> str:
     """Format verified evidence clearly for prompt grounding (without legacy filler)."""
+    if pkg.retrieval_status == "supplied_snapshot":
+        lines = [
+            "SUPPLIED LITERATURE SNAPSHOTS (not live retrieval or an independent full-text verification):",
+            "Use paper identifiers only from the supplied records. Qualify all results as excerpt-level findings; "
+            "do not extrapolate to untested settings. Keep method, metric, qualifier, unit, dataset, and protocol together.",
+        ]
+        for p in pkg.papers:
+            lines.append(f"- {p.title} ({p.year or 'unknown'}); {', '.join(p.authors)}; DOI: {p.doi}")
+            lines.append(f"  Source snapshot: {p.abstract}")
+            for r in p.extracted_results:
+                lines.append("  Supplied metric: " + " | ".join(f"{k}={v}" for k,v in r.items()))
+        return "\n".join(lines)
     if not pkg.retrieval_executed:
         reason = (
             "domain/topic is not yet specified"
@@ -633,6 +654,7 @@ def format_evidence_for_prompt(pkg: EvidencePackage) -> str:
 
     lines = [
         f"VERIFIED RELEVANT LITERATURE ({len(pkg.papers)} paper(s); cite ONLY from this list):",
+        "Catalog metadata and supplied abstracts only; DOI strings are catalog-reported, not independently resolved. Retraction status may be unknown.",
         "EVIDENCE INTEGRITY RULES:",
         "- Distinguish (a) extracted abstract metrics, (b) author-stated findings/limitations, and (c) unverified full-text details.",
         "- If a paper says 'No quantitative metrics extracted from abstract snippet', write 'verify full text' — NEVER infer a research gap from a missing abstract metric.",

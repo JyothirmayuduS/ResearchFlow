@@ -78,6 +78,30 @@ class AcquisitionTests(unittest.TestCase):
             with self.subTest(xml=xml), self.assertRaises(ValueError):
                 paper(xml=xml)
 
+    def test_nested_jats_license_link(self):
+        old=b'<license xlink:href="https://creativecommons.org/licenses/by/4.0"/>'
+        nested=b'<license license-type="open-access"><license-p>Licensed under <ext-link ext-link-type="uri" xlink:href="http://creativecommons.org/licenses/by/4.0/">CC BY 4.0</ext-link>.</license-p></license>'
+        r=paper(xml=XML.replace(old,nested))
+        self.assertEqual(r["source"]["rights"],"CC-BY")
+        self.assertEqual(r["provenance"]["license_url"],"https://creativecommons.org/licenses/by/4.0")
+
+    def test_visible_license_uri(self):
+        old=b'<license xlink:href="https://creativecommons.org/licenses/by/4.0"/>'
+        nested=b'<license><license-p>Creative Commons Attribution license (https://creativecommons.org/licenses/by/4.0/).</license-p></license>'
+        self.assertEqual(paper(xml=XML.replace(old,nested))["source"]["rights"],"CC-BY")
+
+    def test_conflicting_or_ambiguous_license_not_accepted(self):
+        old=b'<license xlink:href="https://creativecommons.org/licenses/by/4.0"/>'
+        for nested in [
+            b'<license><license-p>Creative Commons Attribution</license-p></license>',
+            b'<license xlink:href="https://creativecommons.org/licenses/by/4.0"><license-p><ext-link xlink:href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY NC</ext-link></license-p></license>',
+            b'<license xlink:href="https://creativecommons.org/licenses/by/4.0"><license-p>Non-commercial only</license-p></license>',
+            b'<license xlink:href="https://creativecommons.org/licenses/by/4.0"><license-p>https://creativecommons.org/licenses/by/3.0/</license-p></license>',
+            b'<license><license-p><ext-link xlink:href="https://creativecommons.org.evil.test/licenses/by/4.0/">CC BY</ext-link></license-p></license>',
+        ]:
+            with self.subTest(nested=nested), self.assertRaises(ValueError):
+                paper(xml=XML.replace(old,nested))
+
     def test_dataset_provider_metadata(self):
         k=a.dataset_metadata(None,"kaggle","test/dataset",KAGGLE)
         f,_=fetch([(200,UCI),(200,ZENODO)])

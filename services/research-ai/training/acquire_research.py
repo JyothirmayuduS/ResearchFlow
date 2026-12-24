@@ -138,6 +138,48 @@ def paper_metadata(fetch, doi, api_key=None):
     return oa, cr
 
 
+def article_license(license_element):
+    """Accept one unambiguous article-level CC license URL, including nested JATS links.
+
+    OA flags or the bare phrase "Creative Commons" are never sufficient.
+    Keep the existing narrow CC0/CC-BY allowlist; reject conflicting terms.
+    """
+    xlink = "{http://www.w3.org/1999/xlink}href"
+    candidates = []
+    direct = license_element.get(xlink)
+    if direct:
+        candidates.append(direct.strip())
+    for node in license_element.iter():
+        if node is license_element:
+            continue
+        href = node.get(xlink)
+        if href and ("creativecommons.org" in href.casefold()
+                     or node.tag in {"license-ref", "license_ref"}):
+            candidates.append(href.strip())
+    text = " ".join(" ".join(license_element.itertext()).split())
+    # A publisher may give the exact license URI as visible text, not an href.
+    # Scope to this license element only; never inspect article body or references.
+    candidates.extend(re.findall(r"https?://creativecommons\.org/[^\s<>\x22\x27()\[\]{},;]+",
+                                 text, flags=re.I))
+    urls = set()
+    for value in candidates:
+        # A trailing period can be sentence punctuation in visible license text.
+        value = value.rstrip(".").lower().rstrip("/")
+        if value.startswith("http://creativecommons.org/"):
+            value = "https://" + value[7:]
+        require(value.startswith("https://creativecommons.org/") and value in LICENSES,
+                "Missing, ambiguous or unsupported article reuse license URL")
+        urls.add(value)
+    require(len(urls) == 1, "Missing or conflicting article reuse license URLs")
+    # The metadata can itself contradict an otherwise valid URL.
+    terms = text + " " + " ".join(str(v) for v in license_element.attrib.values())
+    require(not re.search(r"(?i)\b(?:CC[- ]?BY[- ](?:NC|ND|SA)(?:[- ]|\b)|"
+                          r"non[- ]?commercial|no[- ]?derivatives|share[- ]?alike|all rights reserved)\b",
+                          terms), "Conflicting or restrictive article license terms")
+    url = next(iter(urls))
+    return url, rights(url)
+
+
 def parse_article(raw, doi, pmcid):
     """Validate article-level identity and explicit license without fetching."""
     # Reject non-UTF-8 XML before inspecting declarations (including UTF-16 bypasses).
@@ -158,8 +200,7 @@ def parse_article(raw, doi, pmcid):
             "JATS article identity mismatch")
     licenses = meta.findall("./permissions/license")
     require(len(licenses) == 1, "Missing or multiple article licenses")
-    license_url = licenses[0].get("{http://www.w3.org/1999/xlink}href")
-    license_kind = rights(license_url)
+    license_url, license_kind = article_license(licenses[0])
     return root, license_url, license_kind
 
 

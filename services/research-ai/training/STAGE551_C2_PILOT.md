@@ -109,3 +109,21 @@ contract success. No papers were added to the actual acquisition registry.
 5. Require Phase C review, diversity and evaluation gates before training.
    Hosted CI, live acquisition, independent human review and corpus
    quality remain unvalidated.
+
+## Live Kaggle findings and JATS license parser correction
+
+User-reported Kaggle CPU smoke run: OpenAlex, Crossref, Kaggle, UCI and
+Zenodo passed their individual probes; Europe PMC initially timed out.
+The user subsequently retrieved the article XML using a longer read timeout,
+but the old parser rejected its article license. The exact returned
+license element was not supplied, so the precise serialization remains
+unconfirmed. The published article displays a CC BY 4.0 license
+(https://pmc.ncbi.nlm.nih.gov/articles/PMC12656263/).
+
+The parser now accepts an unambiguous allowlisted Creative Commons URL
+inside the article-level JATS license element, including a nested
+`ext-link` or an explicit visible URI, in addition to a direct XLink
+attribute. It still rejects missing, unsupported, conflicting or restrictive
+terms, and never substitutes a catalog OA flag for article-level evidence.
+The dedicated tests use fixtures; re-run the real acquisition before
+claiming end-to-end success. Review and training remain blocked.

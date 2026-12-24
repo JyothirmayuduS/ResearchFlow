@@ -83,7 +83,46 @@ def _claims(text: str, name: str) -> list[str]:
     return values
 
 
+def _review_comparison(comparison, text: str) -> NumericReview:
+    expected = comparison.expected()
+    required = comparison.required()
+    result = NumericReview("unverified", expected=expected)
+    labels = {m.label.casefold(): m.label.lower() for m in comparison.matrices}
+    label_re = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(m.label) for m in comparison.matrices) + r")(?!\w)", re.I)
+    segments = {label: [] for label in labels.values()}
+    markers = list(label_re.finditer(text))
+    for i, mark in enumerate(markers):
+        segments[labels[mark.group().casefold()]].append(text[mark.end():markers[i+1].start() if i+1 < len(markers) else len(text)])
+    for key, value in expected.items():
+        label, metric = key.rsplit(".",1)
+        claims = []
+        for segment in segments[label]:
+            if metric == "total_cost":
+                cost_text = re.sub(r"[₹$€£]|\b(?:INR|USD|EUR|GBP)\b", "", segment)
+                cost_text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", cost_text)
+                claims.extend(_claims(cost_text, r"(?:total (?:error )?cost|error cost)"))
+            else:
+                claims.extend(_claims(segment, _NAMES[metric]))
+        if not claims:
+            if key in required:
+                result.missing.append(key)
+        elif not all(_compare(v, value) for v in claims):
+            result.conflicts.append(key)
+        else:
+            result.checked.append(key)
+            result.matches[key] = claims
+    if result.conflicts:
+        result.status = "contradicted"
+    elif not result.missing:
+        result.status = "supported"
+    return result
+
+
 def review_numeric(question: str, reply: str) -> NumericReview:
+    from .comparison_math import parse_comparison
+    comparison = parse_comparison(question)
+    if comparison:
+        return _review_comparison(comparison, _clean(reply))
     q, a = _clean(question), _clean(reply)
     a = re.sub(r"(?<=\d)\s*/\s*(?=\d)", "/", a)
     counts = list(_COUNT.finditer(q))

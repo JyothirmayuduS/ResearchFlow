@@ -876,6 +876,16 @@ def build_deterministic_plan(
     wants_reviewer = "reviewer" in sections
     wants_results = "results" in sections
 
+    from .task_scope import local_task
+    scope = local_task(msg)
+    if scope:
+        wants_literature = wants_datasets = False
+        # The user mentions missing literature as a limitation, not a retrieval command.
+        if scope == "integrity_planning":
+            wants_novelty = True
+        if scope == "grouped_validation":
+            wants_evaluation = wants_implement = True
+
     # Supplement timeline extraction for natural "with ... and 3 weeks" phrasing
     # without misreading scientific duration phrases like "growth for 3 weeks".
     resolved_timeline = intent.timeline
@@ -979,7 +989,7 @@ def build_deterministic_plan(
 
     # A user-supplied result diagnostic does not become a literature task
     # simply because evaluation words or multiple scientific tokens appear.
-    local_diagnostic = direct_diagnostic(msg) and not (wants_literature or wants_novelty)
+    local_diagnostic = (direct_diagnostic(msg) and not (wants_literature or wants_novelty)) or bool(scope)
     if local_diagnostic:
         run_retrieval = False
         wants_results = True

@@ -3156,6 +3156,35 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         out_obj = raw_payload.get("output")
         reply_text = str(out_obj.get("reply") or "") if isinstance(out_obj, dict) else ""
 
+    # Independently computed standalone comparisons replace the draft's arithmetic
+    # with a bounded, complete deterministic answer. The actual model was called;
+    # disclose the replacement and do not fabricate model-review status.
+    from .task_scope import standalone_comparison, local_task, grouped_observation, group_isolation_explicit, group_protocol_anchor, ungrounded_dataset_directive, integrity_plan_anchor
+    from .comparison_math import parse_comparison, render_comparison
+    computed_reply = False
+    group_anchor_added = False
+    integrity_draft_replaced = False
+    if standalone_comparison(req.user_message):
+        calculation = parse_comparison(req.user_message)
+        if calculation:
+            reply_text = render_comparison(calculation)
+            computed_reply = True
+    group = grouped_observation(req.user_message)
+    if group and not group_isolation_explicit(reply_text, group):
+        reply_text = group_protocol_anchor(group) + "\n\n" + reply_text
+        group_anchor_added = True
+    if local_task(req.user_message) == "integrity_planning" and ungrounded_dataset_directive(
+            reply_text, req.user_message + "\n" + active_idea + "\n" + json.dumps(history_dicts,ensure_ascii=False)):
+        # A named record may be real, but task fit has not been established.
+        # Return a transparent conditional plan instead of the ungrounded draft.
+        reply_text = integrity_plan_anchor()
+        integrity_draft_replaced = True
+    # A timeline constraint informs the user's experiment design, not a generic
+    # appended checklist that falsely implies papers or data were collected.
+    if local_task(req.user_message) in ("grouped_validation", "integrity_planning"):
+        compat_intent = compat_intent.model_copy(update={"requested_sections":[
+            section for section in compat_intent.requested_sections if section != "timeline"]})
+
     # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan
     # and strictly bounded by the accepted/rejected evidence lifecycle.
     # Never append boilerplate timeline/dataset blocks while still asking for clarification.
@@ -3243,6 +3272,14 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Preserve verified evidence DOIs only (never invent evidence_refs).
     warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
     review_warnings = []
+    if computed_reply:
+        warnings = []  # model draft was superseded, not the returned answer
+        review_warnings.append("Numerical answer computed from the supplied counts independently of the model draft; not independent model review.")
+    if integrity_draft_replaced:
+        warnings = []
+        review_warnings.append("A specific dataset recommendation was not grounded in the supplied task. Returned a conditional planning scaffold instead; actual dataset suitability remains unverified.")
+    if group_anchor_added:
+        review_warnings.append("The draft did not explicitly establish individual-source isolation. Follow the validation requirement above; check model suggestions for conflicts.")
     if omitted_dataset_links:
         review_warnings.append("Unconfirmed dataset record links were omitted; inspect the returned catalog metadata.")
     if not v_report.passed:
@@ -3262,7 +3299,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Put integrity warnings first so generator-supplied warnings cannot hide them.
     warnings = review_warnings + warnings
     final_payload: dict[str, Any] = {
-        "status": raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok",
+        "status": "ok" if computed_reply or integrity_draft_replaced else (raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok"),
         "evidence_refs": list(evidence.allowed_dois),
         "warnings": [str(w) for w in warnings[:6]],
         "confidence": float(raw_payload.get("confidence", 0.6))

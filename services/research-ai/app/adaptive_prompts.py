@@ -250,6 +250,10 @@ def build_adaptive_prompts(
         if pair:
             evidence_block = "SUPPLIED OBSERVATIONS & COMPUTED FACTS:\n" + pair.prompt_facts()
             tech_block = ""
+    from .task_scope import planning_guidance
+    local_guidance = planning_guidance(user_message)
+    if local_guidance:
+        context_block += "\n\nSUPPLIED TASK GROUNDING:\n" + local_guidance
     ds_section = f"\n\n{dataset_block}" if dataset_block.strip() else ""
     tech_section = f"\n\n{tech_block}" if tech_block.strip() else ""
     mem_section = f"\n\n{memory_block}" if memory_block.strip() and not u.conversation_state.stale_context_discarded else ""

@@ -58,6 +58,24 @@ def native_bf16_supported(cuda) -> bool:
     return bool(cuda.is_available() and cuda.get_device_capability()[0] >= 8)
 
 
+def require_reviewed_dataset(path: str) -> None:
+    """Fail closed for the known generated seed/Stage 5.5 curricula.
+
+    Unknown manifests are not proof of review. Production candidate training
+    needs an explicit reviewed manifest rather than just a row-count threshold.
+    This is a provenance declaration, not cryptographic proof of review.
+    """
+    manifest_path = Path(path).parent / "dataset_manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("Missing reviewed dataset_manifest.json; generated experiments require --smoke-test")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (manifest.get("profile") in {"seed", "stage55"}
+            or manifest.get("release_eligible") is not True
+            or manifest.get("independent_human_review_completed") is not True
+            or manifest.get("synthetic_evidence_fixture_count") != 0):
+        raise ValueError("Dataset is not declared independently reviewed and free of synthetic evidence fixtures; use --smoke-test only")
+
+
 def _pick_default_model() -> str:
     import torch
 
@@ -92,10 +110,14 @@ def main() -> None:
     parser.add_argument("--max-seq-len", type=int, default=2048)
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     parser.add_argument("--lora-rank", type=int, default=16)
+    parser.add_argument("--save-steps", type=int, default=100, help="Periodic SFT and DPO checkpoint interval")
+    parser.add_argument("--save-total-limit", type=int, default=2, help="Number of recent local periodic checkpoints to retain")
     parser.add_argument("--push-to-hub", default="", help="Optional HF repo id (e.g. user/researchflow-qwen)")
     parser.add_argument("--preflight-only", action="store_true", help="Validate token lengths without loading model weights")
     parser.add_argument("--smoke-test", action="store_true", help="Explicitly permit small seed runs; never upload a smoke adapter")
     args = parser.parse_args()
+    if args.save_steps < 1 or args.save_total_limit < 1:
+        parser.error("Checkpoint interval and retention must be positive")
 
     model_id = args.model.strip() or _pick_default_model()
     use_cuda = args.device == "cuda" or (args.device == "auto" and torch.cuda.is_available())
@@ -127,9 +149,18 @@ def main() -> None:
         return
     if args.push_to_hub:
         raise SystemExit("Automatic publishing is disabled. Evaluate and human-review the checkpoint before publishing separately.")
+    if not args.smoke_test:
+        try:
+            require_reviewed_dataset(args.sft_data)
+            if args.run_dpo:
+                require_reviewed_dataset(args.dpo_data)
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from exc
     if not args.smoke_test and (sft_stats["examples"] < 500 or (args.run_dpo and dpo_stats["examples"] < 250)):
         raise SystemExit("Too few examples for a candidate run. Use --smoke-test for pipeline verification or expand a reviewed corpus first.")
 
+    if use_cuda and (not torch.cuda.is_available() or torch.cuda.device_count() != 1):
+        raise SystemExit("This trainer supports exactly one visible CUDA GPU. Set CUDA_VISIBLE_DEVICES=0; distributed training is not implemented.")
     use_bf16 = use_cuda and native_bf16_supported(torch.cuda)
     use_fp16 = use_cuda and not use_bf16
     print(f"[precision] fp16={use_fp16} | bf16={use_bf16}")
@@ -144,7 +175,7 @@ def main() -> None:
                 bnb_4bit_compute_dtype=torch.bfloat16 if use_bf16 else torch.float16,
                 bnb_4bit_use_double_quant=True,
             )
-            model_kwargs["device_map"] = "auto"
+            model_kwargs["device_map"] = {"": 0}
             model_kwargs["torch_dtype"] = torch.bfloat16 if use_bf16 else torch.float16
         except ImportError as exc:
             raise SystemExit("CUDA training requires 4-bit bitsandbytes; refusing costly full-precision fallback") from exc
@@ -179,7 +210,9 @@ def main() -> None:
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
         logging_steps=1,
-        save_strategy="epoch",
+        save_strategy="steps",
+        save_steps=args.save_steps,
+        save_total_limit=args.save_total_limit,
         use_cpu=(args.device == "cpu"),
         dataloader_pin_memory=False,
         fp16=use_fp16,
@@ -219,6 +252,9 @@ def main() -> None:
             learning_rate=5e-5,
             beta=0.1,
             logging_steps=1,
+            save_strategy="steps",
+            save_steps=args.save_steps,
+            save_total_limit=args.save_total_limit,
             use_cpu=(args.device == "cpu"),
             dataloader_pin_memory=False,
             fp16=use_fp16,

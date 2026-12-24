@@ -377,6 +377,8 @@ def build_datasets(out_dir: Path, profile: str = "stage55") -> dict[str, Any]:
                 "id": sc["id"],
                 "category": sc.get("category", "seed"),
                 "topic_slug": sc.get("topic_slug", sc["id"]),
+                "scenario_family": sc.get("scenario_family", "unannotated"),
+                "annotation_provenance": "synthetic generator; not independent human review",
                 "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}],
                 "user_message": sc["user_message"],
                 "plan": plan.model_dump(mode="json"),
@@ -425,6 +427,10 @@ def build_datasets(out_dir: Path, profile: str = "stage55") -> dict[str, Any]:
         "category_counts": category_counts,
         "target_counts": TARGET_COUNTS if profile == "stage55" else {},
         "verifier_pass_rate": 1.0,
+        "provenance": "generated experimental curriculum",
+        "release_eligible": False,
+        "synthetic_evidence_fixture_count": sum(bool(sc["evidence"].papers) for sc in train_scenarios) if profile == "stage55" else None,
+        "independent_human_review_completed": False,
     }
     (out_dir / "dataset_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest

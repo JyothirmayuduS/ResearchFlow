@@ -13,6 +13,7 @@ from .retrieval_intelligence import EvidencePackage, format_evidence_for_prompt
 from .semantic_planner import ExecutionPlan
 from .technical_reasoning import technical_reasoning_prompt_guidance
 from .reasoning_scope import split_comparison
+from .topic_scope import active_topic_history
 
 UNIVERSAL_SCIENTIFIC_RULES = (
     "SCIENTIFIC & EPISTEMIC INTEGRITY (always apply):\n"
@@ -139,6 +140,9 @@ def build_adaptive_prompts(
 ) -> tuple[str, str]:
     """Return (system_prompt, user_prompt) tailored to the ExecutionPlan."""
     u = plan.understanding
+    history, epoch_seed, _ = active_topic_history(history, user_message)
+    if epoch_seed:
+        raw_idea, project_title, domain_hint = epoch_seed, None, None
     lang_line = (
         f"Respond in the user's language (detected: {u.language}). Keep scientific terms, acronyms, URLs, and DOIs accurate."
         if u.language and u.language != "en"

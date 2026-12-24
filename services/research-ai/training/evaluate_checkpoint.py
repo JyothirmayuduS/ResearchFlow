@@ -227,6 +227,8 @@ def main() -> None:
     p.add_argument("--mode", default="hf", choices=["hf", "deterministic-reference", "replay"])
     p.add_argument("--model", default="Qwen/Qwen2.5-7B-Instruct")
     p.add_argument("--adapter", default="")
+    p.add_argument("--base-revision", default=None)
+    p.add_argument("--adapter-revision", default=None)
     p.add_argument("--replay-report", help="Existing HF evaluation JSON containing raw outputs")
     p.add_argument("--eval-data", required=True)
     p.add_argument("--output", required=True)
@@ -314,20 +316,35 @@ def main() -> None:
         raise SystemExit("--adapter is required when --mode hf")
 
     import torch
-    from peft import PeftModel
+    from peft import PeftConfig, PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
     if not torch.cuda.is_available():
         raise SystemExit("This 7B evaluation requires an allocated CUDA GPU")
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    if torch.cuda.device_count() != 1:
+        raise SystemExit("Expose exactly one GPU with CUDA_VISIBLE_DEVICES=0")
+    from huggingface_hub import HfApi
+    hub = HfApi()
+    base_sha = hub.model_info(args.model, revision=args.base_revision).sha
+    if not re.fullmatch(r"[0-9a-f]{40}", base_sha or ""):
+        raise SystemExit("Base revision could not be pinned")
+    local_adapter = Path(args.adapter).is_dir()
+    adapter_sha = None if local_adapter else hub.model_info(args.adapter, revision=args.adapter_revision).sha
+    if not local_adapter and not re.fullmatch(r"[0-9a-f]{40}", adapter_sha or ""):
+        raise SystemExit("Adapter revision could not be pinned")
+    adapter_digest = hashlib.sha256((Path(args.adapter)/"adapter_model.safetensors").read_bytes()).hexdigest() if local_adapter else None
+    adapter_config = PeftConfig.from_pretrained(args.adapter, **({"revision": adapter_sha} if adapter_sha else {}))
+    if adapter_config.base_model_name_or_path != args.model:
+        raise SystemExit("Adapter declares a different base model")
+    tokenizer = AutoTokenizer.from_pretrained(args.model, revision=base_sha, trust_remote_code=False)
     quant = BitsAndBytesConfig(
         load_in_4bit=True,
         bnb_4bit_quant_type="nf4",
         bnb_4bit_compute_dtype=torch.float16,
         bnb_4bit_use_double_quant=True,
     )
-    base = AutoModelForCausalLM.from_pretrained(args.model, quantization_config=quant, device_map="auto")
-    model = PeftModel.from_pretrained(base, args.adapter).eval()
+    base = AutoModelForCausalLM.from_pretrained(args.model, revision=base_sha, trust_remote_code=False, quantization_config=quant, device_map={"": 0})
+    model = PeftModel.from_pretrained(base, args.adapter, **({"revision": adapter_sha} if adapter_sha else {})).eval()
 
     def generate(case: dict[str, Any]) -> dict[str, Any]:
         inputs = tokenizer.apply_chat_template(
@@ -381,6 +398,10 @@ def main() -> None:
         "dataset_sha256": dataset_sha256,
         "model": args.model,
         "adapter": args.adapter,
+        "base_revision": base_sha,
+        "adapter_revision": adapter_sha,
+        "local_adapter_weights_sha256": adapter_digest,
+        "max_new_tokens": args.max_new_tokens,
         "cases": len(results),
         "targets": RELEASE_TARGETS,
         "metrics": metrics,

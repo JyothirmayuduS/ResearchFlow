@@ -2963,7 +2963,12 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         for m in req.messages
         if (m.content or "").strip()
     ]
-    history_dicts = full_history_dicts[-12:]
+    from .topic_scope import active_topic_history
+    active_history, epoch_seed, _ = active_topic_history(full_history_dicts, req.user_message)
+    history_dicts = active_history[-12:]
+    active_idea = epoch_seed or req.raw_idea or ""
+    active_domain = None if epoch_seed else req.domain
+    active_title = None if epoch_seed else req.project_title
     conv_memory = build_conversation_memory(
         full_history_dicts, req.user_message, recent_window=12
     )
@@ -2989,10 +2994,10 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
     det_plan = build_deterministic_plan(
         req.user_message,
-        raw_idea=req.raw_idea or "",
-        history=history_dicts,
-        domain_hint=req.domain,
-        project_title=req.project_title,
+        raw_idea=active_idea,
+        history=full_history_dicts,
+        domain_hint=active_domain,
+        project_title=active_title,
         resolved_entities=resolved_ent_labels,
         resolved_operation=resolved_op,
     )
@@ -3021,10 +3026,10 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     plan = (
         plan_request(
             user_message=req.user_message,
-            raw_idea=req.raw_idea or "",
-            history=history_dicts,
-            domain_hint=req.domain,
-            project_title=req.project_title,
+            raw_idea=active_idea,
+            history=full_history_dicts,
+            domain_hint=active_domain,
+            project_title=active_title,
             resolved_entities=resolved_ent_labels,
             resolved_operation=resolved_op,
             llm_call=planner_llm,
@@ -3057,7 +3062,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     remember_intent(compat_intent)
 
     # 2. Universal retrieval intelligence (ONLY when ExecutionPlan warrants it).
-    from .dataset_intelligence import format_datasets_for_prompt, retrieve_dataset_records
+    from .dataset_intelligence import (format_datasets_for_prompt, retrieve_dataset_records,
+        render_catalog_records, scrub_unconfirmed_dataset_links)
 
     evidence = _retrieve_evidence_for_plan(plan)
     legacy_papers = _evidence_to_legacy_papers(evidence) if (plan.include_literature_table and evidence.papers) else []
@@ -3068,18 +3074,25 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     )
 
     dataset_block = ""
+    ds_pkg = None
     if plan.include_dataset_sources and plan.understanding.domain_specified and ai_mode() == "live":
         ds_pkg = retrieve_dataset_records(plan)
         dataset_block = format_datasets_for_prompt(ds_pkg)
+        # The universal pipeline renders actual records (or an honest empty
+        # result), not the legacy seven-portal filler section.
+        if ds_pkg.retrieval_executed:
+            compat_intent = compat_intent.model_copy(update={
+                "requested_sections":[s for s in compat_intent.requested_sections if s != "datasets"]
+            })
 
     # 3. Adaptive prompt synthesis (no forced domain checklists or rigid templates).
     sys_prompt, usr_prompt = build_adaptive_prompts(
         plan=plan,
         evidence=evidence,
         user_message=req.user_message,
-        raw_idea=req.raw_idea or "",
-        project_title=req.project_title,
-        domain_hint=req.domain,
+        raw_idea=active_idea,
+        project_title=active_title,
+        domain_hint=active_domain,
         history=history_dicts,
         dataset_block=dataset_block,
         memory_block=memory_block,
@@ -3220,10 +3233,18 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
                  memory_block + "\nRECENT MESSAGES:\n" + json.dumps(history_dicts, ensure_ascii=False)),
     )
     verified_reply = _normalize_student_markdown(verified_reply)
+    omitted_dataset_links = 0
+    if ds_pkg is not None and ds_pkg.retrieval_executed:
+        verified_reply, omitted_dataset_links = scrub_unconfirmed_dataset_links(verified_reply, ds_pkg)
+        catalog = render_catalog_records(ds_pkg)
+        if catalog:
+            verified_reply = (verified_reply + "\n\n" + catalog).strip()
 
     # Preserve verified evidence DOIs only (never invent evidence_refs).
     warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
     review_warnings = []
+    if omitted_dataset_links:
+        review_warnings.append("Unconfirmed dataset record links were omitted; inspect the returned catalog metadata.")
     if not v_report.passed:
         review_warnings.append("The final answer has not passed all applicable integrity checks; verify before relying on it.")
     if v_report.model_review_status == "unavailable":

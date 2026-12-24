@@ -96,6 +96,11 @@ def main() -> None:
     parser.add_argument("--push-to-hub", default="", help="Optional HF repo id (e.g. user/researchflow-qwen)")
     parser.add_argument("--preflight-only", action="store_true", help="Validate token lengths without loading model weights")
     parser.add_argument("--smoke-test", action="store_true", help="Explicitly permit small seed runs; never upload a smoke adapter")
+    parser.add_argument("--prior-sft")
+    parser.add_argument("--prior-dpo")
+    parser.add_argument("--fresh-base-run", action="store_true")
+    parser.add_argument("--base-revision", help="Immutable base model commit SHA")
+    parser.add_argument("--confirm-reviewed-training", action="store_true")
     args = parser.parse_args()
     if args.save_steps < 1 or args.save_total_limit < 1:
         parser.error("Checkpoint interval and retention must be positive")
@@ -108,6 +113,15 @@ def main() -> None:
         if not args.smoke_test:
             try:
                 require_reviewed_dataset(args.sft_data, expected_file="sft_train.jsonl")
+                from training.candidate_readiness import verify_readiness
+                import re
+                if not args.confirm_reviewed_training or not re.fullmatch(r"[0-9a-f]{40}", args.base_revision or ""):
+                    raise ValueError("Candidate requires explicit training confirmation and pinned --base-revision")
+                if Path(args.output_dir).exists() and any(Path(args.output_dir).iterdir()):
+                    raise ValueError("Candidate output directory must be empty")
+                readiness = verify_readiness(args.sft_data, prior_sft=args.prior_sft,
+                    prior_dpo=args.prior_dpo, fresh_base=args.fresh_base_run)
+                print("[candidate readiness]", readiness)
                 if args.run_dpo:
                     if Path(args.sft_data).resolve().parent != Path(args.dpo_data).resolve().parent:
                         raise ValueError("SFT and DPO must come from the same reviewed package")
@@ -159,7 +173,7 @@ def main() -> None:
 
     print(f"[train] model={model_id} | cuda={use_cuda} | mps={use_mps} | device={args.device}")
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=False, **({"revision": args.base_revision} if args.base_revision else {}))
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -181,7 +195,9 @@ def main() -> None:
     use_bf16 = use_cuda and native_bf16_supported(torch.cuda)
     use_fp16 = use_cuda and not use_bf16
     print(f"[precision] fp16={use_fp16} | bf16={use_bf16}")
-    model_kwargs: dict = {"trust_remote_code": True}
+    model_kwargs: dict = {"trust_remote_code": False}
+    if args.base_revision:
+        model_kwargs["revision"] = args.base_revision
     if use_cuda:
         try:
             from transformers import BitsAndBytesConfig

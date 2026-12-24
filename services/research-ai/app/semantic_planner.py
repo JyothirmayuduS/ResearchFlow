@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from .research_intent import ResearchIntent, parse_research_intent
 from .reasoning_scope import direct_diagnostic
+from .topic_scope import TOPIC_RESET, active_topic_history
 
 UniversalMode = Literal["on", "shadow", "off"]
 ResponseMode = Literal[
@@ -327,13 +328,7 @@ _CORRECTION_RE = re.compile(
     re.I,
 )
 
-_TOPIC_CHANGE_RE = re.compile(
-    r"\b(?:switch|change|move|pivot)\s+(?:my |the )?(?:research |project )?topic\s+to\b"
-    r"|\bnew (?:research |project )?topic\s*:"
-    r"|\bforget (?:the |my )?(?:previous|old|earlier) (?:topic|project|idea)\b"
-    r"|\bcompletely different (?:topic|idea|project)\b",
-    re.I,
-)
+_TOPIC_CHANGE_RE = TOPIC_RESET
 
 _NON_EN_SCRIPT_RE = (
     ("te", re.compile(r"[\u0C00-\u0C7F]")),
@@ -708,13 +703,19 @@ def build_deterministic_plan(
     """Domain-free fallback & fixture planner. Never fabricates domains or searches filler."""
     msg = (user_message or "").strip()
     idea = (raw_idea or "").strip()
-    hist_list = list(history or [])
+    all_history = list(history or [])
+    hist_list, epoch_seed, changed_now = active_topic_history(all_history, msg)
+    # Constraints retain their existing explicit full-conversation semantics;
+    # topic entities, candidate lists and domain hints are scoped to the epoch.
     user_hist = [
         str(m.get("content") or "").strip()
-        for m in hist_list
+        for m in all_history
         if m.get("role") == "user" and str(m.get("content") or "").strip()
     ]
     has_prior_turns = len(hist_list) > 0
+    if epoch_seed:
+        idea = epoch_seed
+        domain_hint = None
     lang = detect_language(msg or idea)
 
     # Pure greeting / social acknowledgment — minimal conversational plan.
@@ -754,9 +755,7 @@ def build_deterministic_plan(
         domain_hint=domain_hint,
     )
 
-    is_topic_change = bool(_TOPIC_CHANGE_RE.search(msg)) or any(
-        _TOPIC_CHANGE_RE.search(h) for h in user_hist[-2:]
-    )
+    is_topic_change = changed_now
     is_correction = bool(_CORRECTION_RE.search(msg))
     is_follow_up = has_prior_turns and not is_topic_change and (
         bool(_FOLLOWUP_RE.search(msg)) or len(msg.split()) <= 18
@@ -787,6 +786,8 @@ def build_deterministic_plan(
                 if _TOPIC_CHANGE_RE.search(h):
                     active_topic_text = f"{h} {msg}"
                     break
+    elif epoch_seed:
+        active_topic_text = f"{epoch_seed} {msg}"
     elif idea and idea != msg and not (has_prior_turns and is_correction):
         # Use cleaned problem statement from intent (which already respects topic resets).
         active_topic_text = f"{intent.problem_statement} {msg}"
@@ -1482,7 +1483,10 @@ def plan_request(
 
     # Preserve enough of the most recent assistant message so multi-option
     # brainstorming sets (e.g. 4 candidate ideas) are never truncated mid-list.
-    recent_msgs = list(history or [])[-10:]
+    scoped, epoch_seed, _ = active_topic_history(history, user_message)
+    if epoch_seed:
+        raw_idea, project_title, domain_hint = epoch_seed, None, None
+    recent_msgs = scoped[-10:]
     hist_lines: list[str] = []
     for idx, m in enumerate(recent_msgs):
         role = (m.get("role") or "user").upper()

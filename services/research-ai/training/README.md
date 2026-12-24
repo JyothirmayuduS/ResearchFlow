@@ -8,7 +8,11 @@ This directory provides a complete, reproducible **SFT + DPO LoRA/QLoRA** pipeli
 - **Google Colab Free T4 (16 GB VRAM) / Kaggle GPU (recommended):** Trains `Qwen/Qwen2.5-7B-Instruct` or `Qwen/Qwen2.5-3B-Instruct` in 4-bit QLoRA.
 - **8 GB Apple M1 Mac:** Cannot fit a 7B model in memory for fine-tuning; use `Qwen/Qwen2.5-0.5B-Instruct` for local smoke tests.
 
-## Step 1 — Generate Verified SFT & DPO Datasets (Zero Dependencies)
+## Step 1 — Build datasets (CPU only)
+
+**For candidate training:** use the [Stage 5.5.1 C reviewed curriculum compiler](STAGE551_C_CURRICULUM.md). It reproduces a source-bound, reviewed package with leakage and diversity gates. The included pilot is development-only and cannot authorize training.
+
+The legacy command below generates experimental seed/Stage 5.5 fixtures, not verified literature.
 Every `chosen` target is checked by `app.response_verifier.run_deterministic_checks()` before writing:
 
 ```bash
@@ -47,7 +51,7 @@ truncate the assistant target. Evaluate on independent, held-out research topics
 and compare JSON validity, factual grounding, and task quality with the base model
 before publishing or integrating an adapter.
 
-Automatic uploading is disabled: the smoke checkpoint must not replace the production model. Candidate training requires a separately declared independently reviewed, fixture-free dataset manifest and at least 500 SFT and (if enabled) 250 DPO examples. A manifest declaration is not proof of review. These are provisional engineering minimums, not evidence of sufficient generalization. Evaluate the full checkpoint:
+Automatic uploading is disabled: the smoke checkpoint must not replace the production model. Candidate training requires the Stage 5.5.1 C content-bound package, recompilation of the exact SFT/DPO/evaluation exports and complete independent human review declarations, including the provisional diversity and minimum-count gates in STAGE551_C_CURRICULUM.md. A manifest flag alone cannot authorize candidate training. Review declarations are not proof of identity or sufficient generalization. Evaluate the full checkpoint:
 
 ```bash
 python training/evaluate_checkpoint.py --model Qwen/Qwen2.5-7B-Instruct \

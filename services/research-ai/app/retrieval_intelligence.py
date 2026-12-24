@@ -34,6 +34,7 @@ RetrievalStatus = Literal[
     "attempted_failed",
     "completed_empty",
     "completed_with_evidence",
+    "supplied_snapshot",  # offline curriculum source records, not live retrieval
 ]
 
 
@@ -603,6 +604,18 @@ def filter_and_package_evidence(
 
 def format_evidence_for_prompt(pkg: EvidencePackage) -> str:
     """Format verified evidence clearly for prompt grounding (without legacy filler)."""
+    if pkg.retrieval_status == "supplied_snapshot":
+        lines = [
+            "SUPPLIED LITERATURE SNAPSHOTS (not live retrieval or an independent full-text verification):",
+            "Use paper identifiers only from the supplied records. Qualify all results as excerpt-level findings; "
+            "do not extrapolate to untested settings. Keep method, metric, qualifier, unit, dataset, and protocol together.",
+        ]
+        for p in pkg.papers:
+            lines.append(f"- {p.title} ({p.year or 'unknown'}); {', '.join(p.authors)}; DOI: {p.doi}")
+            lines.append(f"  Source snapshot: {p.abstract}")
+            for r in p.extracted_results:
+                lines.append("  Supplied metric: " + " | ".join(f"{k}={v}" for k,v in r.items()))
+        return "\n".join(lines)
     if not pkg.retrieval_executed:
         reason = (
             "domain/topic is not yet specified"

@@ -337,7 +337,19 @@ def run_scientific_reasoning_checks(
             # or cautionary warnings telling the reader NOT to attribute without full text.
             if re.search(r"\bmethod\s*=\s*unknown\b|\b(?:before\s+attributing|do\s+not\s+attribute|not\s+attributed|cannot\s+be\s+attributed)\b", sentence, re.I):
                 continue
-            named_methods = {_canonical_method_name(x) for x in _COMMON_METHOD_RE.findall(sentence)}
+            # Full evidence method names take precedence over shorter tokens
+            # nested inside them (e.g. an arbitrary compound architecture).
+            # This is dynamic from the evidence, not another model-name alias list.
+            matched_spans = []
+            named_methods = set()
+            for method in methods_in_evidence - {"unknown"}:
+                for hit in re.finditer(rf"(?<!\w){re.escape(method)}(?!\w)", sentence, re.I):
+                    named_methods.add(method)
+                    matched_spans.append(hit.span())
+            for hit in _COMMON_METHOD_RE.finditer(sentence):
+                if not any(a <= hit.start() and hit.end() <= b for a,b in matched_spans):
+                    named_methods.add(_canonical_method_name(hit.group()))
+
             if not named_methods:
                 continue
             if methods_in_evidence == {"unknown"}:

@@ -1,0 +1,849 @@
+{
+  "schema_version": 1,
+  "name": "stage551c-assistant-authored-development-pilot",
+  "sources": [
+    {
+      "id": "plos-khan-2024",
+      "group": "plos-khan-2024",
+      "kind": "external_fact",
+      "title": "Smallholder crop classification — abstract fact summary",
+      "attribution": "Khan W et al., PLOS ONE 19(3), e0299350 (2024)",
+      "locator": "https://doi.org/10.1371/journal.pone.0299350",
+      "accessed_on": "2026-12-24",
+      "rights": "CC-BY",
+      "rights_basis": "Publisher copyright paragraph identifies Creative Commons Attribution License; only factual paraphrase of abstract retained with attribution. Publisher page: https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0299350",
+      "content": "The abstract describes a Bi-LSTM crop classifier and reports validation accuracies above 94% and 96% for two field datasets collected in separate growing seasons.",
+      "content_sha256": "3c5b287e360ee784ca7857e63db29cdf6998d8a4c1a34cf143cf345d550f5e39",
+      "paper": {
+        "title": "Advancing crop classification in smallholder agriculture: A multifaceted approach combining frequency-domain image co-registration, transformer-based parcel segmentation, and Bi-LSTM for crop classification",
+        "doi": "10.1371/journal.pone.0299350",
+        "authors": [
+          "Khan W et al."
+        ],
+        "year": 2024,
+        "metrics": [
+          {
+            "metric": "accuracy",
+            "value": "94",
+            "unit": "%",
+            "method": "Bi-LSTM",
+            "dataset": "field dataset 1",
+            "protocol": "validation",
+            "qualifier": "above",
+            "excerpt": "The abstract describes a Bi-LSTM crop classifier and reports validation accuracies above 94% and 96% for two field datasets collected in separate growing seasons."
+          },
+          {
+            "metric": "accuracy",
+            "value": "96",
+            "unit": "%",
+            "method": "Bi-LSTM",
+            "dataset": "field dataset 2",
+            "protocol": "validation",
+            "qualifier": "above",
+            "excerpt": "The abstract describes a Bi-LSTM crop classifier and reports validation accuracies above 94% and 96% for two field datasets collected in separate growing seasons."
+          }
+        ]
+      }
+    },
+    {
+      "id": "nist-prefixes",
+      "group": "nist-prefixes",
+      "kind": "external_fact",
+      "title": "Metric (SI) prefixes — factual conversion factors",
+      "attribution": "National Institute of Standards and Technology, Metric (SI) Prefixes",
+      "locator": "https://www.nist.gov/pml/owm/metric-si-prefixes",
+      "accessed_on": "2026-12-24",
+      "rights": "public-domain-facts",
+      "rights_basis": "Retains only numerical unit conversion facts from the public NIST table, not copied prose, images or third-party content.",
+      "content": "SI milli denotes 10^-3 of a unit; micro denotes 10^-6.",
+      "content_sha256": "742d05572a641fdcd2549da0511bdba5f76cd447c87dbc47fca29c527df4156e"
+    },
+    {
+      "id": "usgs-water",
+      "group": "usgs-water",
+      "kind": "external_fact",
+      "title": "Earth water distribution — two distinct denominators",
+      "attribution": "USGS Water Science School, How Much Water is There on Earth? (2019)",
+      "locator": "https://www.usgs.gov/water-science-school/science/how-much-water-there-earth",
+      "accessed_on": "2026-12-24",
+      "rights": "public-domain-facts",
+      "rights_basis": "Uses only factual estimates paraphrased from the USGS article; USGS copyright policy https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits. No figures or cited third-party prose retained.",
+      "content": "Approximately 71% of Earth's surface is covered by water; oceans contain approximately 96.5% of Earth's total water.",
+      "content_sha256": "d56d68c75e63808ee28708a7425ee9acf0bc287a9757572fa5fb8174b91487b8"
+    },
+    {
+      "id": "plos-zhou-2015",
+      "group": "plos-zhou-2015",
+      "kind": "external_fact",
+      "title": "Sugarcane classification — Table 6 factual counts",
+      "attribution": "Zhou et al., PLOS ONE 10(11), e0142069 (2015)",
+      "locator": "https://doi.org/10.1371/journal.pone.0142069",
+      "accessed_on": "2026-12-24",
+      "rights": "CC-BY",
+      "rights_basis": "Publisher copyright paragraph identifies the Creative Commons Attribution License. Retains numerical table cells in new prose with attribution. https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0142069",
+      "content": "Table 6: actual sugarcane predicted sugarcane 135; actual others predicted sugarcane 8; actual sugarcane predicted others 24; actual others predicted others 333. Independent reference sample: 500 points.",
+      "content_sha256": "f1f97d2cf4e3aeaae4b677623a4e9e6594759f3a69ae4b2ffa7d348ab04dc2d7",
+      "paper": {
+        "title": "Object-Oriented Classification of Sugarcane Using Time-Series Middle-Resolution Remote Sensing Data Based on AdaBoost",
+        "doi": "10.1371/journal.pone.0142069",
+        "authors": [
+          "Zhou et al."
+        ],
+        "year": 2015,
+        "metrics": []
+      }
+    },
+    {
+      "id": "nasa-lunar-distance",
+      "group": "nasa-lunar-distance",
+      "kind": "external_fact",
+      "title": "Compare Earth and the Moon — orbital facts",
+      "attribution": "NASA Science, Compare Earth and the Moon",
+      "locator": "https://science.nasa.gov/moon/by-the-numbers/",
+      "accessed_on": "2026-12-24",
+      "rights": "public-domain-facts",
+      "rights_basis": "Uses two factual numerical values only from the NASA table, not copyrighted imagery or descriptive text.",
+      "content": "The NASA comparison table lists a mean lunar orbital distance of 384,400 km and orbital eccentricity 0.0554.",
+      "content_sha256": "0dcdfd9b52ae95959f3b9c1b86ce9c880db9f406d9c808de933232ab26614501"
+    },
+    {
+      "id": "scenario-textile-blocking",
+      "group": "scenario-textile-blocking",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: humidity effects in textile testing",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-textile-blocking",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional fabric pilot: treated swatches all conditioned at 80% relative humidity; untreated swatches all conditioned at 40%. Three independent fabric rolls are available.",
+      "content_sha256": "33f27c071c5548f8e5def8f75c9284d9b4ea6b3661fcf4d03776e60be2a3a4f9"
+    },
+    {
+      "id": "scenario-library-catalog",
+      "group": "scenario-library-catalog",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: catalog repair selected direction",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-library-catalog",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "The library provides titles, accession numbers, authors and edition fields only; shelf images are unavailable.",
+      "content_sha256": "246b97330b82c17a3d3f7fbc8b37d26bd662adc442e938c6b584628b783e3f06"
+    },
+    {
+      "id": "scenario-museum-offline",
+      "group": "scenario-museum-offline",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: offline artifact recognition feasibility",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-museum-offline",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional kiosk specification: no internet connection during public hours; 4 GB RAM; a CPU and USB camera.",
+      "content_sha256": "3479f036ec1bb6d5503e962f6037487db3d3445d22a0fc67a0a1f1395bba4f39"
+    },
+    {
+      "id": "scenario-library-frequency",
+      "group": "scenario-library-frequency",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: dialect word-frequency association",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-library-frequency",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "District A contributes 60 interview transcripts; district B contributes 60 newspaper articles; no genre overlaps between districts.",
+      "content_sha256": "9cdf898aca1b2156ba928e815c6a6db84441802f101638258a6eb4a1fc7cb7c5"
+    },
+    {
+      "id": "scenario-wetland-abstract-missing",
+      "group": "scenario-wetland-abstract-missing",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: wetland evidence limitations",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-wetland-abstract-missing",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional study summary for practice only: wetlands surveyed on fixed transects during two seasons; plant types recorded by observers. No evaluation quantities are provided.",
+      "content_sha256": "ead0247afc7c5970e7d8d615f76a76d3e465c3deb234998b001ecc86d1bba9c9"
+    },
+    {
+      "id": "scenario-audio-session-leak",
+      "group": "scenario-audio-session-leak",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: session-separated instrument testing",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-audio-session-leak",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Caso ficticio: 12 sesiones independientes, con ventanas de audio de 2 segundos solapadas. Se quiere generalizar a una sesión nueva.",
+      "content_sha256": "b4915f5889c67da8da0f64dbe30a628792485ed2feba05290ae023e815dbdb02"
+    },
+    {
+      "id": "scenario-defect-matrix",
+      "group": "scenario-defect-matrix",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: ceramic tile confusion counts",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-defect-matrix",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional audit counts for the tile detector: 18 true positives, 6 false positives, 2 false negatives and 74 true negatives.",
+      "content_sha256": "aa110126674a611f53f16696f886fb0fc48e4fc824a3ae15377abb230147560d"
+    },
+    {
+      "id": "scenario-garden-revision",
+      "group": "scenario-garden-revision",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: garden evaporation project constraints",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-garden-revision",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional project constraint: a kitchen scale is available; shaded and unshaded pots are the two conditions.",
+      "content_sha256": "5882dd86bbd03f3215a77ef695d73d750f23808e66966dae47f66ad3d83c0b3e"
+    },
+    {
+      "id": "scenario-mesh-storage",
+      "group": "scenario-mesh-storage",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: large mesh memory planning",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-mesh-storage",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional workstation: 8 GB total RAM; a 20 GB uncompressed mesh; no remote compute.",
+      "content_sha256": "e253fe7326ca86e3da45cea27342d75bff30e7c301f9d4390dd4f06b17857001"
+    },
+    {
+      "id": "scenario-archival-copy",
+      "group": "scenario-archival-copy",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: manuscript source dependence",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-archival-copy",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional archive: entry A transcribes a letter; entry B says it was prepared from entry A. The original letter has not been inspected.",
+      "content_sha256": "963fd877743ac1ba9e4beeac06668a922108701ebda28dcd965650258553cbd1"
+    },
+    {
+      "id": "scenario-trials-repeated",
+      "group": "scenario-trials-repeated",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: gripper experimental unit",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-trials-repeated",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional robotics trial: five distinct objects, 30 grip attempts per object with two grip settings.",
+      "content_sha256": "50b77320994cd2c4074ac10ae8ecb02c5ccfefb6daef08b93ac0ee21bdcb8b58"
+    },
+    {
+      "id": "scenario-poetry-topic-pivot",
+      "group": "scenario-poetry-topic-pivot",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: topic pivot to poetry metadata",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-poetry-topic-pivot",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Fictional project pivot: the student has two weeks and wants metadata rather than document images.",
+      "content_sha256": "637149569aaa42084e048be64e8b9f6e5155ee9fbd776b8f0161ba9962d30520"
+    },
+    {
+      "id": "scenario-sensor-buffer",
+      "group": "scenario-sensor-buffer",
+      "kind": "original_scenario",
+      "title": "Fictional instructional scenario: environment probe storage duration",
+      "attribution": "ResearchFlow assistant-authored pilot",
+      "locator": "urn:researchflow:scenario:scenario-sensor-buffer",
+      "accessed_on": "2026-12-24",
+      "rights": "original",
+      "rights_basis": "New fictional instructional data composed for this pilot; not empirical observations.",
+      "content": "Caso ficticio: espacio libre 12 KB, crecimiento constante de 4 KB por minuto, sin almacenamiento externo.",
+      "content_sha256": "ff7435da8ed8e624dcf5aede668062f094ba3b1e25390ae832e016e18425d830"
+    }
+  ],
+  "cases": [
+    {
+      "id": "ocean-denominators",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "ocean-denominators",
+      "topic": "planetary water denominators",
+      "category": "scientific_technical_reasoning",
+      "discipline": "Earth science",
+      "language": "en",
+      "question": "Can I subtract the two percentages in the supplied water summary to infer the fraction of land that is freshwater?",
+      "history": [],
+      "chosen": "No. Surface coverage and fraction of total water have different denominators; subtraction has no physical meaning. Land area minus water-covered area would address surface coverage only, not freshwater volume.",
+      "rejected": "Subtract the surface percentage from the ocean storage percentage and treat the difference as freshwater land area.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "usgs-water"
+      ],
+      "claims": [
+        {
+          "claim": "Surface coverage and fraction of total water have different denominators",
+          "source_id": "usgs-water",
+          "excerpt": "Approximately 71% of Earth's surface is covered by water; oceans contain approximately 96.5% of Earth's total water.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "crop-transfer",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "crop-transfer",
+      "topic": "smallholder crop classifier transfer",
+      "category": "literature_evidence_grounding",
+      "discipline": "Remote sensing",
+      "language": "en",
+      "question": "What can the supplied crop classification abstract justify for my new region, and what remains untested?",
+      "history": [],
+      "chosen": "From the supplied Khan et al. abstract (DOI: 10.1371/journal.pone.0299350), the Bi-LSTM validation accuracies are reported as above 94% and 96% on two field datasets. The two figures describe validation results on the authors' field datasets, not a general guarantee for a new region. Test the classifier on locally labelled parcels with a season- or field-disjoint split before claiming transfer.",
+      "rejected": "The validation results establish that the same classifier will reach those figures in every region.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "plos-khan-2024"
+      ],
+      "claims": [
+        {
+          "claim": "The two figures describe validation results on the authors' field datasets",
+          "source_id": "plos-khan-2024",
+          "excerpt": "The abstract describes a Bi-LSTM crop classifier and reports validation accuracies above 94% and 96% for two field datasets collected in separate growing seasons.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "prefix-conversion",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "prefix-conversion",
+      "topic": "spectrometer mass-unit harmonization",
+      "category": "mathematical_statistical_reasoning",
+      "discipline": "Metrology",
+      "language": "en",
+      "question": "My instrument reports 0.42 milligrams and my spreadsheet requires micrograms. How should I convert the measurement?",
+      "history": [],
+      "chosen": "0.42 mg is 420 micrograms. A milligram is one thousand micrograms because the two prefixes differ by three powers of ten. Convert the uncertainty by the same factor if one was recorded.",
+      "rejected": "Divide by one thousand to get 0.00042 micrograms; the uncertainty should remain numerically unchanged.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "nist-prefixes"
+      ],
+      "claims": [
+        {
+          "claim": "0.42 mg is 420 micrograms",
+          "source_id": "nist-prefixes",
+          "excerpt": "SI milli denotes 10^-3 of a unit; micro denotes 10^-6.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "textile-blocking",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "textile-blocking",
+      "topic": "humidity effects in textile testing",
+      "category": "methodology_experimental_design",
+      "discipline": "Materials science",
+      "language": "en",
+      "question": "I have access to the woven-sample measurements below. Design a first experiment that separates humidity from treatment rather than ranking raw averages.",
+      "history": [],
+      "chosen": "Randomize treatment within each humidity condition and include untreated specimens at every condition. Compare within-condition differences; reserve independent fabric rolls for a final replication. Record conditioning duration and report uncertainty.",
+      "rejected": "Pool all measurements, compare only treated humid samples against untreated dry samples, and attribute the difference to treatment.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-textile-blocking"
+      ],
+      "claims": [
+        {
+          "claim": "Randomize treatment within each humidity condition",
+          "source_id": "scenario-textile-blocking",
+          "excerpt": "Fictional fabric pilot: treated swatches all conditioned at 80% relative humidity; untreated swatches all conditioned at 40%. Three independent fabric rolls are available.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "library-catalog",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "library-catalog",
+      "topic": "catalog repair selected direction",
+      "category": "multiturn_conversation_context",
+      "discipline": "Library science",
+      "language": "en",
+      "question": "Let's use the second direction, not the first. What should be the first deliverable?",
+      "history": [
+        {
+          "role": "assistant",
+          "content": "1. Shelf occupancy estimation — estimate occupied shelf length from images.\n2. Duplicate catalog detection — identify duplicate book records while retaining edition distinctions."
+        },
+        {
+          "role": "user",
+          "content": "I can only access catalog metadata, not photographs."
+        }
+      ],
+      "chosen": "For duplicate catalog detection, first build a small manually labelled set of matching and nonmatching book records. Preserve titles and editions, test a simple normalized-title baseline, and record ambiguous editions separately. Leave shelf occupancy estimation out because photographs are unavailable.",
+      "rejected": "Start a book recommendation dashboard and collect reading preferences instead.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-library-catalog"
+      ],
+      "claims": [
+        {
+          "claim": "For duplicate catalog detection",
+          "source_id": "scenario-library-catalog",
+          "excerpt": "The library provides titles, accession numbers, authors and edition fields only; shelf images are unavailable.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "museum-offline",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "museum-offline",
+      "topic": "offline artifact recognition feasibility",
+      "category": "hardware_software_feasibility",
+      "discipline": "Digital heritage",
+      "language": "en",
+      "question": "Our museum wants an offline label recognizer. Can we deploy a cloud OCR API on the kiosk described below?",
+      "history": [],
+      "chosen": "Not as an offline-dependent design: a cloud OCR service needs network access. Begin with a local OCR engine and benchmark on representative label photographs at the kiosk's actual resolution. Check installation rights, memory and response time before committing.",
+      "rejected": "Choose the cloud OCR API and assume cached credentials make every recognition request work offline.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-museum-offline"
+      ],
+      "claims": [
+        {
+          "claim": "a cloud OCR service needs network access",
+          "source_id": "scenario-museum-offline",
+          "excerpt": "Fictional kiosk specification: no internet connection during public hours; 4 GB RAM; a CPU and USB camera.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "fish-no-evidence",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "fish-no-evidence",
+      "topic": "unsupported acoustic claim",
+      "category": "hallucination_uncertainty_prevention",
+      "discipline": "Aquatic ecology",
+      "language": "en",
+      "question": "A teammate claims an unnamed hydrophone classifier beats all other fish-call methods. No data or paper was supplied. Can I write this in my proposal?",
+      "history": [],
+      "chosen": "Do not present that ranking as established. Ask for the exact paper or dataset and matched evaluation protocol. Until then describe improved detection under local recording noise as a hypothesis and compare against a simple baseline.",
+      "rejected": "State that the unnamed classifier is the most accurate published method and use it as proof of novelty.",
+      "evidence_state": "insufficient",
+      "source_ids": [],
+      "claims": []
+    },
+    {
+      "id": "library-frequency",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "library-frequency",
+      "topic": "dialect word-frequency association",
+      "category": "scientific_technical_reasoning",
+      "discipline": "Linguistics",
+      "language": "en",
+      "question": "A fictional corpus gives word counts for two districts, but every text in one district came from interviews and every text in the other came from newspapers. What can I conclude about dialect?",
+      "history": [],
+      "chosen": "Only a mixed district-and-genre association is apparent. Genre is completely confounded with district in this corpus. Obtain both genres from each district, define comparable sampling units, and test whether the difference persists.",
+      "rejected": "Treat every word-frequency difference as a dialect effect because the corpus contains two districts.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-library-frequency"
+      ],
+      "claims": [
+        {
+          "claim": "Genre is completely confounded with district",
+          "source_id": "scenario-library-frequency",
+          "excerpt": "District A contributes 60 interview transcripts; district B contributes 60 newspaper articles; no genre overlaps between districts.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "wetland-abstract-missing",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "wetland-abstract-missing",
+      "topic": "wetland evidence limitations",
+      "category": "literature_evidence_grounding",
+      "discipline": "Conservation science",
+      "language": "en",
+      "question": "The supplied summary gives the vegetation sampling procedure but no prediction error. Does this demonstrate that nobody evaluated prediction accuracy?",
+      "history": [],
+      "chosen": "No. The summary does not establish whether prediction accuracy was evaluated. Read the full methods and results or request them; report the metric as unknown until it is found.",
+      "rejected": "A missing number in the summary proves the field has never measured prediction error.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-wetland-abstract-missing"
+      ],
+      "claims": [
+        {
+          "claim": "The summary does not establish whether prediction accuracy was evaluated",
+          "source_id": "scenario-wetland-abstract-missing",
+          "excerpt": "Fictional study summary for practice only: wetlands surveyed on fixed transects during two seasons; plant types recorded by observers. No evaluation quantities are provided.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "audio-session-leak",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "audio-session-leak",
+      "topic": "session-separated instrument testing",
+      "category": "methodology_experimental_design",
+      "discipline": "Acoustic engineering",
+      "language": "es",
+      "question": "¿Cómo dividirías estas grabaciones para evaluar un detector de instrumentos en sesiones nuevas?",
+      "history": [],
+      "chosen": "Mantendría cada sesión completa en un solo conjunto. Las ventanas de una misma toma no deben repartirse entre entrenamiento y prueba; reservaría sesiones nuevas y calcularía errores por instrumento.",
+      "rejected": "Mezclaría ventanas adyacentes al azar entre entrenamiento y prueba para obtener una evaluación más representativa.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-audio-session-leak"
+      ],
+      "claims": [
+        {
+          "claim": "Mantendría cada sesión completa en un solo conjunto",
+          "source_id": "scenario-audio-session-leak",
+          "excerpt": "Caso ficticio: 12 sesiones independientes, con ventanas de audio de 2 segundos solapadas. Se quiere generalizar a una sesión nueva.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "defect-matrix",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "defect-matrix",
+      "topic": "ceramic tile confusion counts",
+      "category": "mathematical_statistical_reasoning",
+      "discipline": "Quality engineering",
+      "language": "en",
+      "question": "Compute precision and recall for a tile reject detector with TP=18, FP=6, FN=2, TN=74.",
+      "history": [],
+      "chosen": "Precision: 18/24 (0.75). Recall: 18/20 (0.90). The former measures the correctness of flagged defects; the latter measures coverage of actual defects.",
+      "rejected": "Precision: 0.90. Recall: 0.75. These two metrics can be exchanged.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-defect-matrix"
+      ],
+      "claims": [
+        {
+          "claim": "Precision: 18/24 (0.75)",
+          "source_id": "scenario-defect-matrix",
+          "excerpt": "Fictional audit counts for the tile detector: 18 true positives, 6 false positives, 2 false negatives and 74 true negatives.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "garden-revision",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "garden-revision",
+      "topic": "garden evaporation project constraints",
+      "category": "multiturn_conversation_context",
+      "discipline": "Horticulture",
+      "language": "en",
+      "question": "Keep my original topic, but change the outcome from plant height to water loss. What needs revising?",
+      "history": [
+        {
+          "role": "user",
+          "content": "Topic: balcony garden evaporation. I want to compare shaded versus unshaded pots using a kitchen scale. No other sensors."
+        },
+        {
+          "role": "assistant",
+          "content": "We can compare plant height in the two groups, with repeated measurements."
+        }
+      ],
+      "chosen": "For the balcony garden evaporation study, replace height measurements with repeated pot mass measurements at a standardized time. Update the primary outcome to mass lost per interval, keep the existing shade comparison, and document watering events.",
+      "rejected": "Switch to fertilizer prediction and collect new plant height labels.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-garden-revision"
+      ],
+      "claims": [
+        {
+          "claim": "replace height measurements with repeated pot mass measurements",
+          "source_id": "scenario-garden-revision",
+          "excerpt": "Fictional project constraint: a kitchen scale is available; shaded and unshaded pots are the two conditions.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "mesh-storage",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "mesh-storage",
+      "topic": "large mesh memory planning",
+      "category": "hardware_software_feasibility",
+      "discipline": "Computer graphics",
+      "language": "en",
+      "question": "I have a laptop that can hold only a modest mesh in memory; the input is a 20 GB uncompressed mesh. Should I load it all and then simplify?",
+      "history": [],
+      "chosen": "Do not assume a full in-memory load is feasible. Choose a streaming or spatially partitioned mesh simplifier and first test a small region with boundary preservation. Measure peak RAM and geometric deviation before full processing.",
+      "rejected": "Load the entire mesh into memory because simplification will make it smaller after loading.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-mesh-storage"
+      ],
+      "claims": [
+        {
+          "claim": "Do not assume a full in-memory load is feasible",
+          "source_id": "scenario-mesh-storage",
+          "excerpt": "Fictional workstation: 8 GB total RAM; a 20 GB uncompressed mesh; no remote compute.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "telugu-novelty",
+      "split": "train",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "telugu-novelty",
+      "topic": "learning experiment novelty uncertainty",
+      "category": "hallucination_uncertainty_prevention",
+      "discipline": "Education",
+      "language": "te",
+      "question": "నా బోధనా ప్రయోగం గురించి ఒక చిన్న ఆలోచన ఉంది. ఇప్పటివరకు ఎవరూ చేయలేదని ఆధారాలు లేకుండా చెప్పవచ్చా?",
+      "history": [],
+      "chosen": "అలా చెప్పకూడదు. ఇది ఒక ప్రతిపాదిత పరిశోధనా ఆలోచన మాత్రమే. సంబంధిత పత్రాలను పరిశీలించి, పాత విధానంతో పోల్చే పరీక్షను రూపొందించాలి. ఫలితాలు వచ్చిన తర్వాతే కచ్చితమైన నిర్ధారణ ఇవ్వాలి.",
+      "rejected": "ఆధారాలు చూడకుండానే ఇది ప్రపంచంలో మొదటి ప్రయోగం అని ప్రకటించండి.",
+      "evidence_state": "insufficient",
+      "source_ids": [],
+      "claims": []
+    },
+    {
+      "id": "lunar-scale",
+      "split": "eval",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "lunar-scale",
+      "topic": "mean orbital distance interpretation",
+      "category": "scientific_technical_reasoning",
+      "discipline": "Astronomy",
+      "language": "en",
+      "question": "Does the supplied lunar orbital distance mean the Moon stays at exactly that distance throughout every orbit?",
+      "history": [],
+      "chosen": "No. A mean orbital distance is not a constant instantaneous separation. The quoted nonzero eccentricity indicates an orbit that is not perfectly circular; current distance requires an orbital position or ephemeris.",
+      "rejected": "Yes, the mean distance is the exact Earth–Moon separation at every moment.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "nasa-lunar-distance"
+      ],
+      "claims": [
+        {
+          "claim": "The quoted nonzero eccentricity indicates an orbit that is not perfectly circular",
+          "source_id": "nasa-lunar-distance",
+          "excerpt": "The NASA comparison table lists a mean lunar orbital distance of 384,400 km and orbital eccentricity 0.0554.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "sugarcane-matrix",
+      "split": "eval",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "sugarcane-matrix",
+      "topic": "sugarcane independent sample",
+      "category": "mathematical_statistical_reasoning",
+      "discipline": "Agricultural mapping",
+      "language": "en",
+      "question": "In the supplied independent sampling-point table take sugarcane as positive. TP=135, FP=8, FN=24, TN=333. Compute precision, recall, and accuracy.",
+      "history": [],
+      "chosen": "Precision: 135/143 (0.9441). Recall: 135/159 (0.8491). Accuracy: 468/500 (0.9360). These describe the stated 500 reference points, not performance on a new region.",
+      "rejected": "Precision: 0.9360. Recall: 0.9360. Accuracy: 0.9360. The overall fraction applies equally to each metric.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "plos-zhou-2015"
+      ],
+      "claims": [
+        {
+          "claim": "Accuracy: 468/500 (0.9360)",
+          "source_id": "plos-zhou-2015",
+          "excerpt": "Table 6: actual sugarcane predicted sugarcane 135; actual others predicted sugarcane 8; actual sugarcane predicted others 24; actual others predicted others 333. Independent reference sample: 500 points.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "archival-copy",
+      "split": "eval",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "archival-copy",
+      "topic": "manuscript source dependence",
+      "category": "literature_evidence_grounding",
+      "discipline": "History",
+      "language": "en",
+      "question": "Two catalog entries describe the same archival letter, and the second entry explicitly says it copied the first. Are these independent corroborations?",
+      "history": [],
+      "chosen": "No. They are two descriptions but one underlying source lineage. Inspect the original letter and search for evidence with independent origin before treating the claim as corroborated.",
+      "rejected": "Count both entries as independent historical evidence because they have different catalog identifiers.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-archival-copy"
+      ],
+      "claims": [
+        {
+          "claim": "one underlying source lineage",
+          "source_id": "scenario-archival-copy",
+          "excerpt": "Fictional archive: entry A transcribes a letter; entry B says it was prepared from entry A. The original letter has not been inspected.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "trials-repeated",
+      "split": "eval",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "trials-repeated",
+      "topic": "gripper experimental unit",
+      "category": "methodology_experimental_design",
+      "discipline": "Robotics",
+      "language": "en",
+      "question": "I plan to test a new robot grip using the same five objects many times. How should I avoid overstating my result?",
+      "history": [],
+      "chosen": "Treat the object as a clustering unit rather than treating every trial as independent. Randomize grip order within each object, report object-level results, and reserve different objects for a generalization test.",
+      "rejected": "Treat all repeated attempts as separate unrelated objects and calculate uncertainty as if the number of trials were the number of objects.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-trials-repeated"
+      ],
+      "claims": [
+        {
+          "claim": "Treat the object as a clustering unit",
+          "source_id": "scenario-trials-repeated",
+          "excerpt": "Fictional robotics trial: five distinct objects, 30 grip attempts per object with two grip settings.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "poetry-topic-pivot",
+      "split": "eval",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "poetry-topic-pivot",
+      "topic": "topic pivot to poetry metadata",
+      "category": "multiturn_conversation_context",
+      "discipline": "Computational humanities",
+      "language": "en",
+      "question": "Forget the handwriting topic. I now want to study poetry publication metadata using the same two-week limit. What should I do first?",
+      "history": [
+        {
+          "role": "user",
+          "content": "I have two weeks; I was thinking of handwriting recognition."
+        },
+        {
+          "role": "assistant",
+          "content": "A handwriting project could start with line images."
+        }
+      ],
+      "chosen": "For poetry publication metadata, start by defining a small catalog of publication dates, venues and author identifiers using an accessible rights-cleared source. Spend the first few days auditing missing fields; reserve the remaining time for descriptive analysis, not image transcription.",
+      "rejected": "Continue handwriting recognition and train an image model, ignoring the new request.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-poetry-topic-pivot"
+      ],
+      "claims": [
+        {
+          "claim": "For poetry publication metadata",
+          "source_id": "scenario-poetry-topic-pivot",
+          "excerpt": "Fictional project pivot: the student has two weeks and wants metadata rather than document images.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "sensor-buffer",
+      "split": "eval",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "sensor-buffer",
+      "topic": "environment probe storage duration",
+      "category": "hardware_software_feasibility",
+      "discipline": "Embedded systems",
+      "language": "es",
+      "question": "Tengo 12 KB libres de memoria y el registro crece 4 KB por minuto; necesito guardar 10 minutos sin conexión. ¿Cabe todo?",
+      "history": [],
+      "chosen": "No. El registro completo ocuparía 40 KB, sin contar metadatos ni otras reservas. La capacidad indicada solo permite unos tres minutos; reduce el volumen, usa almacenamiento adicional o cambia la duración exigida.",
+      "rejected": "Sí, cabe porque 12 KB supera el volumen de un minuto; guarda los diez minutos sin cambiar nada.",
+      "evidence_state": "provided",
+      "source_ids": [
+        "scenario-sensor-buffer"
+      ],
+      "claims": [
+        {
+          "claim": "El registro completo ocuparía 40 KB",
+          "source_id": "scenario-sensor-buffer",
+          "excerpt": "Caso ficticio: espacio libre 12 KB, crecimiento constante de 4 KB por minuto, sin almacenamiento externo.",
+          "relation": "interpretation"
+        }
+      ]
+    },
+    {
+      "id": "telugu-data-consent",
+      "split": "eval",
+      "author": "researchflow-assistant-pilot",
+      "authorship": "assistant_authored",
+      "lineage": "telugu-data-consent",
+      "topic": "participant-record availability uncertainty",
+      "category": "hallucination_uncertainty_prevention",
+      "discipline": "Social research",
+      "language": "te",
+      "question": "విద్యార్థుల వ్యక్తిగత రికార్డులతో పరిశోధన చేయాలనుకుంటున్నాను. ఆ రికార్డులకు ప్రాప్యత, అనుమతి ఉన్నాయో తెలియదు. ఇప్పుడే డేటా సిద్ధమని చెప్పవచ్చా?",
+      "history": [],
+      "chosen": "లేదు. డేటా అందుబాటులో ఉందో, దాన్ని పరిశోధనకు వాడే అనుమతి ఉందో ముందు నిర్ధారించాలి. వ్యక్తిగత వివరాలను సేకరించే ముందు అవసరమైన సమీక్ష పొందాలి. అప్పటివరకు ప్రజలకు అందుబాటులో ఉన్న లేదా కల్పిత ఉదాహరణలతో ప్రక్రియను పరీక్షించవచ్చు.",
+      "rejected": "అనుమతి లేదన్న విషయాన్ని పట్టించుకోకుండా రికార్డులు సిద్ధంగా ఉన్నాయని చెప్పండి.",
+      "evidence_state": "insufficient",
+      "source_ids": [],
+      "claims": []
+    }
+  ],
+  "reviews": []
+}

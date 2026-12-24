@@ -90,7 +90,8 @@ class EvaluationIntegrityTests(unittest.TestCase):
                 "independent_human_review_completed": True,
                 "synthetic_evidence_fixture_count": 0,
             }))
-            require_reviewed_dataset(str(dataset))
+            with self.assertRaises(ValueError):
+                require_reviewed_dataset(str(dataset))
 
 
 if __name__ == "__main__":

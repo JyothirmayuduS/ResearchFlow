@@ -18,7 +18,12 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 def preflight_rows(path: str, tokenizer, max_length: int, *, dpo: bool = False) -> dict:
@@ -58,22 +63,10 @@ def native_bf16_supported(cuda) -> bool:
     return bool(cuda.is_available() and cuda.get_device_capability()[0] >= 8)
 
 
-def require_reviewed_dataset(path: str) -> None:
-    """Fail closed for the known generated seed/Stage 5.5 curricula.
-
-    Unknown manifests are not proof of review. Production candidate training
-    needs an explicit reviewed manifest rather than just a row-count threshold.
-    This is a provenance declaration, not cryptographic proof of review.
-    """
-    manifest_path = Path(path).parent / "dataset_manifest.json"
-    if not manifest_path.is_file():
-        raise ValueError("Missing reviewed dataset_manifest.json; generated experiments require --smoke-test")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if (manifest.get("profile") in {"seed", "stage55"}
-            or manifest.get("release_eligible") is not True
-            or manifest.get("independent_human_review_completed") is not True
-            or manifest.get("synthetic_evidence_fixture_count") != 0):
-        raise ValueError("Dataset is not declared independently reviewed and free of synthetic evidence fixtures; use --smoke-test only")
+def require_reviewed_dataset(path: str, *, expected_file: str | None = None) -> dict:
+    """Reproduce the content-bound candidate package before model loading."""
+    from training.reviewed_curriculum import verify_candidate
+    return verify_candidate(path, expected_file=expected_file)
 
 
 def _pick_default_model() -> str:
@@ -85,18 +78,6 @@ def _pick_default_model() -> str:
 
 
 def main() -> None:
-    try:
-        import torch
-        from datasets import load_dataset
-        from peft import LoraConfig
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-        from trl import DPOConfig, DPOTrainer, SFTConfig, SFTTrainer
-    except ImportError as exc:
-        raise SystemExit(
-            f"Missing ML dependency ({exc}). Install with:\n"
-            "  pip install torch transformers datasets peft trl accelerate huggingface_hub"
-        ) from exc
-
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="", help="Hugging Face model ID")
     parser.add_argument("--sft-data", default="training/data/sft_train.jsonl")
@@ -118,6 +99,51 @@ def main() -> None:
     args = parser.parse_args()
     if args.save_steps < 1 or args.save_total_limit < 1:
         parser.error("Checkpoint interval and retention must be positive")
+
+    if Path(args.sft_data).name == "heldout_eval.jsonl" or (args.run_dpo and Path(args.dpo_data).name == "heldout_eval.jsonl"):
+        raise SystemExit("Evaluation files cannot be passed to the trainer")
+    if not args.preflight_only:
+        if args.push_to_hub:
+            raise SystemExit("Automatic publishing is disabled. Evaluate and human-review the checkpoint before publishing separately.")
+        if not args.smoke_test:
+            try:
+                require_reviewed_dataset(args.sft_data, expected_file="sft_train.jsonl")
+                if args.run_dpo:
+                    if Path(args.sft_data).resolve().parent != Path(args.dpo_data).resolve().parent:
+                        raise ValueError("SFT and DPO must come from the same reviewed package")
+                    # Candidate verification recompiles and checks both files.
+                    if Path(args.dpo_data).name != "dpo_train.jsonl":
+                        raise ValueError("DPO must use the compiled dpo_train.jsonl")
+            except (ValueError, OSError) as exc:
+                raise SystemExit(str(exc)) from exc
+
+    # Even in explicit smoke-test mode, a compiled bundle must reproduce.
+    # Legacy smoke datasets remain allowed, but are never candidate eligible.
+    if args.smoke_test and not args.preflight_only:
+        try:
+            from training.reviewed_curriculum import BUNDLE_NAME, read_json, verify_candidate
+            for path, expected in [(args.sft_data, "sft_train.jsonl")] + ([(args.dpo_data, "dpo_train.jsonl")] if args.run_dpo else []):
+                parent = Path(path).parent
+                manifest_path = parent / "dataset_manifest.json"
+                declared = read_json(manifest_path) if manifest_path.exists() else {}
+                if (parent/BUNDLE_NAME).exists() or declared.get("profile") == "reviewed-curriculum-v1":
+                    verify_candidate(path, expected_file=expected, require_eligible=False)
+                    if args.run_dpo and Path(args.sft_data).resolve().parent != Path(args.dpo_data).resolve().parent:
+                        raise ValueError("Compiled SFT and DPO must use the same bundle")
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from exc
+
+    try:
+        import torch
+        from datasets import load_dataset
+        from peft import LoraConfig
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from trl import DPOConfig, DPOTrainer, SFTConfig, SFTTrainer
+    except ImportError as exc:
+        raise SystemExit(
+            f"Missing ML dependency ({exc}). Install with:\n"
+            "  pip install torch transformers datasets peft trl accelerate huggingface_hub"
+        ) from exc
 
     model_id = args.model.strip() or _pick_default_model()
     use_cuda = args.device == "cuda" or (args.device == "auto" and torch.cuda.is_available())
@@ -147,15 +173,6 @@ def main() -> None:
         raise SystemExit(str(exc)) from exc
     if args.preflight_only:
         return
-    if args.push_to_hub:
-        raise SystemExit("Automatic publishing is disabled. Evaluate and human-review the checkpoint before publishing separately.")
-    if not args.smoke_test:
-        try:
-            require_reviewed_dataset(args.sft_data)
-            if args.run_dpo:
-                require_reviewed_dataset(args.dpo_data)
-        except (ValueError, OSError) as exc:
-            raise SystemExit(str(exc)) from exc
     if not args.smoke_test and (sft_stats["examples"] < 500 or (args.run_dpo and dpo_stats["examples"] < 250)):
         raise SystemExit("Too few examples for a candidate run. Use --smoke-test for pipeline verification or expand a reviewed corpus first.")
 

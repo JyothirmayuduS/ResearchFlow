@@ -352,6 +352,8 @@ def audit_bundle(bundle: Bundle) -> tuple[dict, dict[str, Source]]:
         else:
             blocked.append(c.id)
     leak = duplicate_audit(bundle.cases, sources)
+    from training.template_audit import reviewed_shape_audit
+    shape_audit = reviewed_shape_audit(bundle.cases)
     used = {sid for c in bundle.cases for sid in c.source_ids}
     if set(sources) != used:
         raise ValueError("Unused source snapshots: remove or bind them explicitly")
@@ -394,7 +396,9 @@ def audit_bundle(bundle: Bundle) -> tuple[dict, dict[str, Source]]:
         reasons.append("missing, stale, non-human or incomplete independent review declarations")
     if leak["count"]:
         reasons.append("exact, near-duplicate or lineage/source split conflicts")
-    return {"coverage": coverage, "duplicate_audit": leak, "case_digests": digests,
+    if shape_audit["flags"]:
+        reasons.append("masked template shape overlap or concentration: diversify and independently re-review affected cases")
+    return {"coverage": coverage, "duplicate_audit": leak, "template_shape_audit":shape_audit, "case_digests": digests,
             "approved_review_declarations": len(approved), "blocked_case_ids": blocked,
             "candidate_block_reasons": reasons, "candidate_training_eligible": not reasons,
             "review_identity_verified": False, "release_eligible": False}, sources

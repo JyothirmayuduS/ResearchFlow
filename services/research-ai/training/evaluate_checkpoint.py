@@ -229,6 +229,7 @@ def main() -> None:
     p.add_argument("--adapter", default="")
     p.add_argument("--base-revision", default=None)
     p.add_argument("--adapter-revision", default=None)
+    p.add_argument("--raw-only", action="store_true", help="Prepared open probes; compare raw outputs without automated substantive scoring")
     p.add_argument("--replay-report", help="Existing HF evaluation JSON containing raw outputs")
     p.add_argument("--eval-data", required=True)
     p.add_argument("--output", required=True)
@@ -236,11 +237,18 @@ def main() -> None:
     p.add_argument("--max-new-tokens", type=int, default=768)
     args = p.parse_args()
 
+    if args.raw_only and args.mode != "hf": p.error("--raw-only requires --mode hf")
     data_bytes = Path(args.eval_data).read_bytes()
     dataset_sha256 = hashlib.sha256(data_bytes).hexdigest()
     cases = [json.loads(line) for line in data_bytes.decode("utf-8").splitlines() if line.strip()]
     if not cases or len({c["id"] for c in cases}) != len(cases):
         raise SystemExit("Evaluation set must contain unique nonempty cases")
+
+    if args.raw_only:
+        from training.open_eval import validate_prepared
+        validate_prepared(cases)
+        if Path(args.output).exists():
+            raise SystemExit("Refusing to overwrite an existing raw report")
 
     if args.mode == "deterministic-reference":
         results = []
@@ -365,7 +373,7 @@ def main() -> None:
         generated = output[0][inputs["input_ids"].shape[-1]:]
         raw = tokenizer.decode(generated, skip_special_tokens=True)
         return {
-            **assess(raw, case),
+            **({"json_ok": extract_reply(raw)[0]} if args.raw_only else assess(raw, case)),
             "raw": raw,
             "latency_sec": round(time.perf_counter() - started, 3),
             "generated_tokens": len(generated),
@@ -380,21 +388,24 @@ def main() -> None:
         results.append({
             "id": case["id"],
             "category": case.get("category", "unknown"),
-            "reference": case["reference"],
+            **({} if args.raw_only else {"reference": case["reference"]}),
             "base": before,
             "adapter": after,
         })
 
-    metrics = {
-        "base": summarize_metrics(results, "base"),
-        "adapter": summarize_metrics(results, "adapter"),
-    }
-    gate = (
-        passes_release_gate(metrics["adapter"], len(results), min_cases=args.min_cases)
-        and metrics["adapter"]["evidence_grounding"] >= metrics["base"]["evidence_grounding"]
-    )
+    if args.raw_only:
+        metrics = {name:{"structured_response_validity":round(sum(r[name]["json_ok"] for r in results)/len(results),4)}
+                   for name in ("base","adapter")}
+        gate = False
+    else:
+        metrics = {name:summarize_metrics(results,name) for name in ("base","adapter")}
+        gate = (
+            passes_release_gate(metrics["adapter"],len(results),min_cases=args.min_cases)
+            and metrics["adapter"]["evidence_grounding"] >= metrics["base"]["evidence_grounding"]
+        )
     report = {
         "mode": "hf",
+        "raw_only": args.raw_only,
         "dataset_sha256": dataset_sha256,
         "model": args.model,
         "adapter": args.adapter,
@@ -403,10 +414,11 @@ def main() -> None:
         "local_adapter_weights_sha256": adapter_digest,
         "max_new_tokens": args.max_new_tokens,
         "cases": len(results),
-        "targets": RELEASE_TARGETS,
+        "targets": {} if args.raw_only else RELEASE_TARGETS,
         "metrics": metrics,
         "automated_thresholds_met": gate,
         **evaluation_metadata(),
+        **({"metric_scope":"raw outputs; only JSON envelope screened; no substantive quality score"} if args.raw_only else {}),
         "results": results,
     }
     output = Path(args.output)

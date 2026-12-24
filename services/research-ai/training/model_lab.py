@@ -157,7 +157,7 @@ def _launch_lab():
             warnings=payload.get("warnings",[])
             result.value=answer+("\n\nWarnings: "+"; ".join(warnings) if warnings else "")
             history.extend([{"role":"user","content":q},{"role":"assistant","content":answer}])
-            status.value="Completed · "+ALIAS+" · "+str(response.elapsed.total_seconds().__round__(1))+"s"
+            status.value="Completed · "+ALIAS+" · "+str(meta.get("answer_source","source not reported"))+" · "+str(response.elapsed.total_seconds().__round__(1))+"s"
             question.value=""
         except Exception:
             status.value="Request failed; no other model was used"

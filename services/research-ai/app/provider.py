@@ -3164,16 +3164,25 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     computed_reply = False
     group_anchor_added = False
     integrity_draft_replaced = False
+    scoped_answer = None
     if standalone_comparison(req.user_message):
         calculation = parse_comparison(req.user_message)
         if calculation:
             reply_text = render_comparison(calculation)
             computed_reply = True
+    # Owned SFT checkpoint has no independent semantic reviewer. Do not combine
+    # a guaranteed procedural constraint with a contradictory unreviewed draft.
+    from .scoped_answer import bounded_owned_answer
+    if custom_only() and not computed_reply:
+        scoped_answer = bounded_owned_answer(req.user_message,
+            timeline=plan.understanding.timeline,budget=plan.understanding.budget)
+    if scoped_answer:
+        reply_text = scoped_answer.reply
     group = grouped_observation(req.user_message)
-    if group and not group_isolation_explicit(reply_text, group):
+    if not scoped_answer and group and not group_isolation_explicit(reply_text, group):
         reply_text = group_protocol_anchor(group) + "\n\n" + reply_text
         group_anchor_added = True
-    if local_task(req.user_message) == "integrity_planning" and ungrounded_dataset_directive(
+    if not scoped_answer and local_task(req.user_message) == "integrity_planning" and ungrounded_dataset_directive(
             reply_text, req.user_message + "\n" + active_idea + "\n" + json.dumps(history_dicts,ensure_ascii=False)):
         # A named record may be real, but task fit has not been established.
         # Return a transparent conditional plan instead of the ungrounded draft.
@@ -3272,6 +3281,9 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Preserve verified evidence DOIs only (never invent evidence_refs).
     warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
     review_warnings = []
+    if scoped_answer:
+        warnings = []
+        review_warnings.append(scoped_answer.warning)
     if computed_reply:
         warnings = []  # model draft was superseded, not the returned answer
         review_warnings.append("Numerical answer computed from the supplied counts independently of the model draft; not independent model review.")
@@ -3299,12 +3311,12 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Put integrity warnings first so generator-supplied warnings cannot hide them.
     warnings = review_warnings + warnings
     final_payload: dict[str, Any] = {
-        "status": "ok" if computed_reply or integrity_draft_replaced else (raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok"),
+        "status": "ok" if computed_reply or integrity_draft_replaced or scoped_answer else (raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok"),
         "evidence_refs": list(evidence.allowed_dois),
         "warnings": [str(w) for w in warnings[:6]],
-        "confidence": float(raw_payload.get("confidence", 0.6))
-        if isinstance(raw_payload.get("confidence"), (int, float))
-        else 0.6,
+        "confidence": 0.5 if (scoped_answer or computed_reply or integrity_draft_replaced) else (
+            float(raw_payload.get("confidence", 0.6))
+            if isinstance(raw_payload.get("confidence"), (int, float)) else 0.6),
         "output": {"reply": verified_reply},
     }
 
@@ -3330,6 +3342,13 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
             model=gen_model,
             orchestration=orch_label,
             roles_contributed=roles_info,
+        )
+
+    if ai_mode() == "live":
+        _current_live_meta()["answer_source"] = (
+            scoped_answer.source if scoped_answer else "deterministic_comparison" if computed_reply else
+            "deterministic_integrity_plan" if integrity_draft_replaced else
+            "model_draft_with_group_anchor" if group_anchor_added else "model_draft_verified_pipeline"
         )
 
     return _run_with_validate(

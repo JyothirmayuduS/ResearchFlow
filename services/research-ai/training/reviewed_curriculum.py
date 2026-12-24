@@ -354,6 +354,8 @@ def audit_bundle(bundle: Bundle) -> tuple[dict, dict[str, Source]]:
     leak = duplicate_audit(bundle.cases, sources)
     from training.template_audit import reviewed_shape_audit
     shape_audit = reviewed_shape_audit(bundle.cases)
+    from training.development_quarantine import audit_reserved
+    quarantine = audit_reserved(bundle.cases, sources)
     used = {sid for c in bundle.cases for sid in c.source_ids}
     if set(sources) != used:
         raise ValueError("Unused source snapshots: remove or bind them explicitly")
@@ -398,7 +400,10 @@ def audit_bundle(bundle: Bundle) -> tuple[dict, dict[str, Source]]:
         reasons.append("exact, near-duplicate or lineage/source split conflicts")
     if shape_audit["flags"]:
         reasons.append("masked template shape overlap or concentration: diversify and independently re-review affected cases")
-    return {"coverage": coverage, "duplicate_audit": leak, "template_shape_audit":shape_audit, "case_digests": digests,
+    if quarantine["match_count"]:
+        reasons.append("exposed development probe overlap: exclude affected cases from both candidate splits")
+    return {"coverage": coverage, "duplicate_audit": leak, "template_shape_audit":shape_audit,
+            "development_probe_quarantine":quarantine, "case_digests": digests,
             "approved_review_declarations": len(approved), "blocked_case_ids": blocked,
             "candidate_block_reasons": reasons, "candidate_training_eligible": not reasons,
             "review_identity_verified": False, "release_eligible": False}, sources

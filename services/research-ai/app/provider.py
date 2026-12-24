@@ -3153,13 +3153,27 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         verifier_llm_call=verifier_llm,
         verifier_provider_label=verifier_provider_label,
         repair_llm_call=repair_llm,
+        context=memory_block + "\nRECENT MESSAGES:\n" + json.dumps(history_dicts, ensure_ascii=False),
     )
     verified_reply = _normalize_student_markdown(verified_reply)
 
     # Preserve verified evidence DOIs only (never invent evidence_refs).
     warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
+    review_warnings = []
+    if not v_report.passed:
+        review_warnings.append("The final answer has not passed all applicable integrity checks; verify before relying on it.")
+    if v_report.model_review_status == "unavailable":
+        review_warnings.append("Independent model review was unavailable; the response is not independently verified.")
+    elif v_report.model_review_status == "stale_after_edit":
+        review_warnings.append("Response was edited after model review; the final version has not been independently reviewed.")
     if v_report.repaired:
-        warnings.append("Response was automatically refined after independent grounding checks.")
+        review_warnings.append("Response was automatically refined; this does not establish factual correctness.")
+    if v_report.numeric_status == "unverified":
+        review_warnings.append("Explicit numerical results could not be fully checked by the arithmetic verifier.")
+    if v_report.context_review_spans and plan.understanding.conversation_state.is_follow_up and v_report.model_review_status != "reviewed":
+        review_warnings.append("The answer introduces terms not found in the supplied context; verify any asserted facts.")
+    # Put integrity warnings first so generator-supplied warnings cannot hide them.
+    warnings = review_warnings + warnings
     final_payload: dict[str, Any] = {
         "status": raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok",
         "evidence_refs": list(evidence.allowed_dois),

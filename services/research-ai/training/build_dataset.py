@@ -357,7 +357,7 @@ def build_datasets(out_dir: Path, profile: str = "stage55") -> dict[str, Any]:
         )
 
         # Gate: every chosen reply MUST pass ResearchFlow's deterministic verifier!
-        report = run_deterministic_checks(sc["chosen_reply"], plan, ev)
+        report = run_deterministic_checks(sc["chosen_reply"], plan, ev, user_message=sc["user_message"], context=mem_block)
         if not report.passed:
             raise RuntimeError(
                 f"Scenario {sc['id']} chosen_reply failed verifier: {[i.model_dump() for i in report.issues]}"

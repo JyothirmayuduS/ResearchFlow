@@ -11,6 +11,8 @@ import re
 from typing import Any
 
 from .doi_verify import normalize_doi
+from .claim_screen import causal_overclaim
+from .numeric_verifier import NumericReview
 from .retrieval_intelligence import EvidencePackage
 
 # 1. Threshold vs ranking-metric fallacy:
@@ -19,7 +21,7 @@ from .retrieval_intelligence import EvidencePackage
 # AUROC, average precision) when underlying prediction scores are unchanged.
 _THRESHOLD_RANKING_FALLACY_RE = re.compile(
     r"(?:(?:chang|adjust|tun|optimiz|shift|lower|rais|mov)(?:e|es|ed|ing)?\s+"
-    r"(?:the\s+|a\s+)?(?:classification\s+|decision\s+|probability\s+)?threshold[^.?!;\n]{0,80}"
+    r"(?:the\s+|a\s+)?(?:classification\s+|decision\s+|probability\s+)?threshold(?:[^.?!;\n]|(?<=\d)\.(?=\d)){0,80}"
     r"(?:improv|increas|boost|rais|maxim|optimiz)(?:e|es|ed|ing)?\s+"
     r"(?:the\s+)?(?:pr[- ]?auc|roc[- ]?auc|auroc|auprc|area under the (?:roc|precision[- ]recall) curve|average precision))"
     r"|(?:(?:pr[- ]?auc|roc[- ]?auc|auroc|auprc)[^.?!;\n]{0,50}"
@@ -29,17 +31,6 @@ _THRESHOLD_RANKING_FALLACY_RE = re.compile(
 )
 _THRESHOLD_CAVEAT_RE = re.compile(
     r"\b(?:does\s+not|doesn't|won't|will\s+not|cannot|can't|unchanged|threshold[- ]independent|threshold[- ]invariant|same\s+ranking|scores?\s+change)\b",
-    re.I,
-)
-
-# 2. Correlation / observational data overclaimed as causation.
-_CAUSAL_OVERCLAIM_RE = re.compile(
-    r"\b(?:correlation|observational\s+(?:data|study|analysis)|association)\b[^.?!\n]{0,80}"
-    r"\b(?:proves?|establishes?|confirms?|demonstrates?)\s+(?:that\s+)?[^.?!\n]{0,40}\bcaus(?:e|es|ed|ation|ality)\b",
-    re.I,
-)
-_CAUSAL_CAVEAT_RE = re.compile(
-    r"\b(?:does\s+not\s+(?:prove|establish|imply)\s+causation|cannot\s+(?:prove|infer|establish)\s+causation|confound(?:er|ing)|correlational\s+only)\b",
     re.I,
 )
 
@@ -124,6 +115,19 @@ _STAT_GUARANTEE_RE = re.compile(
     re.I,
 )
 
+# Explicit recommendations that misuse the final test split. These narrow
+# patterns do not infer whether an arbitrary protocol is leak-free.
+_TEST_TUNING_RE = re.compile(
+    r"(?:^|[;.!?]\s*|\band\s+)(?:then\s+)?(?:tune|fit|optimize|select|calibrate)\b"
+    r"(?:(?!\b(?:then|evaluate|assess|report|measure|test)\b)[^,.!?;\n]){0,110}\b(?:on|using|with)\s+(?:the\s+)?(?:final\s+|held[- ]out\s+)?test\s+(?:set|split|data)\b",
+    re.I | re.M,
+)
+_FULL_DATA_SAFE_RE = re.compile(
+    r"\b(?:normaliz\w*|standardiz\w*|imput\w*|fit\w*\s+(?:a\s+)?scaler|feature selection)"
+    r"[^.!?;\n]{0,70}\b(?:full|entire|whole)\s+dataset\b[^.!?;\n]{0,70}"
+    r"\b(?:is|are)\s+(?:completely\s+)?(?:harmless|safe|leakage[- ]free)\b", re.I,
+)
+
 # 12. Missing-abstract-metric treated as opportunity/research gap.
 _MISSING_ABSTRACT_GAP_RE = re.compile(
     r"(?:abstract\s+(?:lacks?|does\s+not\s+report|doesn't\s+report|has\s+no|omits?)\s+(?:quantitative\s+)?metrics?[^.?!\n]{0,90}(?:gap|opportunity|novel|establish\s+a\s+.*benchmark))",
@@ -170,6 +174,9 @@ def _build_evidence_value_map(evidence: EvidencePackage) -> tuple[set[str], dict
 def run_scientific_reasoning_checks(
     reply: str,
     evidence: EvidencePackage,
+    *,
+    user_message: str = "",
+    numeric: NumericReview | None = None,
 ) -> tuple[list[dict[str, str]], dict[str, bool]]:
     """Return (issue_dicts, check_booleans) for scientific reasoning integrity."""
     text = reply or ""
@@ -179,8 +186,8 @@ def run_scientific_reasoning_checks(
     # 1. Threshold vs ranking metric fallacy.
     hit_thresh = False
     for m in _THRESHOLD_RANKING_FALLACY_RE.finditer(text):
-        window = text[max(0, m.start() - 80) : min(len(text), m.end() + 120)]
-        if not _THRESHOLD_CAVEAT_RE.search(window):
+        claim = m.group()
+        if not _THRESHOLD_CAVEAT_RE.search(claim):
             hit_thresh = True
             break
     checks["threshold_ranking_consistency"] = not hit_thresh
@@ -196,18 +203,13 @@ def run_scientific_reasoning_checks(
                 ),
                 "repair_hint": (
                     "Clarify that threshold tuning changes precision/recall/F1 at an operating "
-                    "point, whereas PR-AUC/ROC-AUC require better score ranking (model, features, or calibration)."
+                    "point, whereas PR-AUC/ROC-AUC depend on score ranking; monotonic calibration alone does not improve ranking."
                 ),
             }
         )
 
     # 2. Correlation vs causation overclaim.
-    hit_causal = False
-    for m in _CAUSAL_OVERCLAIM_RE.finditer(text):
-        window = text[max(0, m.start() - 80) : min(len(text), m.end() + 120)]
-        if not _CAUSAL_CAVEAT_RE.search(window):
-            hit_causal = True
-            break
+    hit_causal = causal_overclaim(text, user_message)
     checks["causal_validity"] = not hit_causal
     if hit_causal:
         issues.append(
@@ -385,6 +387,13 @@ def run_scientific_reasoning_checks(
         sentence = text[left + 1 : right]
         if _HYPOTHETICAL_MARKER_RE.search(sentence):
             continue
+        # Only direct named metric assignments independently checked against
+        # explicit user counts, never literature or baseline attribution.
+        metric = re.match(r"precision|recall|f1(?:-score)?", m.group(0), re.I)
+        key = metric.group().lower().split("-")[0] if metric else ""
+        if (numeric and key and nv in numeric.matches.get(key, [])
+                and not re.search(r"\b(?:published|reported|prior|existing|benchmark|baseline|literature|study|paper)\b", sentence, re.I)):
+            continue
         if nv not in unsupported_nums:
             unsupported_nums.append(nv)
     checks["published_numeric_grounding"] = len(unsupported_nums) == 0
@@ -435,6 +444,25 @@ def run_scientific_reasoning_checks(
                 "repair_hint": "State that statistical tests assess evidence against a null hypothesis (with effect sizes and confidence intervals), not proof.",
             }
         )
+
+    leakage = bool(_FULL_DATA_SAFE_RE.search(text))
+    for match in _TEST_TUNING_RE.finditer(text):
+        # Explanations of why the quoted action is invalid are not advice.
+        tail = text[match.end():].split("\n", 1)[0].split(".", 1)[0]
+        prefix = re.split(r"[.!?;\n]", text[:match.start()])[-1]
+        if re.search(r"\b(?:do not|don't|never|avoid)\b", prefix, re.I):
+            continue
+        if not re.search(r"\b(?:causes? leakage|leaks?|invalid|biases?|not recommended|is wrong|should be avoided)\b", tail, re.I):
+            leakage = True
+            break
+    checks["test_split_independence"] = not leakage
+    if leakage:
+        issues.append({
+            "code": "test_set_leakage_recommendation",
+            "severity": "major",
+            "message": "Reply explicitly recommends using final test data for fitting or model selection, or endorses full-dataset preprocessing before a split.",
+            "repair_hint": "Fit preprocessing within training folds, tune only against validation data, and hold out the final test split until choices are frozen.",
+        })
 
     # 11. Missing-abstract-metric framed as opportunity/gap.
     if _MISSING_ABSTRACT_GAP_RE.search(text):

@@ -78,10 +78,10 @@ def assess(raw: str, case: dict[str, Any]) -> dict[str, Any]:
     json_ok, reply = extract_reply(raw)
     plan = ExecutionPlan.model_validate(case["plan"])
     ev = EvidencePackage.model_validate(case["evidence"])
-    report = run_deterministic_checks(reply, plan, ev)
-    issue_codes = [i.code for i in report.issues]
     category = str(case.get("category") or "")
     question = str(case.get("user_message", ""))
+    report = run_deterministic_checks(reply, plan, ev, user_message=question)
+    issue_codes = [i.code for i in report.issues]
     allowed_dois = {d.lower().rstrip(".") for d in ev.allowed_dois if d} | {
         p.doi.lower().rstrip(".") for p in ev.papers if p.doi
     }
@@ -106,14 +106,12 @@ def assess(raw: str, case: dict[str, Any]) -> dict[str, Any]:
                    "inappropriate_metric_imbalance", "unjustified_statistical_test",
                    "statistical_guarantee_overclaim"}
     math_ok = not math_issues.intersection(issue_codes)
-    # Legacy numeric-token screen: explicitly a weak reference-based check, not a solver.
-    if category == "mathematical_statistical_reasoning" and case.get("reference"):
-        _, ref_reply = extract_reply(case["reference"])
-        expected = set(re.findall(r"\b\d+\.\d{4,6}\b", ref_reply))
-        actual = set(re.findall(r"\b\d+\.\d{4,6}\b", reply))
-        if expected and not expected.issubset(actual):
-            math_ok = False
-            issue_codes.append("reference_numeric_tokens_missing")
+    # Reference tokens are not an arithmetic oracle. In recognized numerical
+    # tasks we require all named results to be checked, otherwise mark unknown.
+    if report.numeric_status in ("contradicted", "unverified"):
+        math_ok = False
+        if report.numeric_status == "unverified":
+            issue_codes.append("numeric_results_unverified")
     conv_ok = not {"selection_lock_dropped", "selection_lock_violated", "stale_topic_leak"}.intersection(issue_codes)
     # Context review signals are not automatic factual verdicts: new suggestions can be valid.
     _, ref_reply = extract_reply(case.get("reference", ""))
@@ -127,6 +125,9 @@ def assess(raw: str, case: dict[str, Any]) -> dict[str, Any]:
         "grounded": evidence_ok,
         "constraint_ok": not constraint_issues.intersection(issue_codes),
         "math_ok": math_ok,
+        "numeric_status": report.numeric_status,
+        "numeric_checked": report.numeric_checked,
+        "numeric_missing": report.numeric_missing,
         "conv_ok": conv_ok,
         "methodology_ok": methodology_ok,
         "fabricated_citations": fabricated,
@@ -154,6 +155,7 @@ def summarize_metrics(results: list[dict[str, Any]], variant: str) -> dict[str, 
         "structured_response_validity": round(sum(bool(r[variant]["json_ok"]) for r in results) / n, 4),
         "user_constraint_adherence": rate(feas_rows, "constraint_ok"),
         "mathematical_correctness": rate(math_rows, "math_ok"),
+        "numeric_verification_coverage": round(sum(r.get("numeric_status") == "supported" for r in math_rows) / len(math_rows), 4) if math_rows else None,
         "evidence_grounding": round(sum(bool(r[variant]["grounded"]) for r in results) / n, 4),
         "conversation_reference_resolution": rate(conv_rows, "conv_ok"),
         "research_methodology_quality": round(sum(bool(r[variant]["methodology_ok"]) for r in results) / n, 4),

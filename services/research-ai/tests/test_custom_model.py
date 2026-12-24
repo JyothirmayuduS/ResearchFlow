@@ -80,3 +80,38 @@ class CustomModelTests(unittest.TestCase):
             compared = provider.run_chat_compare(request)
             self.assertEqual(compared["results"][0]["provider"], "researchflow")
             self.assertTrue(all(call.args[0] == "researchflow" and call.args[1] == CONFIG["RESEARCHFLOW_MODEL_ID"] for call in invoke.call_args_list))
+
+    def test_owned_gpu_timeout_and_busy_do_not_retry(self):
+        for category, status in [("timeout", None), ("rate_limit", 429), ("unavailable", 503)]:
+            get_router().reset()
+            with self.subTest(category=category), patch(
+                "app.provider._invoke_provider_model",
+                side_effect=LlmHttpError("researchflow", status, "temporary failure", category=category),
+            ) as invoke:
+                with self.assertRaises(provider.LiveProviderError) as caught:
+                    provider._call_provider("researchflow", "system", "user", "schema")
+                self.assertIn(category, str(caught.exception))
+                self.assertEqual(invoke.call_count, 1)
+                if category == "rate_limit":
+                    self.assertTrue(get_router().is_model_available("researchflow", CONFIG["RESEARCHFLOW_MODEL_ID"]))
+
+    def test_retrieval_does_not_launch_short_gpu_reranking(self):
+        from app.semantic_planner import build_deterministic_plan
+        plan = build_deterministic_plan("Compare published papers about smartphone respiratory rate estimation")
+        self.assertTrue(plan.run_literature_retrieval)
+        with patch("app.academic_hooks.search_literature_candidates", return_value=([{}, {}, {}], [])), patch(
+            "app.retrieval_intelligence.filter_and_package_evidence"
+        ) as package:
+            provider._retrieve_evidence_for_plan(plan)
+        self.assertTrue(package.called)
+        self.assertIsNone(package.call_args.kwargs["rerank_llm_call"])
+
+    def test_owned_chat_uses_no_short_repair_callback(self):
+        from app.response_verifier import verify_and_repair
+        reply = {"status": "ok", "output": {"reply": "Hello! What research problem would you like to investigate?"}}
+        with patch("app.provider._invoke_provider_model", return_value=reply), patch(
+            "app.response_verifier.verify_and_repair", wraps=verify_and_repair
+        ) as checker:
+            provider.run_chat(ChatRequest(raw_idea="", user_message="hello"))
+        self.assertTrue(checker.called)
+        self.assertIsNone(checker.call_args.kwargs["repair_llm_call"])

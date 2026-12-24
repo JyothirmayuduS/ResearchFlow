@@ -66,6 +66,11 @@ def create_app(generate, *, token: str, identity: dict):
         authorize(authorization)
         return {"model":ALIAS,**identity,"production_validated":False}
 
+    @app.get("/v1/status")
+    def model_status(authorization: str | None = Header(default=None)):
+        authorize(authorization)
+        return {"model": ALIAS, "busy": lock.locked()}
+
     @app.post("/v1/chat/completions")
     def completion(req: Completion, authorization: str | None = Header(default=None)):
         authorize(authorization)
@@ -74,7 +79,7 @@ def create_app(generate, *, token: str, identity: dict):
         if req.response_format is not None and req.response_format != {"type":"json_object"}:
             raise HTTPException(400,"Unsupported response format")
         if not lock.acquire(blocking=False):
-            raise HTTPException(429,"GPU busy; retry later")
+            raise HTTPException(429,"GPU busy; previous generation is still running",headers={"Retry-After":"10"})
         try:
             answer, input_count, output_count, finish = generate(
                 [m.model_dump() for m in req.messages],req.max_tokens,req.temperature)

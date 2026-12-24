@@ -807,7 +807,10 @@ def _call_provider(
                 if category == "client_cancelled" or request_cancelled():
                     set_failure_category("client_cancelled")
                     raise LiveProviderError("[client_cancelled] client disconnected") from exc
-                router.record_failure(provider, model, category)
+                # A single owned GPU can still be generating after the HTTP
+                # caller times out. Busy is capacity, not a broken model.
+                if not (provider == "researchflow" and category == "rate_limit"):
+                    router.record_failure(provider, model, category)
                 set_failure_category(category)
                 # Auth and quota failures are permanent for this provider key.
                 if is_permanent_provider_failure(category):
@@ -817,6 +820,7 @@ def _call_provider(
                 # One bounded retry only when the class allows it and budget remains.
                 if (
                     attempts == 1
+                    and provider != "researchflow"
                     and allows_same_model_retry(category)
                     and provider_attempt_timeout() is not None
                     and not request_cancelled()
@@ -2878,7 +2882,8 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
     rerank_fn = None
     rem = remaining_budget_sec()
     if (
-        ai_mode() == "live"
+        not custom_only()
+        and ai_mode() == "live"
         and len(raw_papers) >= 3
         and (rem is None or rem >= 30.0)
         and live_cascade_order()
@@ -3185,7 +3190,10 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
             verifier_llm = _verifier_call
 
-        if rem_v is None or rem_v >= 22.0:
+        # A 35-second repair call is unsuitable for the unvalidated single-T4
+        # checkpoint: it can outlive its HTTP request and block the next turn.
+        # Deterministic checking/sanitization remains enabled.
+        if not custom_only() and (rem_v is None or rem_v >= 22.0):
             def _repair_call(sys_p: str, usr_p: str, _schema_h: str) -> str:
                 raw_r, _pr, _mr = _call_routed_json(
                     plan.model_tier,

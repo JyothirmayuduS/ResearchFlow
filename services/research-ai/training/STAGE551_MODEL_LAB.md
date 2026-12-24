@@ -87,3 +87,21 @@ model attestation; verify server identity, artifact hash and revisions.
 A successful offline protocol test tests wiring, not model quality,
 GPU compatibility, actual model availability or hosted UI integration.
 The existing 14-case smoke test is not an adequate promotion gate.
+
+### Single GPU busy-state recovery
+
+The owned-model pipeline no longer launches the short 18-second LLM
+literature rerank or 35-second generative repair on the same GPU. The
+deterministic retrieval, ranking, verifier and sanitization remain active.
+A transport timeout can leave generation running, so the owned provider
+does not automatically retry timeouts or capacity errors. The authenticated
+`/v1/status` endpoint reports the inference lock; the notebook checks it
+before sending another request. This does not cancel an active generation
+or guarantee a response deadline. The local lab defaults to a 180-second
+provider timeout and a 360-second request deadline, not production values.
+The widget retains the request ID and failure category on failure.
+
+Only launch once per kernel: duplicate attempts (even after a failed
+load) are rejected before allocating weights. Closing does not guarantee
+that Python releases all CUDA references; restart the kernel to relaunch.
+These safeguards require actual T4 validation with the real adapter.

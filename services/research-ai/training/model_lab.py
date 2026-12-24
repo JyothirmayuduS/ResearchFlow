@@ -11,7 +11,21 @@ import threading
 import time
 
 
+_launch_lock = threading.Lock()
+_launch_attempted = False
+
+
 def launch_lab():
+    """Protect the GPU from duplicate model allocation in one notebook kernel."""
+    global _launch_attempted
+    with _launch_lock:
+        if _launch_attempted:
+            raise RuntimeError("Model lab already launched or attempted in this kernel. Use the existing widget, or restart the kernel to load again.")
+        _launch_attempted = True
+    return _launch_lab()
+
+
+def _launch_lab():
     import httpx
     import ipywidgets as widgets
     from IPython.display import display
@@ -48,7 +62,9 @@ def launch_lab():
         env={"RESEARCHFLOW_MODEL_MODE":"custom","RESEARCHFLOW_MODEL_ID":ALIAS,
              "RESEARCHFLOW_MODEL_BASE_URL":root,"RESEARCHFLOW_MODEL_API_KEY":model_key,
              "RESEARCH_AI_SERVICE_TOKEN":service_key,"AI_MODE":"live",
-             "RESEARCH_AI_ENV":"local"}
+             "RESEARCH_AI_ENV":"local",
+             "RESEARCH_AI_PROVIDER_TIMEOUT_SEC":os.getenv("RESEARCH_AI_PROVIDER_TIMEOUT_SEC","180"),
+             "RESEARCH_AI_REQUEST_DEADLINE_SEC":os.getenv("RESEARCH_AI_REQUEST_DEADLINE_SEC","360")}
         previous={k:os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
@@ -71,6 +87,12 @@ def launch_lab():
     history=[]
     busy=threading.Lock()
 
+    def model_busy():
+        with httpx.Client(timeout=5,trust_env=False) as client:
+            check=client.get(root+"/status",headers={"Authorization":"Bearer "+model_key})
+            check.raise_for_status()
+            return bool(check.json()["busy"])
+
     def on_ask(_):
         q=question.value.strip()
         if not q or not busy.acquire(blocking=False):
@@ -79,11 +101,20 @@ def launch_lab():
         clear.disabled=True
         status.value="Generating with the real ResearchFlow checkpoint…"
         try:
+            if model_busy():
+                status.value="GPU is still finishing a previous generation. Wait, then click Ask once."
+                result.value="No new model request was sent."
+                return
             response=api.post("/v1/idea/chat",headers={"Authorization":"Bearer "+service_key},
                     json={"raw_idea":"","user_message":q,"messages":history[-12:]})
             if response.status_code!=200:
                 status.value=f"ResearchFlow request failed (HTTP {response.status_code}); no fallback"
-                result.value=str(response.json().get("detail","Request failed"))
+                error=response.json()
+                result.value=(str(error.get("detail","Request failed"))
+                              +"\nFailure category: "+str(error.get("failure_category","unknown"))
+                              +"\nRequest ID: "+str(error.get("request_id","unknown")))
+                if model_busy():
+                    status.value="Previous GPU generation is still running; wait before retrying."
                 return
             payload=response.json()
             meta=payload.get("_meta",{})

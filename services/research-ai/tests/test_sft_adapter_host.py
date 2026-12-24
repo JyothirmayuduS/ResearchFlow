@@ -78,3 +78,42 @@ class WebsiteContractTests(unittest.TestCase):
             self.assertEqual(r.json()["_meta"]["model"],ALIAS)
             self.assertIn("Hello",r.json()["output"]["reply"])
             self.assertTrue(calls)
+
+class InferenceLifecycleTests(unittest.TestCase):
+    def test_authenticated_status_busy_then_recovers(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+        def generate(*args):
+            calls.append(args)
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("test synchronization failed")
+            return '{"output":{"reply":"complete"}}', 1, 1, "stop"
+        host = TestClient(create_app(generate, token=TOKEN, identity={}))
+        self.assertEqual(host.get("/v1/status").status_code, 401)
+        self.assertFalse(host.get("/v1/status", headers=AUTH).json()["busy"])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(host.post, "/v1/chat/completions", json=PAYLOAD, headers=AUTH)
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertTrue(host.get("/v1/status", headers=AUTH).json()["busy"])
+                rejected = host.post("/v1/chat/completions", json=PAYLOAD, headers=AUTH)
+                self.assertEqual(rejected.status_code, 429)
+                self.assertEqual(rejected.headers["Retry-After"], "10")
+                self.assertEqual(len(calls), 1)
+            finally:
+                release.set()
+            self.assertEqual(future.result(timeout=5).status_code, 200)
+        self.assertFalse(host.get("/v1/status", headers=AUTH).json()["busy"])
+        self.assertEqual(host.post("/v1/chat/completions", json=PAYLOAD, headers=AUTH).status_code, 200)
+
+    def test_duplicate_notebook_launch_never_allocates_twice(self):
+        from unittest.mock import patch
+        from training import model_lab
+        with patch.object(model_lab, "_launch_attempted", False), patch.object(model_lab, "_launch_lab") as launch:
+            model_lab.launch_lab()
+            with self.assertRaisesRegex(RuntimeError, "already launched"):
+                model_lab.launch_lab()
+            self.assertEqual(launch.call_count, 1)

@@ -155,6 +155,7 @@ def openai_compatible_json(
     timeout: float = 90.0,
     provider_label: str = "openai-compatible",
     use_json_object: bool = True,
+    require_model_match: bool = False,
 ) -> dict[str, Any]:
     import httpx
 
@@ -197,10 +198,14 @@ def openai_compatible_json(
                     timeout=timeout,
                     provider_label=provider_label,
                     use_json_object=False,
+                    require_model_match=require_model_match,
                 )
             _raise_http(provider_label, res)
         try:
-            content = res.json()["choices"][0]["message"]["content"]
+            body = res.json()
+            if require_model_match and body.get("model") != model:
+                raise LlmHttpError(provider_label, None, "served model identity does not match the requested checkpoint", category="model_unavailable")
+            content = body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise LlmHttpError(
                 provider_label,

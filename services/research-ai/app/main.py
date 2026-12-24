@@ -191,6 +191,8 @@ def health() -> dict[str, object]:
         "prompt_version": PROMPT_VERSION,
         "service_auth": "configured" if token_configured else "missing",
         "provider_keys": snapshot["provider_keys"],
+        "model_mode": snapshot["model_mode"],
+        "custom_model_id": snapshot["custom_model_id"],
         "provider_keys_configured": snapshot["provider_keys_configured"],
         "provider_availability": snapshot["provider_availability"],
         "live_ready": "yes" if any_live_key_configured() else "no",

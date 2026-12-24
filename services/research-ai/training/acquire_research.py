@@ -31,7 +31,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 50_000
 MAX_RECORDS = 250
 ALLOWED_HOSTS = {"api.openalex.org", "api.crossref.org",
-                 "www.ebi.ac.uk", "zenodo.org", "archive.ics.uci.edu"}
+                 "www.ebi.ac.uk", "zenodo.org", "archive.ics.uci.edu", "www.kaggle.com"}
 LICENSES = {
     "cc0": "CC0", "cc0-1.0": "CC0",
     "cc-by-4.0": "CC-BY", "cc-by-3.0": "CC-BY",
@@ -138,12 +138,11 @@ def paper_metadata(fetch, doi, api_key=None):
     return oa, cr
 
 
-def paper_record(fetch, doi, pmcid, *, split, family, curator, api_key=None):
-    """Use explicit PMC identity and JATS article license, not OA status as rights."""
-    require(bool(PMCID.fullmatch(pmcid)), "Expected PMCID")
-    doi = doi_key(doi)
-    oa, cr = paper_metadata(fetch, doi, api_key)
-    raw = fetch.get("https://www.ebi.ac.uk/europepmc/webservices/rest/" + pmcid + "/fullTextXML")
+def parse_article(raw, doi, pmcid):
+    """Validate article-level identity and explicit license without fetching."""
+    # Reject non-UTF-8 XML before inspecting declarations (including UTF-16 bypasses).
+    raw.decode("utf-8-sig", errors="strict")
+    require(b"\x00" not in raw, "Unsupported XML encoding")
     # Some JATS documents carry an external DTD declaration. Remove only a
     # simple external reference; never load a DTD or permit internal entities.
     safe_xml = re.sub(br'<!DOCTYPE\s+article\s+(?:SYSTEM\s+"[^"<>]*"|PUBLIC\s+"[^"<>]*"\s+"[^"<>]*")\s*>',
@@ -161,6 +160,16 @@ def paper_record(fetch, doi, pmcid, *, split, family, curator, api_key=None):
     require(len(licenses) == 1, "Missing or multiple article licenses")
     license_url = licenses[0].get("{http://www.w3.org/1999/xlink}href")
     license_kind = rights(license_url)
+    return root, license_url, license_kind
+
+
+def paper_record(fetch, doi, pmcid, *, split, family, curator, api_key=None):
+    """Use explicit PMC identity and JATS article license, not OA status as rights."""
+    require(bool(PMCID.fullmatch(pmcid)), "Expected PMCID")
+    doi = doi_key(doi)
+    oa, cr = paper_metadata(fetch, doi, api_key)
+    raw = fetch.get("https://www.ebi.ac.uk/europepmc/webservices/rest/" + pmcid + "/fullTextXML")
+    root, license_url, license_kind = parse_article(raw, doi, pmcid)
     authors = [" ".join(str(a.get(k, "")).strip() for k in ("given", "family")).strip()
                for a in cr.get("author", [])]
     authors = [a for a in authors if a]
@@ -391,6 +400,8 @@ def review_queue(records):
 def handoff(records, reviews):
     """Only independently attested, hash-bound sources; no case or training export."""
     require(not audit(records), "Duplicate or split conflict in acquisition registry")
+    require(not any(r["provenance"].get("acquisition_mode") == "bundled_dataset_development_only"
+                    for r in records), "Development-only bundled data cannot enter source handoff")
     by_id = {r["source_id"]:r for r in reviews}
     require(len(by_id)==len(reviews) and set(by_id)=={r["source"]["id"] for r in records},
             "Missing, duplicate or orphan source reviews")

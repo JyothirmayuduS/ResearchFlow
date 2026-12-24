@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "observed_on": "2026-12-24",
+  "purpose": "Human-reviewed acquisition shortlist, not retrieved evidence, not a corpus, not evaluation",
+  "candidate_training_eligible": false,
+  "sources": [
+    {
+      "kind": "paper",
+      "discipline": "Environmental engineering",
+      "title": "picoSMMS: Development and Validation of a Low-Cost and Open-Source Soil Moisture Monitoring Station",
+      "doi": "10.3390/s25226907",
+      "pmcid": "PMC12656263",
+      "locator": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12656263/",
+      "observed_license": "CC-BY-4.0",
+      "family": "picosmms-soil-moisture",
+      "status": "catalog_candidate_only"
+    },
+    {
+      "kind": "paper",
+      "discipline": "Marine bioacoustics",
+      "title": "A machine learning pipeline for classification of cetacean echolocation clicks in large underwater acoustic datasets",
+      "doi": "10.1371/journal.pcbi.1009613",
+      "pmcid": "PMC8673644",
+      "locator": "https://pmc.ncbi.nlm.nih.gov/articles/PMC8673644/",
+      "observed_license": "CC-BY (version not independently checked)",
+      "family": "frasier-cetacean-click-classification",
+      "status": "catalog_candidate_only"
+    },
+    {
+      "kind": "paper",
+      "discipline": "Water instrumentation",
+      "title": "A Compact, Low-Cost, and Low-Power Turbidity Sensor for Continuous In Situ Stormwater Monitoring",
+      "doi": "10.3390/s24123926",
+      "pmcid": "PMC11207302",
+      "locator": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11207302/",
+      "observed_license": "CC-BY-4.0",
+      "family": "wang-stormwater-turbidity-2024",
+      "status": "catalog_candidate_only"
+    },
+    {
+      "kind": "dataset",
+      "provider": "uci",
+      "discipline": "Botany",
+      "title": "Iris",
+      "id": "53",
+      "doi": "10.24432/c56c76",
+      "locator": "https://archive.ics.uci.edu/dataset/53/iris",
+      "observed_license": "CC-BY-4.0",
+      "family": "uci-iris-fisher",
+      "status": "bundled_copy_development_pilot_only"
+    },
+    {
+      "kind": "dataset",
+      "provider": "uci",
+      "discipline": "Analytical chemistry",
+      "title": "Wine",
+      "id": "109",
+      "doi": "10.24432/c5pc7j",
+      "locator": "https://archive.ics.uci.edu/dataset/109/wine",
+      "observed_license": "CC-BY-4.0",
+      "family": "uci-wine-recognition",
+      "status": "bundled_copy_development_pilot_only"
+    },
+    {
+      "kind": "dataset",
+      "provider": "kaggle",
+      "discipline": "Botany",
+      "title": "Iris Flower Dataset",
+      "id": "arshid/iris-flower-dataset",
+      "locator": "https://www.kaggle.com/datasets/arshid/iris-flower-dataset",
+      "observed_license": "CC0 on Kaggle; original UCI catalog CC-BY-4.0",
+      "family": "uci-iris-fisher",
+      "status": "mirror_excluded_pending_upstream_rights_and_version_check"
+    },
+    {
+      "kind": "dataset",
+      "provider": "zenodo",
+      "discipline": "Meteorology",
+      "title": "Historical weather data",
+      "id": "15152636",
+      "doi": "10.5281/zenodo.15152636",
+      "locator": "https://zenodo.org/records/15152636",
+      "observed_license": "CC-BY-4.0",
+      "file": "weather_data_asia_2024-03-25_2024-04-16.csv",
+      "observed_md5": "7c9fc0714a9df2b09217c3e815fc6caa",
+      "family": "figueras-bargallo-weather-2025",
+      "status": "catalog_candidate_only",
+      "rights_note": "Verify upstream weather-data source and redistribution rights before import."
+    }
+  ]
+}

@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable, Literal
 from pydantic import BaseModel, Field
 
 from .research_intent import ResearchIntent, parse_research_intent
+from .reasoning_scope import direct_diagnostic
 
 UniversalMode = Literal["on", "shadow", "off"]
 ResponseMode = Literal[
@@ -124,6 +125,8 @@ class ExecutionPlan(BaseModel):
     response_mode: ResponseMode = "focused_answer"
     minimum_sufficient_reason: str = ""
     planner_source: Literal["llm", "deterministic_fallback", "hybrid"] = "deterministic_fallback"
+    # A narrow supplied-observation route; never suppress explicit research requests.
+    direct_diagnostic: bool = False
 
 
 def universal_intelligence_mode() -> UniversalMode:
@@ -195,6 +198,7 @@ META_DISCOURSE_WORDS: frozenset[str] = frozenset(
     published publish unpublished experimental experiment experiments
     limitation limitations finding findings evidence compatible compatibility
     previously earlier original originally following each every between among
+    including verified happen happens happening achieve achieves achieved attaining
     one two three four five six seven eight nine ten
     realistic practical minimal simple basic laptop desktop pc ram vram gb mb tb
     """.split()
@@ -972,6 +976,17 @@ def build_deterministic_plan(
         )
     )
 
+    # A user-supplied result diagnostic does not become a literature task
+    # simply because evaluation words or multiple scientific tokens appear.
+    local_diagnostic = direct_diagnostic(msg) and not (wants_literature or wants_novelty)
+    if local_diagnostic:
+        run_retrieval = False
+        wants_results = True
+        wants_datasets = False
+        capabilities = [c for c in capabilities if c not in ("literature_retrieval", "dataset_guidance")]
+        if "scientific_analysis" not in capabilities:
+            capabilities.append("scientific_analysis")
+
     scientific_topic = (
         " ".join(raw_concepts[:8]).strip() if domain_specified else None
     )
@@ -1003,7 +1018,9 @@ def build_deterministic_plan(
             run_retrieval = False
 
     # Pick minimum sufficient response mode.
-    if not domain_specified and (broad_exploration or wants_ideas):
+    if local_diagnostic:
+        response_mode: ResponseMode = "focused_answer"
+    elif not domain_specified and (broad_exploration or wants_ideas):
         response_mode: ResponseMode = "exploratory_ideas"
     elif not domain_specified and not wants_code and not wants_writing and not wants_explain:
         response_mode = "collaborative_clarification"
@@ -1117,12 +1134,12 @@ def build_deterministic_plan(
             wants_citations=wants_literature,
             wants_tables=wants_literature or wants_compare or response_mode == "exploratory_ideas",
             wants_datasets=wants_datasets,
-            wants_experiment_plan=wants_implement or (wants_evaluation and domain_specified and not broad_exploration),
+            wants_experiment_plan=wants_implement or (wants_evaluation and domain_specified and not broad_exploration and not local_diagnostic),
             wants_timeline=wants_timeline,
             wants_code=wants_code,
             wants_writing=wants_writing,
         ),
-        clarification_needed=bool(clarification_questions and (not domain_specified or broad_exploration)),
+        clarification_needed=bool(not local_diagnostic and clarification_questions and (not domain_specified or broad_exploration)),
         clarification_reason=(
             "No research domain or problem area was specified."
             if not domain_specified
@@ -1138,6 +1155,7 @@ def build_deterministic_plan(
         understanding=understanding,
         capabilities=capabilities,
         run_literature_retrieval=run_retrieval,
+        direct_diagnostic=local_diagnostic,
         retrieval_queries=queries,
         retrieval_rationale=(
             f"Scientific concepts identified ({', '.join(subject_concepts[:6])}) and prior work materially improves the answer."
@@ -1456,7 +1474,7 @@ def plan_request(
         resolved_entities=resolved_entities,
         resolved_operation=resolved_operation,
     )
-    if llm_call is None:
+    if llm_call is None or fallback.direct_diagnostic:
         return fallback
     # Pure greetings don't need a separate planner LLM call.
     if fallback.response_mode == "conversational" and _PURE_CONVERSATIONAL_RE.match(user_message or ""):

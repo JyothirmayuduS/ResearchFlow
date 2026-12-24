@@ -3216,7 +3216,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         verifier_llm_call=verifier_llm,
         verifier_provider_label=verifier_provider_label,
         repair_llm_call=repair_llm,
-        context=memory_block + "\nRECENT MESSAGES:\n" + json.dumps(history_dicts, ensure_ascii=False),
+        context=("" if plan.understanding.conversation_state.stale_context_discarded else
+                 memory_block + "\nRECENT MESSAGES:\n" + json.dumps(history_dicts, ensure_ascii=False)),
     )
     verified_reply = _normalize_student_markdown(verified_reply)
 
@@ -3233,7 +3234,9 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         review_warnings.append("Response was automatically refined; this does not establish factual correctness.")
     if v_report.numeric_status == "unverified":
         review_warnings.append("Explicit numerical results could not be fully checked by the arithmetic verifier.")
-    if v_report.context_review_spans and plan.understanding.conversation_state.is_follow_up and v_report.model_review_status != "reviewed":
+    if any(i.code == "phantom_source_reference" for i in v_report.issues):
+        review_warnings.append("The model referred to source material not supplied or retrieved. That attribution is unsupported.")
+    if v_report.context_review_spans and (plan.direct_diagnostic or plan.understanding.conversation_state.is_follow_up) and v_report.model_review_status != "reviewed":
         review_warnings.append("The answer introduces terms not found in the supplied context; verify any asserted facts.")
     # Put integrity warnings first so generator-supplied warnings cannot hide them.
     warnings = review_warnings + warnings

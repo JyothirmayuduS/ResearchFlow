@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from .doi_verify import normalize_doi
 from .claim_screen import novel_literal_spans
 from .numeric_verifier import review_numeric
+from .reasoning_scope import phantom_source_reference, inconsistent_gap
 from .retrieval_intelligence import EvidencePackage
 from .scientific_verifier import run_scientific_reasoning_checks
 from .semantic_planner import ExecutionPlan
@@ -173,6 +174,26 @@ def run_deterministic_checks(
                 repair_hint="Remove every unverified DOI and any claim attributed to it. Cite ONLY DOIs from the verified evidence pool (or none if empty).",
             )
         )
+
+    # Detached source references are not evidence. On the direct diagnostic
+    # route the user's observation is the source, not earlier model guesses.
+    source_context = user_message if plan.direct_diagnostic else user_message + "\n" + context
+    phantom = phantom_source_reference(text, source_context, bool(evidence.papers))
+    checks["no_phantom_source_reference"] = not phantom
+    if phantom:
+        issues.append(VerificationIssue(
+            code="phantom_source_reference", severity="major",
+            message="Response refers to source material that was not supplied or retrieved.",
+            repair_hint="Remove the unsupported source attribution; reason from actual supplied observations."
+        ))
+    gap_conflict = plan.direct_diagnostic and inconsistent_gap(user_message, text)
+    checks["supplied_comparison_consistent"] = not gap_conflict
+    if gap_conflict:
+        issues.append(VerificationIssue(
+            code="incorrect_supplied_difference", severity="major",
+            message="The stated percentage-point gap conflicts with supplied split measurements.",
+            repair_hint="Recalculate the difference from the two supplied values; distinguish percentage points from relative percent."
+        ))
 
     # 4. Missing-abstract-metric treated as research gap.
     gap_fab = bool(_GAP_FROM_MISSING_ABSTRACT_RE.search(text))

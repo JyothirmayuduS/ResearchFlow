@@ -48,6 +48,9 @@ def reviewed_shape_audit(cases):
             if value:
                 index[(field,value)].append((c.id,c.split))
     conflicts=[]
+    combined=defaultdict(list)
+    for (field,value),members in index.items():
+        combined[value].extend((ident,split,field) for ident,split in members)
     for (field,value),members in sorted(index.items()):
         split=Counter(s for _,s in members)
         cross=len(split)>1
@@ -56,6 +59,16 @@ def reviewed_shape_audit(cases):
             conflicts.append({"field":field,"shape_sha256":fingerprint(value),
                               "split_counts":dict(split),"case_ids":[i for i,_ in members][:30],
                               "cross_split":cross,"concentrated":concentrated})
+    # A chosen target in training must not become a rejected answer (or
+    # question) in held-out evaluation just because its field name changed.
+    for value,members in sorted(combined.items()):
+        train_fields={f for _,s,f in members if s=="train"}
+        eval_fields={f for _,s,f in members if s=="eval"}
+        if train_fields and eval_fields and train_fields.isdisjoint(eval_fields):
+            split=Counter(s for _,s,_ in members)
+            conflicts.append({"field":"cross_role","shape_sha256":fingerprint(value),
+                              "split_counts":dict(split),"case_ids":sorted({i for i,_,_ in members})[:30],
+                              "cross_split":True,"concentrated":False})
     return {"flags":len(conflicts),"cross_split_flags":sum(c["cross_split"] for c in conflicts),
             "concentration_flags":sum(c["concentrated"] for c in conflicts),"examples":conflicts[:50],
             "policy":"long fields only; exact masked shape across splits or >max(5,ceil(2% split)) within split",

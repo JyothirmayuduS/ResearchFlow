@@ -102,6 +102,15 @@ class CrossDisciplineBenchmark(unittest.TestCase):
         self.assertEqual(actual, text)
         self.assertEqual(_normalize_student_markdown(actual), text)
 
+    def test_combined_paper_and_data_question(self):
+        ask = "I still have just my laptop and phone. What papers and data should I use?"
+        intent = parse_research_intent(ask, idea="Predict urban traffic congestion")
+        self.assertIn("datasets", intent.requested_sections)
+        self.assertIn("literature", intent.requested_sections)
+        self.assertIn("traffic", intent.search_terms)
+        self.assertNotIn("laptop", intent.search_terms)
+        self.assertTrue(any("laptop and phone" in c for c in intent.technical_constraints))
+
     def test_resource_only_has_no_search_terms(self):
         for ask in ("I have a laptop and phone.", "I have no GPU and no funding.",
                     "I can spend ₹500 and have four weeks."):

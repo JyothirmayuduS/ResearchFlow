@@ -19,6 +19,7 @@ import argparse
 import gc
 import json
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +95,7 @@ def main() -> None:
     parser.add_argument("--save-steps", type=int, default=100, help="Periodic SFT and DPO checkpoint interval")
     parser.add_argument("--save-total-limit", type=int, default=2, help="Number of recent local periodic checkpoints to retain")
     parser.add_argument("--push-to-hub", default="", help="Optional HF repo id (e.g. user/researchflow-qwen)")
+    parser.add_argument("--audit-only", action="store_true", help="Validate reviewed dataset and prior audit on CPU; no model or tokenizer loading")
     parser.add_argument("--preflight-only", action="store_true", help="Validate token lengths without loading model weights")
     parser.add_argument("--smoke-test", action="store_true", help="Explicitly permit small seed runs; never upload a smoke adapter")
     parser.add_argument("--prior-sft")
@@ -105,9 +107,31 @@ def main() -> None:
     if args.save_steps < 1 or args.save_total_limit < 1:
         parser.error("Checkpoint interval and retention must be positive")
 
+    from training.run_integrity import (dpo_reference_digest, require_empty_output, sha_file,
+                                        snapshot_adapter, verify_exports, write_manifest)
+    if args.audit_only and (args.smoke_test or args.preflight_only or args.push_to_hub):
+        parser.error("--audit-only is a candidate audit, not a smoke test, token preflight or upload")
+    readiness = None
+    data_paths = {'sft': Path(args.sft_data)}
+    if args.run_dpo:
+        data_paths['dpo'] = Path(args.dpo_data)
     if Path(args.sft_data).name == "heldout_eval.jsonl" or (args.run_dpo and Path(args.dpo_data).name == "heldout_eval.jsonl"):
         raise SystemExit("Evaluation files cannot be passed to the trainer")
+    try:
+        input_digests = {name: sha_file(path) for name, path in data_paths.items()}
+    except OSError as exc:
+        raise SystemExit(f"Cannot read training data: {exc}") from exc
+
+    def check_inputs():
+        if any(sha_file(path) != input_digests[name] for name, path in data_paths.items()):
+            raise SystemExit("Training data changed after initial audit; abort rather than train on different bytes")
+
     if not args.preflight_only:
+        if not args.audit_only:
+            try:
+                require_empty_output(Path(args.output_dir))
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
         if args.push_to_hub:
             raise SystemExit("Automatic publishing is disabled. Evaluate and human-review the checkpoint before publishing separately.")
         if not args.smoke_test:
@@ -115,10 +139,8 @@ def main() -> None:
                 require_reviewed_dataset(args.sft_data, expected_file="sft_train.jsonl")
                 from training.candidate_readiness import verify_readiness
                 import re
-                if not args.confirm_reviewed_training or not re.fullmatch(r"[0-9a-f]{40}", args.base_revision or ""):
+                if not args.audit_only and (not args.confirm_reviewed_training or not re.fullmatch(r"[0-9a-f]{40}", args.base_revision or "")):
                     raise ValueError("Candidate requires explicit training confirmation and pinned --base-revision")
-                if Path(args.output_dir).exists() and any(Path(args.output_dir).iterdir()):
-                    raise ValueError("Candidate output directory must be empty")
                 readiness = verify_readiness(args.sft_data, prior_sft=args.prior_sft,
                     prior_dpo=args.prior_dpo, fresh_base=args.fresh_base_run)
                 print("[candidate readiness]", readiness)
@@ -130,6 +152,10 @@ def main() -> None:
                         raise ValueError("DPO must use the compiled dpo_train.jsonl")
             except (ValueError, OSError) as exc:
                 raise SystemExit(str(exc)) from exc
+            if args.audit_only:
+                check_inputs()
+                print("[audit-only] Reviewed package checks passed; no training authorized or model loaded.")
+                return
 
     # Even in explicit smoke-test mode, a compiled bundle must reproduce.
     # Legacy smoke datasets remain allowed, but are never candidate eligible.
@@ -185,6 +211,7 @@ def main() -> None:
             print("[preflight] DPO:", dpo_stats)
     except (ValueError, KeyError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
+    check_inputs()
     if args.preflight_only:
         return
     if not args.smoke_test and (sft_stats["examples"] < 500 or (args.run_dpo and dpo_stats["examples"] < 250)):
@@ -217,6 +244,25 @@ def main() -> None:
     else:
         model_kwargs["torch_dtype"] = torch.float32
 
+    # Write a run-specific manifest before expensive model loading. It never
+    # turns a smoke run into a candidate or claims historical adapter lineage.
+    out_dir = Path(args.output_dir)
+    require_empty_output(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    run_manifest = {
+        "schema": 1, "phase": "loading_model", "model": model_id,
+        "base_revision_requested": args.base_revision, "smoke_test": args.smoke_test,
+        "initialization": "fresh_base", "candidate_readiness": readiness,
+        "sft_sha256": input_digests["sft"],
+        "dpo_sha256": input_digests.get("dpo"),
+        "versions": {name: version(name) for name in ("torch", "transformers", "peft", "trl", "datasets", "accelerate")},
+        "settings": {"epochs": args.epochs, "batch_size": args.batch_size, "grad_accum": args.grad_accum,
+                     "lr": args.lr, "max_seq_len": args.max_seq_len, "lora_rank": args.lora_rank,
+                     "save_steps": args.save_steps, "save_total_limit": args.save_total_limit,
+                     "device": args.device, "fp16": use_fp16, "bf16": use_bf16, "seed": 42},
+        "exports": {}, "release_eligible": False,
+    }
+    write_manifest(out_dir, run_manifest, initial=True)
     model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
 
     lora_config = LoraConfig(
@@ -229,12 +275,13 @@ def main() -> None:
     )
 
     sft_ds = load_dataset("json", data_files=args.sft_data, split="train")
+    check_inputs()
     # Train on assistant completions instead of learning to reproduce the
     # long system/user prompt. The preflight has already checked full lengths.
     sft_ds = sft_ds.map(lambda row: {"prompt": row["messages"][:-1], "completion": row["messages"][-1:]},
                         remove_columns=sft_ds.column_names)
-    out_dir = Path(args.output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    run_manifest["phase"] = "sft_running"
+    write_manifest(out_dir, run_manifest)
 
     sft_args = SFTConfig(
         output_dir=str(out_dir / "sft"),
@@ -266,8 +313,13 @@ def main() -> None:
     )
     sft_trainer.train()
     sft_final = out_dir / "sft_final"
-    sft_trainer.save_model(str(sft_final))
+    # Export only the policy and tokenizer, without unsafe pickle artifacts.
+    sft_trainer.model.save_pretrained(str(sft_final), selected_adapters=["default"], safe_serialization=True)
     tokenizer.save_pretrained(str(sft_final))
+    run_manifest["exports"]["sft_final"] = snapshot_adapter(sft_final)
+    run_manifest["phase"] = "sft_complete"
+    write_manifest(out_dir, run_manifest)
+    verify_exports(out_dir)
     print(f"[train] SFT saved to {sft_final}")
 
     if args.run_dpo:
@@ -276,7 +328,9 @@ def main() -> None:
         gc.collect()
         if use_cuda:
             torch.cuda.empty_cache()
+        check_inputs()
         dpo_ds = load_dataset("json", data_files=args.dpo_data, split="train")
+        check_inputs()
         dpo_args = DPOConfig(
             output_dir=str(out_dir / "dpo"),
             num_train_epochs=1,
@@ -297,6 +351,8 @@ def main() -> None:
             seed=42,
             report_to="none",
         )
+        # A trained SFT policy needs a frozen copy of itself for DPO, not
+        # the original base model. Verify the reference after TRL initializes.
         dpo_trainer = DPOTrainer(
             model=trained_model,
             ref_model=None,
@@ -307,10 +363,26 @@ def main() -> None:
         if len(dpo_trainer.train_dataset) == 0:
             raise SystemExit("DPO dataset is empty after preprocessing; SFT adapter preserved, DPO aborted.")
         else:
+            def ref_digest(compare_initial):
+                return dpo_reference_digest(dpo_trainer.model, equal=torch.equal,
+                    tensor_bytes=lambda p: p.detach().cpu().contiguous().view(torch.uint8).numpy().tobytes(),
+                    compare_initial=compare_initial)
+            ref_before = ref_digest(True)
+            run_manifest["dpo_reference"] = {"kind": "frozen_sft_adapter", "before_sha256": ref_before}
+            run_manifest["phase"] = "dpo_running"
+            write_manifest(out_dir, run_manifest)
             dpo_trainer.train()
+            ref_after = ref_digest(False)
+            if ref_after != ref_before:
+                raise SystemExit("DPO reference changed; preserved SFT, refusing DPO export")
+            run_manifest["dpo_reference"]["after_sha256"] = ref_after
             dpo_final = out_dir / "dpo_final"
-            dpo_trainer.save_model(str(dpo_final))
+            dpo_trainer.model.save_pretrained(str(dpo_final), selected_adapters=["default"], safe_serialization=True)
             tokenizer.save_pretrained(str(dpo_final))
+            run_manifest["exports"]["dpo_final"] = snapshot_adapter(dpo_final)
+            run_manifest["phase"] = "dpo_complete"
+            write_manifest(out_dir, run_manifest)
+            verify_exports(out_dir)
             print(f"[train] DPO saved to {dpo_final}")
 
 

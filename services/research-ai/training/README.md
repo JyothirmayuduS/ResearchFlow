@@ -115,3 +115,45 @@ These are code-level integration and experimental checkpoints only.
 A stable inference host, strict structured output, model identity verification,
 independent quality evaluation and end-to-end load testing remain prerequisites
 for a production cutover. Free Colab sessions are not a production endpoint.
+
+### Training run safety and offline verification (draft)
+
+Before spending GPU quota, run the CPU-only package audit (no model or tokenizer
+loading):
+
+```bash
+python training/train_hf_lora.py --audit-only --fresh-base-run \
+  --sft-data /private/reviewed/sft_train.jsonl \
+  --dpo-data /private/reviewed/dpo_train.jsonl --run-dpo
+```
+
+Use `--prior-sft` and, if applicable, `--prior-dpo` instead of `--fresh-base-run`
+when auditing actual earlier training exports. This is a candidate data gate,
+not approval to train, and does not prove previous training consumption. The
+trainer still starts from the base model; continuing V0.1 requires a separate
+verified adapter and historical corpus lineage workflow.
+
+All runs (including smoke tests) now require a new or empty output directory.
+`run_integrity.json` captures input hashes, requested base revision, software
+versions, hyperparameters, phase, and hashes of completed safe adapter exports.
+The SFT export is recorded before DPO proceeds. On the supported TRL pretrained
+PEFT path, DPO must start against a frozen copy of the SFT adapter (`ref`), with
+all base/reference parameters frozen and the policy adapter trainable. It
+checks initial equality and the frozen reference digest after training, then
+exports only the `default` policy adapter. Unsupported reference behavior
+fails closed, leaving SFT intact. See the [TRL 1.20.0 implementation](https://github.com/huggingface/trl/blob/v1.20.0/trl/trainer/dpo_trainer.py).
+
+After copying a run's complete files to durable private storage, check them on
+CPU, even if DPO was interrupted:
+
+```bash
+python training/run_integrity.py /path/to/new-run
+```
+
+A matching inventory detects missing/changed files, not semantic correctness,
+model safety or malicious coordinated manifest edits. It is not a signed
+attestation or an exact optimizer resume function. The phase may remain
+`loading_model`, `sft_running` or `dpo_running` after interruption; periodic
+trainer checkpoints still require copies and separate recovery tests. No GPU
+or live PEFT training was used to validate this draft; run a bounded smoke
+experiment before a qualified candidate run. No automatic promotion.

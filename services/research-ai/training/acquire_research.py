@@ -204,6 +204,83 @@ def parse_article(raw, doi, pmcid):
     return root, license_url, license_kind
 
 
+def select_article_passages(root, *, limit=8):
+    """Select review leads across the body, not just its opening paragraphs.
+
+    Exact normalized paragraph text remains the evidence. Section metadata is
+    navigation context only, not a verified claim or a metric attribution.
+    """
+    require(1 <= limit <= 8, "Invalid passage limit")
+    body = root.find("./body")
+    if body is None:
+        return []
+    parents = {child: parent for parent in body.iter() for child in parent}
+    metric_re = re.compile(
+        r"(?i)\b(?:accuracy|precision|recall|f1(?:-score)?|auc|mae|rmse|mse|r2)\b[^.;\n]{0,35}?\d+(?:\.\d+)?(?:\s*%)?"
+    )
+    candidates = []
+    for i, p in enumerate(body.findall(".//p")):
+        ancestors = []
+        cursor = parents.get(p)
+        while cursor is not None and cursor is not body:
+            ancestors.append(cursor)
+            cursor = parents.get(cursor)
+        # Do not take figure/table captions or nested quoted paragraphs as
+        # continuous body prose; they require separately scoped extraction.
+        excluded = {"fig", "table-wrap", "table", "caption", "boxed-text", "disp-quote"}
+        if (any(a.tag in excluded | {"p"} for a in ancestors)
+                or any(a.tag in excluded | {"p"} for a in p.iter() if a is not p)):
+            continue
+        passage = " ".join("".join(p.itertext()).split())
+        if not 40 <= len(passage) <= 1400:
+            continue
+        sections = [a for a in reversed(ancestors) if a.tag == "sec"]
+        headings = [" ".join("".join(t.itertext()).split())
+                    for a in sections if (t := a.find("title")) is not None]
+        section_labels = " ".join([a.get("sec-type", "") for a in sections] + headings).casefold()
+        if re.search(r"\b(?:result|results|finding|findings|evaluation)\b", section_labels):
+            kind = "results"
+        elif re.search(r"\b(?:method|methods|methodology|materials|experimental|protocol)\b", section_labels):
+            kind = "methods"
+        elif re.search(r"\b(?:discussion|limitation|limitations|conclusion|conclusions)\b", section_labels):
+            kind = "discussion"
+        elif re.search(r"\b(?:introduction|background)\b", section_labels):
+            kind = "background"
+        else:
+            kind = "other"
+        mentions = [m.group(0) for m in metric_re.finditer(passage)][:8]
+        candidates.append({"paragraph_index": i, "section_path": headings,
+                           "section_kind": kind, "text": passage,
+                           "numeric_metric_leads": mentions})
+    chosen = {}
+    seen_text = set()
+    def add(row):
+        if len(chosen) < limit and row["paragraph_index"] not in chosen and row["text"] not in seen_text:
+            chosen[row["paragraph_index"]] = row
+            seen_text.add(row["text"])
+    # First ensure each available research section is represented.
+    for kind in ("methods", "results", "discussion", "background", "other"):
+        group = [r for r in candidates if r["section_kind"] == kind]
+        if group:
+            add(next((r for r in group if r["numeric_metric_leads"]), group[0])
+                if kind == "results" else group[0])
+    # Round-robin remaining substantive sections; a long methods section
+    # must not crowd out additional results or limitations. Fall back to other
+    # sections without assuming a fixed article structure.
+    for kinds in (("results", "methods", "discussion"), ("other", "background")):
+        groups = {kind: [r for r in candidates if r["section_kind"] == kind
+                         and r["paragraph_index"] not in chosen] for kind in kinds}
+        for i in range(max((len(g) for g in groups.values()), default=0)):
+            for kind in kinds:
+                if i < len(groups[kind]):
+                    add(groups[kind][i])
+                if len(chosen) >= limit:
+                    break
+            if len(chosen) >= limit:
+                break
+    return [chosen[i] for i in sorted(chosen)]
+
+
 def paper_record(fetch, doi, pmcid, *, split, family, curator, api_key=None):
     """Use explicit PMC identity and JATS article license, not OA status as rights."""
     require(bool(PMCID.fullmatch(pmcid)), "Expected PMCID")
@@ -216,25 +293,15 @@ def paper_record(fetch, doi, pmcid, *, split, family, curator, api_key=None):
     authors = [a for a in authors if a]
     title = (cr.get("title") or [""])[0]
     year = oa.get("publication_year")
-    # Extract only paragraph candidates from article body; preserve exact span and path.
-    # Do not infer method/metric bindings from proximity or generate unsupported claims.
-    passages = []
-    for i, p in enumerate(root.findall("./body//p")):
-        passage = " ".join("".join(p.itertext()).split())
-        if 40 <= len(passage) <= 1400:
-            # Numeric mentions are review leads, not verified metric bindings.
-            mentions = [match.group(0) for match in re.finditer(
-                r"(?i)\b(?:accuracy|precision|recall|f1(?:-score)?|auc|mae|rmse|mse|r2)\b[^.;\n]{0,35}?\d+(?:\.\d+)?(?:\s*%)?", passage)]
-            passages.append({"paragraph_index": i, "text": passage,
-                             "numeric_metric_leads": mentions[:8]})
-        if len(passages) == 8:
-            break
+    # Balanced, exact paragraph candidates only; never infer metric bindings.
+    passages = select_article_passages(root)
     require(bool(passages) and bool(authors) and isinstance(year, int) and len(title) >= 10,
             "Insufficient paper metadata or body")
     content = "\n".join(p["text"] for p in passages)
     return proposal(split, family, curator, "paper", ["doi:"+doi, "pmc:"+pmcid.lower()],
         {"provider": "Europe PMC", "article_xml_sha256": sha(raw), "openalex_id": oa.get("id"),
          "doi": doi, "pmcid": pmcid, "license_url": license_url, "passages": passages,
+         "passage_selection": "section_balanced_v1",
          "retraction_screen": "OpenAlex and Crossref only; not proof of absence"},
         Source(id="acq-"+sha(doi.encode())[:20], group=family, kind="external_fact", title=title,
                attribution="; ".join(authors), locator="https://doi.org/"+doi,

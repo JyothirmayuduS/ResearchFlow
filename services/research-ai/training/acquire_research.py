@@ -505,11 +505,110 @@ def review_queue(records):
              "checklist":dict.fromkeys(sorted(CHECKS),False),"notes":""} for r in records]
 
 
-def handoff(records, reviews):
+def is_projection(record):
+    """Detect a projected dataset even if the acquisition-mode marker was removed."""
+    p = record["provenance"]
+    return (p.get("acquisition_mode") == "official_projection_pending_review"
+            or p.get("provider") == "official numeric projection"
+            or record["source"]["id"].startswith("official-")
+            or any(k in p for k in ("projection_file", "projection_sha256"))
+            or any(alias.startswith("projection:") for alias in record["aliases"]))
+
+
+def verify_projections(records, directory):
+    """Recompute retained projection evidence; never certify original raw bytes or rights."""
+    selected = [r for r in records if is_projection(r)]
+    if not selected:
+        return []
+    require(directory is not None, "Numeric projection directory required")
+    directory = Path(directory)
+    require(directory.is_dir() and not directory.is_symlink(), "Projection directory invalid")
+    checked, files = [], set()
+    for record in selected:
+        p = record["provenance"]
+        source = Source.model_validate(record["source"])
+        family = record["family"]
+        require(record["kind"] == "dataset" and
+                p.get("acquisition_mode") == "official_projection_pending_review" and
+                p.get("provider") == "official numeric projection" and
+                source.kind == "external_fact" and source.paper is None,
+                "Invalid official projection record")
+        filename = p.get("projection_file")
+        require(bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{2,79}", family)) and
+                filename == family + ".csv" and filename not in files,
+                "Unsafe or duplicate projection filename")
+        files.add(filename)
+        path = directory / filename
+        require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MAX_BYTES,
+                "Missing or invalid numeric projection file")
+        raw = path.read_bytes()
+        projection_sha = sha(raw)
+        artifact = p.get("artifact_sha256", "")
+        version, scope = p.get("version"), p.get("scope_note")
+        require(isinstance(artifact, str) and re.fullmatch(r"[0-9a-f]{64}", artifact) and
+                type(p.get("raw_bytes")) is int and 0 < p["raw_bytes"] <= MAX_BYTES and
+                isinstance(version, str) and bool(version.strip()) and
+                isinstance(scope, str) and bool(scope.strip()) and
+                projection_sha == p.get("projection_sha256") and
+                {"artifact:" + artifact, "projection:" + projection_sha} <= set(record["aliases"]) and
+                source.id == "official-" + sha((source.locator + version + artifact).encode())[:24],
+                "Projection or artifact provenance mismatch")
+        receipts = p.get("sources")
+        require(isinstance(receipts, list) and bool(receipts) and all(
+            isinstance(r, dict) and isinstance(r.get("endpoint"), str) and
+            urlsplit(r["endpoint"]).scheme == "https" and
+            bool(urlsplit(r["endpoint"]).hostname) and
+            not urlsplit(r["endpoint"]).username and not urlsplit(r["endpoint"]).password and
+            not urlsplit(r["endpoint"]).query and not urlsplit(r["endpoint"]).fragment and
+            isinstance(r.get("sha256"), str) and bool(re.fullmatch(r"[0-9a-f]{64}", r["sha256"])) and
+            type(r.get("bytes")) is int and 0 < r["bytes"] <= MAX_BYTES
+            for r in receipts) and any(r["sha256"] == artifact and r["bytes"] == p["raw_bytes"]
+            for r in receipts), "Raw artifact fetch receipt mismatch")
+        for receipt in receipts:
+            date.fromisoformat(receipt["accessed_on"])
+        declared = p.get("statistics")
+        require(isinstance(declared, dict) and isinstance(declared.get("columns"), dict),
+                "Projection statistics missing")
+        # Every retained column is numeric, even when omitted from published statistics.
+        headers = next(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True), [])
+        compute_csv(raw, headers)
+        stats, hashes = compute_csv(raw, list(declared["columns"]))
+        require(canonical(stats) == canonical(declared) and hashes == p.get("row_hashes") and
+                p.get("row_hash_scope") == "numeric projection only; not original rows" and
+                canonical(json.loads(source.content)) == canonical(
+                    {"statistics": stats, "units_and_scope": scope, "source_version": version}),
+                "Projection statistics, row hashes or source content mismatch")
+        checked.append({"source_id": source.id, "source_sha256": digest(record),
+                        "projection_file": filename, "projection_sha256": projection_sha,
+                        "rows": stats["rows"]})
+    require({entry.name for entry in directory.iterdir()} == files,
+            "Unexpected or missing files in projection directory")
+    return checked
+
+
+def verify_pending_package(registry, queue, directory):
+    """Verify a quarantined registry and exact pending queue, without granting approval."""
+    records = registry["records"]
+    require(registry.get("candidate_training_eligible") is False and
+            registry.get("release_eligible") is False and not audit(records) and
+            registry.get("conflicts") == [], "Registry eligibility or conflict mismatch")
+    expected = review_queue(records)
+    require(canonical(expected) == canonical(queue) == canonical(registry.get("review_queue")),
+            "Pending review queue missing, changed, or mismatched")
+    checked = verify_projections(records, directory)
+    return {"registry_sha256": sha(canonical(registry)), "records": len(records),
+            "pending_reviews": len(expected), "projections": checked,
+            "human_approved_reviews": 0, "candidate_training_eligible": False,
+            "release_eligible": False, "original_raw_bytes_reverified": False,
+            "review_identity_verified": False}
+
+
+def handoff(records, reviews, *, projection_dir=None):
     """Only independently attested, hash-bound sources; no case or training export."""
     require(not audit(records), "Duplicate or split conflict in acquisition registry")
     require(not any(r["provenance"].get("acquisition_mode") == "bundled_dataset_development_only"
                     for r in records), "Development-only bundled data cannot enter source handoff")
+    verify_projections(records, projection_dir)
     by_id = {r["source_id"]:r for r in reviews}
     require(len(by_id)==len(reviews) and set(by_id)=={r["source"]["id"] for r in records},
             "Missing, duplicate or orphan source reviews")
@@ -554,6 +653,9 @@ def main():
             p2.add_argument("--csv",type=Path,required=True); p2.add_argument("--columns",nargs="+",required=True)
             p2.add_argument("--version",required=True); p2.add_argument("--public-non-sensitive",action="store_true")
     p=cmd.add_parser("handoff"); p.add_argument("--registry",type=Path,required=True); p.add_argument("--reviews",type=Path,required=True)
+    p.add_argument("--projection-dir", type=Path)
+    p=cmd.add_parser("verify-pending"); p.add_argument("--registry", type=Path, required=True)
+    p.add_argument("--reviews", type=Path, required=True); p.add_argument("--projection-dir", type=Path, required=True)
     for sub in cmd.choices.values():
         sub.add_argument("--out",type=Path,required=True)
     args=parser.parse_args()
@@ -561,9 +663,11 @@ def main():
     key=os.getenv("OPENALEX_API_KEY")
     if args.command=="discover":
         result={"records":discover(fetch,args.query,args.limit,key),"receipts":fetch.receipts}
+    elif args.command=="verify-pending":
+        result=verify_pending_package(read_json(args.registry),read_json(args.reviews),args.projection_dir)
     elif args.command=="handoff":
         registry=read_json(args.registry)["records"]
-        result={"sources_by_split":handoff(registry,read_json(args.reviews)),
+        result={"sources_by_split":handoff(registry,read_json(args.reviews),projection_dir=args.projection_dir),
                 "candidate_training_eligible":False,"review_identity_verified":False}
     else:
         if args.command=="paper":

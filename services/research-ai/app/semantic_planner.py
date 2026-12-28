@@ -197,6 +197,7 @@ META_DISCOURSE_WORDS: frozenset[str] = frozenset(
     shortlist shortlisting rank ranking prioritize prioritizing narrow narrowing
     select selecting selection choose choosing based feasible feasibility
     published publish unpublished experimental experiment experiments
+    investigating retrieved propose proposed reproducible follow-up
     limitation limitations finding findings evidence compatible compatibility
     previously earlier original originally following each every between among
     including verified happen happens happening achieve achieves achieved attaining

@@ -73,6 +73,12 @@ def extract_source_question(message: str) -> SuppliedSourceQuestion | None:
         return SuppliedSourceQuestion(excerpt, question, 'causal_support')
     if _NUMERIC_ASK.search(question) and _EXACT_ASK.search(question):
         return SuppliedSourceQuestion(excerpt, question, 'exact_numeric')
+    # Specific factual source questions (method, population, named system,
+    # location, dates, etc.) need the same source-only boundary as numerical
+    # questions. Open-ended interpretation and compound requests remain
+    # outside this extractive contract.
+    if re.match(r'^(?:which|what|who|where|when|how many|how much)\b', question, re.I):
+        return SuppliedSourceQuestion(excerpt, question, 'specific_fact')
     return None
 
 

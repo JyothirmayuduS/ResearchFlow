@@ -28,6 +28,22 @@ _ATTRIBUTED = re.compile(
     r"demonstrat\w*|achiev\w*|observ\w*|concluded?|suggest(?:s|ed)?)\b",
     re.I,
 )
+# A reported-finding heading explicitly requests factual source attribution.
+# It remains a claim boundary even if the model never supplied a citation.
+# Proposed experimental targets are not claims about an existing study.
+_REPORTED_HEADING = re.compile(
+    r"^\s*(?:[-*+]\s+|#{1,6}\s+|\d+[.)]\s+)?\*{0,2}"
+    r"(?:published|reported|actual|verified|established|prior(?:\s+research)?)"
+    r"\s+(?:findings?|results?|evidence|observations?|methods?)\s*\*{0,2}\s*:?\s*\*{0,2}",
+    re.I,
+)
+_EVIDENCE_UNAVAILABLE = re.compile(
+    r"^\s*(?:no\s+(?:verified|confirmed|relevant|published|source-backed)\b|none\b|"
+    r"(?:I\s+)?(?:cannot|could\s+not|can.t|was\s+unable\s+to)\s+(?:verify|confirm|find)|"
+    r"not\s+(?:verified|confirmed|available|established|reported)|"
+    r"(?:the\s+)?(?:evidence|abstract|excerpt|source)\s+(?:is\s+unavailable|does\s+not\s+(?:report|state|specify)))", re.I,
+)
+
 _METRIC_RESULT = re.compile(
     r"\b(?:accuracy|n?rmse|mae|mape|precision|recall|f1(?:[- ]score)?|r(?:2|²|\^2))\b"
     r"\s*(?:\([^)]{0,25}\)\s*)?(?:of\s+|was\s+|is\s+|=\s*|:\s*|at\s+)?[~≈]?[+-]?\d"
@@ -355,10 +371,14 @@ def publication_attribution_issues(text: str, evidence: EvidencePackage) -> list
     if any(len(title_key(t)) >= 25 and title_key(t) in normalized_text for t in evidence.rejected_titles):
         errors.add("rejected_source_reappeared")
     table_header: list[str] = []
+    reported_section = False
     for line in text.splitlines():
         cells = _table_cells(line)
         if line.lstrip().startswith("#"):
             table_header = []
+            reported_section = bool(_REPORTED_HEADING.match(line))
+        elif re.match(r"^\s*\*\*(?:proposed|candidate|hypothesis|next step|experiment|validation|baseline)\b", line, re.I):
+            reported_section = False
         if not line.strip():
             continue
         if cells and not table_header and _table_header(cells):
@@ -373,7 +393,11 @@ def publication_attribution_issues(text: str, evidence: EvidencePackage) -> list
             continue
         elif not cells:
             table_header = []
-        attr = bool(_ATTRIBUTED.search(line))
+        heading = _REPORTED_HEADING.match(line)
+        claim = line[heading.end():].strip(" -*:") if heading else ""
+        section_claim = line.strip(" -*:") if reported_section and not heading else ""
+        attr = bool(_ATTRIBUTED.search(line)) or bool(heading and claim and not _EVIDENCE_UNAVAILABLE.match(claim))
+        attr = attr or bool(section_claim and not _EVIDENCE_UNAVAILABLE.match(section_claim))
         for cite in _CITATION_AUTHOR.finditer(line):
             surname, year = (cite.group(1), cite.group(2)) if cite.group(1) else (cite.group(3), cite.group(4))
             matching = [
@@ -402,7 +426,10 @@ def safe_catalog_reply(evidence: EvidencePackage) -> str:
         "I could not verify the generated literature claims, so I have withheld that draft rather than present unsupported findings."
     ]
     if not evidence.papers:
-        lines.append("No relevant published records could be confirmed in this retrieval. Search again using the research topic, and check the publisher's record and full text before drawing conclusions.")
+        if evidence.retrieval_executed:
+            lines.append("No relevant published records could be confirmed in this retrieval. Search again using the research topic, and check the publisher's record and full text before drawing conclusions.")
+        else:
+            lines.append("No verified published source was available for this turn. No literature finding is established; provide a source excerpt or request a literature search before drawing conclusions.")
         return "\n\n".join(lines)
     lines.append("Catalog records available for inspection (publication metadata only; findings and full text not independently verified):")
     for paper in evidence.papers:

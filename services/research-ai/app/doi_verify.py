@@ -146,7 +146,9 @@ def verify_paper(paper: dict[str, Any], intent: ResearchIntent) -> dict[str, Any
     doi_ok = bool(doi and re.match(r"^10\.\d{4,9}/\S+", doi))
     relevant = paper_passes_topic_gate(item, intent)
     source_ok = has_stable_source_id(item) or has_usable_publication_metadata(item)
-    item["doi_verified"] = doi_ok
+    item["doi_metadata_reported"] = doi_ok
+    # Live publication records carry catalog metadata, not a DOI resolution check.
+    item["doi_verified"] = doi_ok and not item.get("publication_status")
     item["topic_relevant"] = relevant
     item["relevance_class"] = classify_relevance(item, intent)
     item["source_id"] = doi or str(
@@ -154,7 +156,9 @@ def verify_paper(paper: dict[str, Any], intent: ResearchIntent) -> dict[str, Any
     )
     item["provider"] = str(item.get("source") or item.get("provider") or "")
     item["verification_status"] = (
-        "verified"
+        "catalog_confirmed_published"
+        if item.get("publication_status") == "catalog_confirmed_published" and relevant
+        else "verified"
         if doi_ok and relevant
         else "topic_rejected"
         if not relevant

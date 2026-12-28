@@ -2903,6 +2903,7 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
         provider_failures=failures,
         rerank_llm_call=rerank_fn,
         max_papers=limit,
+        require_published=True,
     )
 
 
@@ -2934,7 +2935,10 @@ def _evidence_to_legacy_papers(evidence: Any) -> list[dict[str, Any]]:
                 "url": p.url or "",
                 "abstract": p.abstract,
                 "topic_relevant": True,
-                "evidence_status": "accepted",
+                "evidence_status": p.evidence_status if evidence.published_only else "accepted",
+                "publication_status": p.publication_status,
+                "license_status": p.license_status,
+                "retraction_status": p.retraction_status,
                 "relevance_type": p.relevance_type,
                 "_evidence": ev,
             }
@@ -2953,9 +2957,34 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     from .provider_router import get_router
     from .render import apply_deterministic_facts, remember_intent, remember_papers, reset_turn
     from .response_verifier import verify_and_repair
+    from .published_response import publication_attribution_issues
     from .semantic_planner import plan_request, plan_telemetry, plan_to_compat_intent
 
     reset_turn()
+    # Standalone, explicitly bound calculations must not depend on a model
+    # draft, retrieved source text, or stale conversation operands.
+    from .research_math import parse_standalone
+
+    math_result = parse_standalone(req.user_message)
+    if math_result is not None:
+        if ai_mode() == "live":
+            _set_live_meta(
+                provider="researchflow-local",
+                model="not_used",
+                orchestration="deterministic:research_math",
+            )
+            _current_live_meta()["answer_source"] = "deterministic_research_math"
+        return ChatOutput(
+            status="ok" if math_result.status in ("computed", "undefined") else "needs_input",
+            evidence_refs=[],
+            warnings=[
+                "Computed or declined from explicit current-turn inputs only. No model, external sources, or independent scientific review were used.",
+                "Unsupported wording or compound research requests do not qualify for this calculator.",
+            ],
+            confidence=0.5,
+            output={"reply": math_result.reply, "calculation_status": math_result.status,
+                    "calculation_operation": math_result.operation},
+        )
     # Index the COMPLETE persisted conversation before slicing the recent window
     # so older candidate lists, decisions, and constraints are never silently lost.
     full_history_dicts = [
@@ -3197,7 +3226,11 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan
     # and strictly bounded by the accepted/rejected evidence lifecycle.
     # Never append boilerplate timeline/dataset blocks while still asking for clarification.
-    if plan.response_mode != "collaborative_clarification" and (
+    # Check generated source claims before the legacy renderer can strip an
+    # invalid DOI or a rejected line (which would hide the original violation
+    # from the final verifier). Bounded repair can still fix the original text.
+    raw_source_issues = publication_attribution_issues(reply_text, evidence)
+    if not raw_source_issues and plan.response_mode != "collaborative_clarification" and (
         (plan.include_literature_table and legacy_papers)
         or plan.include_dataset_sources
         or plan.include_timeline

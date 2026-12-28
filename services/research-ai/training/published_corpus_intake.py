@@ -61,7 +61,7 @@ REQUIRED_HISTORY = {
 }
 DOI_RE = re.compile(r"10\.\d{4,9}/[^\s<>\"?#]+", re.I)
 HASH_RE = re.compile(r"[0-9a-f]{64}")
-NOTICE_RE = re.compile(r"^\s*(?:retraction|retracted|withdrawn|withdrawal|corrigendum|erratum|correction|expression of concern|editorial notice|publisher correction|author correction)\b", re.I)
+NOTICE_RE = re.compile(r"^\s*(?:retraction|retracted|withdrawn|withdrawal|corrigendum|erratum|correction|expression of concern|editorial notice|publisher correction|author correction|(?:guest )?editorial|preface|foreword|introduction to (?:the )?special issue|special issue|acknowledg(?:e)?ments? (?:to|of) (?:the )?reviewers?|call for (?:papers|submissions))\b", re.I)
 
 def require(ok, message):
     if not ok:
@@ -283,6 +283,11 @@ def choose(candidates, historical, train_n, eval_n, salt, complete):
     for i,c in enumerate(candidates): components.setdefault(find(i),[]).append(c)
     filtered=[];rejected=[];by=Counter()
     for group in components.values():
+        # Re-screen the same title gate during offline resplitting; older pilot
+        # manifests can contain catalogue items mislabeled as journal articles.
+        if any(NOTICE_RE.search(c["title"]) for c in group):
+            rejected.extend({"doi":c["doi"],"reason":"notice_or_editorial_family"} for c in group)
+            continue
         overlap=next((h for h in historical if any(family_overlap(c,h) for c in group)),None)
         if overlap is not None:
             rejected.extend({"doi":c["doi"],"reason":"historical_family_overlap",

@@ -22,6 +22,14 @@ class Tests(unittest.TestCase):
         self.assertIsNone(p.doi_key("10.1234/ABC?token=x"))
     def test_notice(self):
         with self.assertRaisesRegex(ValueError,"notice"): accepted(record(title="Retraction: A published paper"))
+    def test_nonresearch_catalog_items(self):
+        for title in ("Preface to the Special Issue on research methods",
+                      "Acknowledgment to Reviewers of Example Journal",
+                      "Guest Editorial: science and methodology", "Special Issue on Quantum Optics"):
+            with self.assertRaisesRegex(ValueError,"notice"): accepted(record(title=title))
+        old=accepted();old["title"]="Acknowledgment to Reviewers of Example Journal"
+        out,rejected,_=p.choose([old],[],1,1,"salt",True)
+        self.assertEqual(out,[]);self.assertEqual(rejected[0]["reason"],"notice_or_editorial_family")
     def test_preprint_type(self):
         r=record();r["type"]="posted-content"
         with self.assertRaisesRegex(ValueError,"article_type"): accepted(r)

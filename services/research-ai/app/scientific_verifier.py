@@ -12,6 +12,7 @@ from typing import Any
 
 from .doi_verify import normalize_doi
 from .claim_screen import causal_overclaim
+from .source_claim_scope import extract_source_question, numeric_source_draft_issue
 from .numeric_verifier import NumericReview
 from .retrieval_intelligence import EvidencePackage
 
@@ -215,11 +216,20 @@ def run_scientific_reasoning_checks(
         issues.append(
             {
                 "code": "invalid_causal_conclusion",
-                "severity": "major",
+                "severity": "critical",
                 "message": "Reply infers causation directly from correlation or observational data without caveat.",
                 "repair_hint": "Distinguish association from causation and note confounding / identification assumptions.",
             }
         )
+
+    # An explicit supplied excerpt is different from a retrieved paper. Match
+    # literal source material; never treat an arbitrary number as evidence.
+    scope_issue = numeric_source_draft_issue(text, extract_source_question(user_message))
+    checks["supplied_source_numeric_grounding"] = scope_issue is None
+    if scope_issue:
+        issues.append({"code": "unbound_supplied_source_result", "severity": "critical",
+                       "message": "Exact supplied-source answer failed: " + scope_issue,
+                       "repair_hint": "Quote the exact source phrase on an Evidence: line, or state the requested result cannot be verified from the supplied excerpt. Do not infer scope from related numbers or claim the full paper omitted it."})
 
     # 3. Accuracy alone on severely imbalanced data.
     hit_imb = bool(_IMBALANCED_ACCURACY_RE.search(text))

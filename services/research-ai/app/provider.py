@@ -2867,6 +2867,10 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
             retrieval_status=status,
             queries_used=[],
             evidence_summary_note="Skipped retrieval: no concrete scientific topic or unnecessary for turn.",
+            # Published claims remain subject to publication integrity even
+            # when explicit retrieval is skipped. An empty allowlist is not
+            # authorization to assert findings from a model's memory.
+            published_only=True,
         )
     queries = build_scientific_queries(plan)
     if not queries:
@@ -2875,6 +2879,7 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
             retrieval_status="skipped_no_topic",
             queries_used=[],
             evidence_summary_note="Skipped retrieval: no substantive scientific query terms.",
+            published_only=True,
         )
     limit = int(os.getenv("LITERATURE_RETRIEVAL_LIMIT", "8") or "8")
     raw_papers, failures = search_literature_candidates(queries, limit=limit)
@@ -2903,6 +2908,7 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
         provider_failures=failures,
         rerank_llm_call=rerank_fn,
         max_papers=limit,
+        require_published=True,
     )
 
 
@@ -2934,7 +2940,10 @@ def _evidence_to_legacy_papers(evidence: Any) -> list[dict[str, Any]]:
                 "url": p.url or "",
                 "abstract": p.abstract,
                 "topic_relevant": True,
-                "evidence_status": "accepted",
+                "evidence_status": p.evidence_status if evidence.published_only else "accepted",
+                "publication_status": p.publication_status,
+                "license_status": p.license_status,
+                "retraction_status": p.retraction_status,
                 "relevance_type": p.relevance_type,
                 "_evidence": ev,
             }
@@ -2953,9 +2962,96 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     from .provider_router import get_router
     from .render import apply_deterministic_facts, remember_intent, remember_papers, reset_turn
     from .response_verifier import verify_and_repair
+    from .published_response import publication_attribution_issues
     from .semantic_planner import plan_request, plan_telemetry, plan_to_compat_intent
 
     reset_turn()
+    # Standalone, explicitly bound calculations must not depend on a model
+    # draft, retrieved source text, or stale conversation operands.
+    from .research_math import (
+        parse_standalone, recognize_calculation_request, unsupported_standalone_clarification,
+    )
+
+    math_result = parse_standalone(req.user_message)
+    if math_result is None:
+        math_result = unsupported_standalone_clarification(req.user_message)
+    unrouted_math = math_result is None and recognize_calculation_request(req.user_message) is not None
+    if math_result is not None:
+        if ai_mode() == "live":
+            _set_live_meta(
+                provider="researchflow-local",
+                model="not_used",
+                orchestration="deterministic:research_math",
+            )
+            _current_live_meta()["answer_source"] = "deterministic_research_math"
+        return ChatOutput(
+            status="ok" if math_result.status in ("computed", "undefined") else "needs_input",
+            evidence_refs=[],
+            warnings=[
+                "Computed or declined from explicit current-turn inputs only. No model, external sources, or independent scientific review were used.",
+                "Unsupported wording or compound research requests do not qualify for this calculator.",
+            ],
+            confidence=0.5,
+            output={"reply": math_result.reply, "calculation_status": math_result.status,
+                    "calculation_operation": math_result.operation},
+        )
+    # An explicit sufficiency question about correlation/observational evidence
+    # can be answered without a model. Never route a compound task, a request
+    # involving identification assumptions, or a negated question here.
+    from .source_claim_scope import (extract_source_question, is_causal_support_question,
+                                     causal_assessment_reply, assess_natural_study_design)
+    supplied_scope = extract_source_question(req.user_message)
+    natural_design = assess_natural_study_design(req.user_message)
+    causal_scope = ((supplied_scope is not None and supplied_scope.kind == "causal_support")
+                    or is_causal_support_question(req.user_message) or natural_design is not None)
+    if causal_scope:
+        if ai_mode() == "live":
+            _set_live_meta(provider="researchflow-local", model="not_used",
+                           orchestration="deterministic:causal_sufficiency")
+            _current_live_meta()["answer_source"] = "bounded_causal_sufficiency"
+        return ChatOutput(status="ok", evidence_refs=[], confidence=0.5,
+            warnings=["This assesses the stated design or association only; no source or causal assumptions were independently verified."],
+            output={"reply": natural_design.reply if natural_design else causal_assessment_reply(), "evidence_assessment": "not_justified_from_stated_design",
+                    **({"study_design": natural_design.design} if natural_design else {})})
+    # Explicit single-source factual asks use a dedicated extractive contract,
+    # not a full research generation prompt. The model can select an immutable
+    # passage ID, never author the displayed evidence or expand retrieval scope.
+    if supplied_scope is not None and supplied_scope.kind in ("exact_numeric", "specific_fact"):
+        from .source_span_grounding import (
+            source_candidates, selection_prompts, selected_span, span_reply,
+        )
+        candidates = source_candidates(supplied_scope)
+        selected = None
+        provider_label, model_label = "researchflow-local", "not_used"
+        attempted = False
+        generation_failed = False
+        if candidates and ai_mode() == "live":
+            sys_p, usr_p, schema_h = selection_prompts(supplied_scope, candidates)
+            attempted = True
+            try:
+                raw, actual_provider, actual_model = _call_routed_json("balanced", sys_p, usr_p, schema_h)
+                provider_label, model_label = PROVIDER_SPECS[actual_provider].label, actual_model
+                selected = selected_span(raw, candidates)
+            except LiveProviderError:
+                generation_failed = True
+                provider_label, model_label = "researchflow", "unavailable"
+        if ai_mode() == "live":
+            _set_live_meta(provider=provider_label, model=model_label,
+                           orchestration="bounded:source_span_selection")
+            _current_live_meta()["answer_source"] = "bounded_source_span_selection"
+        warnings = ["Only a candidate literal source quotation or scoped abstention is returned; the requested result was not independently verified."]
+        if generation_failed:
+            warnings.append("Source-selection generation was unavailable; no result is certified.")
+        return ChatOutput(
+            status="ok" if selected is not None else "needs_input",
+            evidence_refs=[],  # user-supplied source metadata is not independently verified
+            warnings=warnings, confidence=0.5,
+            output={
+                "reply": span_reply(supplied_scope, selected),
+                "evidence_assessment": "candidate_quote_only" if selected is not None else "unverified",
+                "source_selection_attempted": attempted,
+            },
+        )
     # Index the COMPLETE persisted conversation before slicing the recent window
     # so older candidate lists, decisions, and constraints are never silently lost.
     full_history_dicts = [
@@ -3066,6 +3162,54 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         render_catalog_records, scrub_unconfirmed_dataset_links)
 
     evidence = _retrieve_evidence_for_plan(plan)
+    # A compact evidence-plus-experiment task can use a two-part typed
+    # projection. Never display the model's free-form published claims.
+    from .evidence_workflow import (
+        eligible_workflow, candidate_spans, workflow_selection_prompts,
+        selected_workflow_span, workflow_plan_prompts, workflow_payload, render_workflow,
+    )
+    if eligible_workflow(plan, req.user_message) and ai_mode() == "live":
+        spans = candidate_spans(evidence, plan)
+        selected = None
+        raw_proposal = None
+        provider_label, model_label = "researchflow-local", "not_used"
+        warnings = [
+            "The quoted source passage is literal catalog text; its scientific interpretation and the proposed experiment were not independently verified."
+        ]
+        # Independent source selection uses the adapter's trained reply-string
+        # contract. No model-generated paper claim is emitted as evidence.
+        if spans:
+            sys_p, usr_p, schema_h = workflow_selection_prompts(req.user_message, plan, spans)
+            try:
+                raw_selection, proc_provider, proc_model = _call_routed_json(
+                    plan.model_tier, sys_p, usr_p, schema_h)
+                provider_label, model_label = PROVIDER_SPECS[proc_provider].label, proc_model
+                selected = selected_workflow_span(raw_selection, spans)
+            except LiveProviderError as exc:
+                if request_stopped(exc):
+                    raise live_http_error(exc) from exc
+                warnings.append("Evidence selection was unavailable; no finding is certified.")
+        # Preserve the source even if the separately generated plan fails.
+        rem_workflow = remaining_budget_sec()
+        if rem_workflow is None or rem_workflow >= 10.0:
+            sys_p, usr_p, schema_h = workflow_plan_prompts(req.user_message, plan, selected)
+            try:
+                raw_proposal, proc_provider, proc_model = _call_routed_json(
+                    plan.model_tier, sys_p, usr_p, schema_h)
+                provider_label, model_label = PROVIDER_SPECS[proc_provider].label, proc_model
+            except LiveProviderError as exc:
+                if request_stopped(exc):
+                    raise live_http_error(exc) from exc
+                warnings.append("The proposed follow-up could not be completed within the available model service.")
+        raw_workflow = workflow_payload(selected, raw_proposal)
+        projected, refs, complete = render_workflow(raw_workflow, req.user_message, spans)
+        _set_live_meta(provider=provider_label, model=model_label,
+                       orchestration="bounded:evidence_workflow")
+        _current_live_meta()["answer_source"] = "bounded_evidence_workflow_projection"
+        return ChatOutput(status="ok" if complete else "needs_input", evidence_refs=refs,
+                          confidence=0.5, warnings=warnings,
+                          output={"reply": projected, "evidence_assessment": "candidate_quote_only" if refs else "unverified",
+                                  "workflow_contract_complete": complete})
     legacy_papers = _evidence_to_legacy_papers(evidence) if (plan.include_literature_table and evidence.papers) else []
     remember_papers(
         legacy_papers,
@@ -3197,7 +3341,11 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan
     # and strictly bounded by the accepted/rejected evidence lifecycle.
     # Never append boilerplate timeline/dataset blocks while still asking for clarification.
-    if plan.response_mode != "collaborative_clarification" and (
+    # Check generated source claims before the legacy renderer can strip an
+    # invalid DOI or a rejected line (which would hide the original violation
+    # from the final verifier). Bounded repair can still fix the original text.
+    raw_source_issues = publication_attribution_issues(reply_text, evidence)
+    if not raw_source_issues and plan.response_mode != "collaborative_clarification" and (
         (plan.include_literature_table and legacy_papers)
         or plan.include_dataset_sources
         or plan.include_timeline
@@ -3281,6 +3429,12 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Preserve verified evidence DOIs only (never invent evidence_refs).
     warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
     review_warnings = []
+    if unrouted_math:
+        warning = "This request includes a calculation outside the verified calculator format. Any numerical calculation in the model reply is unverified; provide explicit inputs to the calculator separately."
+        review_warnings.append(warning)
+        # The warning travels with prose even on clients that do not display
+        # separate warning metadata. Preserve other requested research work.
+        verified_reply = "**Calculation not verified:** " + warning + "\n\n" + verified_reply
     if scoped_answer:
         warnings = []
         review_warnings.append(scoped_answer.warning)
@@ -3314,7 +3468,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         "status": "ok" if computed_reply or integrity_draft_replaced or scoped_answer else (raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok"),
         "evidence_refs": list(evidence.allowed_dois),
         "warnings": [str(w) for w in warnings[:6]],
-        "confidence": 0.5 if (scoped_answer or computed_reply or integrity_draft_replaced) else (
+        "confidence": 0.5 if (scoped_answer or computed_reply or integrity_draft_replaced or unrouted_math or not v_report.passed) else (
             float(raw_payload.get("confidence", 0.6))
             if isinstance(raw_payload.get("confidence"), (int, float)) else 0.6),
         "output": {"reply": verified_reply},

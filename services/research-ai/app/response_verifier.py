@@ -23,7 +23,9 @@ from .claim_screen import novel_literal_spans
 from .numeric_verifier import review_numeric
 from .reasoning_scope import phantom_source_reference, inconsistent_gap
 from .retrieval_intelligence import EvidencePackage
+from .published_response import citation_dois, publication_attribution_issues, safe_catalog_reply
 from .scientific_verifier import run_scientific_reasoning_checks
+from .source_claim_scope import source_check_fallback
 from .semantic_planner import ExecutionPlan
 from .technical_reasoning import run_technical_reasoning_checks
 
@@ -89,7 +91,7 @@ _RECRUIT_COHORT_RE = re.compile(
 )
 
 _FORCED_FACT_HEADINGS = (
-    ("literature", re.compile(r"^##\s+Verified literature\b", re.I | re.M)),
+    ("literature", re.compile(r"^##\s+(?:Verified literature|Catalog-confirmed published literature)\b", re.I | re.M)),
     ("citations", re.compile(r"^##\s+Citations\b", re.I | re.M)),
     ("datasets", re.compile(r"^##\s+Dataset sources\b", re.I | re.M)),
     ("timeline", re.compile(r"^##\s+Requested timeline\b", re.I | re.M)),
@@ -113,7 +115,7 @@ def _count_distinct_options(text: str) -> int:
     filtered_headings = [
         h for h in heading_hits
         if not re.search(
-            r"(?:Verified literature|Citations|Dataset sources|Requested timeline|Next steps|Clarifying questions|How to choose|Questions|Summary|Important caveat|Note|Evaluation)",
+            r"(?:Verified literature|Catalog-confirmed published literature|Citations|Dataset sources|Requested timeline|Next steps|Clarifying questions|How to choose|Questions|Summary|Important caveat|Note|Evaluation)",
             h,
             re.I,
         )
@@ -162,7 +164,7 @@ def run_deterministic_checks(
 
     # 3. Citation & DOI integrity check (allowlist strictly from verified retrieved papers).
     allowed_dois = {normalize_doi(d) for d in evidence.allowed_dois if d}
-    found_dois = [normalize_doi(m.group(1).rstrip(".")) for m in _DOI_RE.finditer(text)]
+    found_dois = citation_dois(text) if evidence.published_only else [normalize_doi(m.group(1).rstrip(".")) for m in _DOI_RE.finditer(text)]
     bad_dois = sorted({d for d in found_dois if d and d not in allowed_dois})
     checks["doi_integrity"] = len(bad_dois) == 0
     if bad_dois:
@@ -174,6 +176,15 @@ def run_deterministic_checks(
                 repair_hint="Remove every unverified DOI and any claim attributed to it. Cite ONLY DOIs from the verified evidence pool (or none if empty).",
             )
         )
+
+    source_issues = publication_attribution_issues(text, evidence)
+    checks["published_source_attribution"] = not source_issues
+    if source_issues:
+        issues.append(VerificationIssue(
+            code="published_source_attribution_failed", severity="critical",
+            message="Catalog publication source checks failed: " + ", ".join(source_issues),
+            repair_hint="Use each permitted source's identifier and own claim on the same line; remove unmatched published claims, and never attribute findings to metadata-only records.",
+        ))
 
     # Detached source references are not evidence. On the direct diagnostic
     # route the user's observation is the source, not earlier model guesses.
@@ -256,7 +267,7 @@ def run_deterministic_checks(
                     )
                 )
         # Check for forced rigid literature/dataset sections when no domain exists.
-        if re.search(r"^##\s+(?:Verified literature|Citations)\b", text, re.I | re.M):
+        if re.search(r"^##\s+(?:Verified literature|Catalog-confirmed published literature|Citations)\b", text, re.I | re.M):
             checks["no_unwanted_literature_section"] = False
             issues.append(
                 VerificationIssue(
@@ -299,7 +310,7 @@ def run_deterministic_checks(
         plan.response_mode == "evidence_grounded"
         and evidence.retrieval_executed
         and not evidence.papers
-        and re.search(r"^##\s+Verified literature\b", text, re.I | re.M)
+        and re.search(r"^##\s+(?:Verified literature|Catalog-confirmed published literature)\b", text, re.I | re.M)
     ):
         checks["no_empty_or_padded_lit_table"] = False
         issues.append(
@@ -645,6 +656,40 @@ def verify_and_repair(
                     report = recheck
         except Exception:  # noqa: BLE001
             pass
+
+    # Causal and supplied-source integrity errors are release-blocking
+    # independently of whether live catalog retrieval was enabled. A warning
+    # attached to the unchanged false claim is not a safe answer.
+    critical_codes = {i.code for i in report.issues}
+    if "invalid_causal_conclusion" in critical_codes or "unbound_supplied_source_result" in critical_codes:
+        report.passed = False
+        report.sanitized = True
+        if report.model_check_used:
+            report.model_review_status = "stale_after_edit"
+        if "unbound_supplied_source_result" in critical_codes:
+            return source_check_fallback(), report
+        if "invalid_causal_conclusion" in critical_codes:
+            return ("I withheld the draft because it asserted a causal conclusion without sufficient supporting evidence. "
+                    "Association alone does not establish causation. If the study uses a causal identification strategy, "
+                    "inspect its assumptions, comparison design and limitations before drawing that conclusion."), report
+
+    # For published-only live retrieval, removing a bad DOI string is not
+    # enough: the surrounding model prose may still assert a fabricated result.
+    # If bounded repair failed, withhold the generated claims and return only
+    # the catalog inventory. Preserve the failed report as an explicit warning.
+    if evidence.published_only and any(
+        i.code in {
+            "published_source_attribution_failed", "unverified_doi", "rejected_evidence_leaked",
+            "contradictory_method_attribution", "unsupported_published_metric",
+            "phantom_source_reference", "missing_metric_gap_fabrication",
+        }
+        for i in report.issues
+    ):
+        report.passed = False
+        report.sanitized = True
+        if report.model_check_used:
+            report.model_review_status = "stale_after_edit"
+        return safe_catalog_reply(evidence), report
 
     # Final deterministic sanitization pass for any remaining unverified DOIs,
     # rejected evidence leaks, meta leaks, or forced unwanted fact blocks.

@@ -2956,6 +2956,30 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     from .semantic_planner import plan_request, plan_telemetry, plan_to_compat_intent
 
     reset_turn()
+    # Standalone, explicitly bound calculations must not depend on a model
+    # draft, retrieved source text, or stale conversation operands.
+    from .research_math import parse_standalone
+
+    math_result = parse_standalone(req.user_message)
+    if math_result is not None:
+        if ai_mode() == "live":
+            _set_live_meta(
+                provider="researchflow-local",
+                model="not_used",
+                orchestration="deterministic:research_math",
+            )
+            _current_live_meta()["answer_source"] = "deterministic_research_math"
+        return ChatOutput(
+            status="ok" if math_result.status in ("computed", "undefined") else "needs_input",
+            evidence_refs=[],
+            warnings=[
+                "Computed or declined from explicit current-turn inputs only. No model, external sources, or independent scientific review were used.",
+                "Unsupported wording or compound research requests do not qualify for this calculator.",
+            ],
+            confidence=0.5,
+            output={"reply": math_result.reply, "calculation_status": math_result.status,
+                    "calculation_operation": math_result.operation},
+        )
     # Index the COMPLETE persisted conversation before slicing the recent window
     # so older candidate lists, decisions, and constraints are never silently lost.
     full_history_dicts = [

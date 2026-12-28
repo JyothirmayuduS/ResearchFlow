@@ -118,9 +118,10 @@ def render_literature_table(
     rejected_dois: set[str] | None = None,
     allowed_dois: set[str] | None = None,
 ) -> str:
+    strict = any(p.get("publication_status") == "catalog_confirmed_published" for p in papers)
     rows = [
-        "| Paper | DOI | Year | Method | Metric | Value | Quote |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Paper | DOI | Year | Method | Metric | Value | Quote |" + (" Relevance | Evidence |" if strict else ""),
+        "| --- | --- | --- | --- | --- | --- | --- |" + (" --- | --- |" if strict else ""),
     ]
     added = 0
     for paper in papers[:8]:
@@ -130,6 +131,10 @@ def render_literature_table(
         title = _cell(str(paper.get("title") or "Untitled"))[:80]
         doi = _cell(str(paper.get("doi") or "n/a"))
         year = _cell(str(paper.get("year") or ""))
+        suffix = (
+            f" {_cell(str(paper.get('relevance_type') or paper.get('relevance_class') or 'unknown'))} | {_cell(str(paper.get('evidence_status') or 'unconfirmed'))} |"
+            if strict else ""
+        )
         if evidence.results:
             for item in evidence.results[:4]:
                 unit = f" {item.unit}" if item.unit else ""
@@ -146,18 +151,23 @@ def render_literature_table(
                             _cell(item.quote)[:90],
                         )
                     )
-                    + " |"
+                    + " |" + suffix
                 )
                 added += 1
         else:
             method = _cell(", ".join(evidence.methods) or "unknown")
             rows.append(
-                f"| {title} | {doi} | {year} | {method} | n/a | verify full text | {_cell(str(paper.get('abstract') or ''))[:90]} |"
+                f"| {title} | {doi} | {year} | {method} | n/a | verify full text | {_cell(str(paper.get('abstract') or ''))[:90]} |{suffix}"
             )
             added += 1
     if not added:
         return ""
-    return "## Verified literature\n\n" + "\n".join(rows)
+    heading = (
+        "## Catalog-confirmed published literature\n\n"
+        "Titles and DOI metadata are catalog-reported. Abstract-level results are excerpt-derived, not independently resolved or full-text verified; source status may change.\n\n"
+        if strict else "## Verified literature\n\n"
+    )
+    return heading + "\n".join(rows)
 
 
 def render_citations(

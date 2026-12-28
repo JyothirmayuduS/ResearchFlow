@@ -2903,6 +2903,7 @@ def _retrieve_evidence_for_plan(plan: Any) -> Any:
         provider_failures=failures,
         rerank_llm_call=rerank_fn,
         max_papers=limit,
+        require_published=True,
     )
 
 
@@ -2934,7 +2935,10 @@ def _evidence_to_legacy_papers(evidence: Any) -> list[dict[str, Any]]:
                 "url": p.url or "",
                 "abstract": p.abstract,
                 "topic_relevant": True,
-                "evidence_status": "accepted",
+                "evidence_status": p.evidence_status if evidence.published_only else "accepted",
+                "publication_status": p.publication_status,
+                "license_status": p.license_status,
+                "retraction_status": p.retraction_status,
                 "relevance_type": p.relevance_type,
                 "_evidence": ev,
             }
@@ -2953,6 +2957,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     from .provider_router import get_router
     from .render import apply_deterministic_facts, remember_intent, remember_papers, reset_turn
     from .response_verifier import verify_and_repair
+    from .published_response import publication_attribution_issues
     from .semantic_planner import plan_request, plan_telemetry, plan_to_compat_intent
 
     reset_turn()
@@ -3197,7 +3202,11 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # 5. Deterministic fact rendering ONLY for sections approved by the ExecutionPlan
     # and strictly bounded by the accepted/rejected evidence lifecycle.
     # Never append boilerplate timeline/dataset blocks while still asking for clarification.
-    if plan.response_mode != "collaborative_clarification" and (
+    # Check generated source claims before the legacy renderer can strip an
+    # invalid DOI or a rejected line (which would hide the original violation
+    # from the final verifier). Bounded repair can still fix the original text.
+    raw_source_issues = publication_attribution_issues(reply_text, evidence)
+    if not raw_source_issues and plan.response_mode != "collaborative_clarification" and (
         (plan.include_literature_table and legacy_papers)
         or plan.include_dataset_sources
         or plan.include_timeline

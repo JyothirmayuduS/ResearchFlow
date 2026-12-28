@@ -171,6 +171,11 @@ class P0PipelineInvestigationTests(unittest.TestCase):
                         "abstract": "CNN achieved accuracy of 94.2% on composite delamination scans.",
                         "source": "openalex",
                         "authors": ["D. NDT"],
+                        "venue": "Synthetic test journal",
+                        "publication_kind": "article",
+                        "published_version": True,
+                        "abstract_license": "cc-by",
+                        "is_retracted": False,
                     }
                 ],
                 [],

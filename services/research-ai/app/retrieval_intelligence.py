@@ -363,7 +363,7 @@ def llm_rerank_candidates(
         f"Research objective: {user_goal}\n"
         f"Scientific topic: {scientific_topic}\n"
         f"Excluded/negated concepts: {', '.join(excluded_concepts) or '(none)'}\n\n"
-        f"Candidates (untrusted JSON records):\n{json.dumps(compact, ensure_ascii=False)}\n\n"
+        f"Candidates (untrusted JSON records):\n{json.dumps(compact, ensure_ascii=True)}\n\n"
         "Return strict JSON relevance evaluations."
     )
     try:
@@ -731,6 +731,30 @@ def format_evidence_for_prompt(pkg: EvidencePackage) -> str:
         "- Compare results only when datasets, tasks, protocols, and metrics are genuinely compatible.",
     ]
     for idx, p in enumerate(pkg.papers, 1):
+        if pkg.published_only:
+            record = {
+                "title": p.title,
+                "year": p.year,
+                "authors": p.authors,
+                "venue": p.venue,
+                "doi": p.doi,
+                "url": p.url,
+                "source_id": p.source_id,
+                "provider": p.provider,
+                "publication_status": p.publication_status,
+                "evidence_status": p.evidence_status,
+                "license_status": p.license_status,
+                "retraction_status": p.retraction_status,
+                "relevance": p.relevance_type,
+                "relevance_score": p.relevance_score,
+                "abstract_snippet": p.abstract[:800],
+                "methods_in_abstract": p.extracted_methods,
+                "results_in_abstract": p.extracted_results[:6],
+                "stated_limitations": p.stated_limitations[:2],
+                "missing_metrics_note": p.missing_metrics_note,
+            }
+            lines.append(f"{idx}. Catalog source (untrusted JSON data): " + json.dumps(record, ensure_ascii=True))
+            continue
         doi_str = f"https://doi.org/{p.doi}" if p.doi else (p.url or "no DOI")
         lines.append(
             f"\n{idx}. {json.dumps(p.title, ensure_ascii=False) if pkg.published_only else p.title} ({p.year or 'n/a'}) — {doi_str} "

@@ -12,7 +12,7 @@ import hashlib
 import re
 import unicodedata
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from .doi_verify import normalize_doi
 
@@ -88,10 +88,16 @@ def crossref_publication(record: dict[str, Any]) -> dict[str, Any]:
     for entry in record.get("license") or []:
         if not isinstance(entry, dict) or entry.get("content-version") != "vor":
             continue
-        parts = ((entry.get("start") or {}).get("date-parts") or [[]])
+        start_record = entry.get("start")
+        if not isinstance(start_record, dict):
+            # Unknown/malformed declaration never grants abstract use.
+            license_names.add("")
+            continue
+        parts = (start_record.get("date-parts") or [[]])
         try:
             start = date(*[int(x) for x in parts[0]])
-        except (ValueError, TypeError, IndexError):
+        except (ValueError, TypeError, IndexError, KeyError):
+            license_names.add("")
             continue
         if start <= date.today():
             license_names.add(accepted_license(entry.get("URL")))
@@ -119,16 +125,39 @@ def openalex_publication(record: dict[str, Any]) -> dict[str, Any]:
     source = loc.get("source") or {}
     source = source if isinstance(source, dict) else {}
     kind = record.get("type")
+    top_raw = record.get("doi")
+    top = doi_value(top_raw)
+    loc_dois = []
+    # API versions provide different location ID forms. Require agreement across
+    # every explicit location DOI when the work has a DOI; do not attach a
+    # preprint work DOI to a different published-version record's license.
+    if loc.get("doi"):
+        loc_dois.append(doi_value(loc["doi"]))
+    native = str(loc.get("id") or "")
+    if native.lower().startswith("doi:"):
+        loc_dois.append(doi_value(unquote(native[4:])))
+    landing = str(loc.get("landing_page_url") or "")
+    if re.match(r"^https?://(?:dx\.)?doi\.org/", landing, re.I):
+        loc_dois.append(doi_value(unquote(landing)))
+    identity_conflict = bool(
+        (top_raw and not top)
+        or (loc_dois and (not all(loc_dois) or len(set(loc_dois)) != 1))
+        or (top and loc_dois and any(d != top for d in loc_dois))
+        # Missing location identity does not positively bind the work DOI.
+        or (top and not loc_dois)
+    )
     published = (
         kind in ("article", "review", "conference-paper", "proceedings-article")
         and source.get("type") in ("journal", "conference", "book series")
         and loc.get("version") == "publishedVersion"
+        and not identity_conflict
     )
     blocked = (record.get("is_retracted") is True or record.get("is_pulled") is True
                or source.get("is_suspected_hijacked") is True)
     return {
         "publication_kind": str(kind or ""),
         "published_version": published,
+        "publication_conflict": identity_conflict,
         "publication_blocked": blocked,
         "retraction_status": "known_or_flagged" if blocked else "no_catalog_flag" if record.get("is_retracted") is False else "unknown",
         "abstract_license": accepted_license(loc.get("license")) if published else "",
@@ -168,10 +197,13 @@ def publication_rejection(paper: dict[str, Any]) -> str:
         return "provider_not_publication_authority"
     if paper.get("published_version") is not True:
         return "publication_version_unconfirmed"
-    title = str(paper.get("title") or "").strip()
+    title_raw = paper.get("title")
+    title = title_raw.strip() if isinstance(title_raw,str) else ""
     if not title or _NONPAPER_TITLE.search(title):
         return "nonresearch_record"
-    if not str(paper.get("venue") or "").strip() or not paper.get("authors"):
+    venue, authors = paper.get("venue"), paper.get("authors")
+    if (not isinstance(venue, str) or not venue.strip() or not isinstance(authors, list)
+        or not authors or any(not isinstance(a, str) or not a.strip() for a in authors)):
         return "publication_metadata_incomplete"
     year = paper.get("year")
     if isinstance(year, bool) or not isinstance(year, int) or year < 1 or year > date.today().year:

@@ -2990,6 +2990,24 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
             output={"reply": math_result.reply, "calculation_status": math_result.status,
                     "calculation_operation": math_result.operation},
         )
+    # An explicit sufficiency question about correlation/observational evidence
+    # can be answered without a model. Never route a compound task, a request
+    # involving identification assumptions, or a negated question here.
+    from .source_claim_scope import (extract_source_question, is_causal_support_question,
+                                     causal_assessment_reply, project_source_numeric_reply,
+                                     source_check_fallback)
+    supplied_scope = extract_source_question(req.user_message)
+    causal_scope = ((supplied_scope is not None and supplied_scope.kind == "causal_support")
+                    or is_causal_support_question(req.user_message))
+    if causal_scope:
+        if ai_mode() == "live":
+            _set_live_meta(provider="researchflow-local", model="not_used",
+                           orchestration="deterministic:causal_sufficiency")
+            _current_live_meta()["answer_source"] = "bounded_causal_sufficiency"
+        return ChatOutput(status="ok", evidence_refs=[], confidence=0.5,
+            warnings=["This assesses the stated design or association only; no source or causal assumptions were independently verified."],
+            output={"reply": causal_assessment_reply(), "evidence_assessment": "not_justified_from_stated_design"})
+    exact_source_scope = supplied_scope is not None and supplied_scope.kind == "exact_numeric"
     # Index the COMPLETE persisted conversation before slicing the recent window
     # so older candidate lists, decisions, and constraints are never silently lost.
     full_history_dicts = [
@@ -3048,7 +3066,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     )
     planner_llm = None
     rem = remaining_budget_sec()
-    if not custom_only() and needs_llm_planner and ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
+    if not exact_source_scope and not custom_only() and needs_llm_planner and ai_mode() == "live" and live_cascade_order() and (rem is None or rem >= 15.0):
         def _planner_call(sys_p: str, usr_p: str, schema_h: str) -> dict[str, Any]:
             raw, _prov, _mod = _call_routed_json(
                 "fast", sys_p, usr_p, schema_h, timeout_cap=18.0
@@ -3099,7 +3117,10 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     from .dataset_intelligence import (format_datasets_for_prompt, retrieve_dataset_records,
         render_catalog_records, scrub_unconfirmed_dataset_links)
 
-    evidence = _retrieve_evidence_for_plan(plan)
+    # A user who explicitly restricted the question to a supplied excerpt
+    # should not trigger external retrieval or mix unrelated publications.
+    from .retrieval_intelligence import EvidencePackage
+    evidence = EvidencePackage() if exact_source_scope else _retrieve_evidence_for_plan(plan)
     legacy_papers = _evidence_to_legacy_papers(evidence) if (plan.include_literature_table and evidence.papers) else []
     remember_papers(
         legacy_papers,
@@ -3109,7 +3130,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
     dataset_block = ""
     ds_pkg = None
-    if plan.include_dataset_sources and plan.understanding.domain_specified and ai_mode() == "live":
+    if not exact_source_scope and plan.include_dataset_sources and plan.understanding.domain_specified and ai_mode() == "live":
         ds_pkg = retrieve_dataset_records(plan)
         dataset_block = format_datasets_for_prompt(ds_pkg)
         # The universal pipeline renders actual records (or an honest empty
@@ -3183,6 +3204,15 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
                 gen_provider = PROVIDER_SPECS[gen_provider_id].label
                 orch_label = f"universal:{plan.model_tier}"
         except LiveProviderError as exc:
+            if exact_source_scope:
+                # A model failure is not evidence the value is absent. Avoid
+                # inventing a numeric result or reporting an unrelated fixture.
+                _set_live_meta(provider="researchflow-local", model="not_used",
+                               orchestration="deterministic:source_check_unavailable")
+                _current_live_meta()["answer_source"] = "source_check_unavailable"
+                return ChatOutput(status="needs_input", evidence_refs=[], confidence=0.5,
+                    warnings=["Source-check generation unavailable; no numerical value verified."],
+                    output={"reply": source_check_fallback(), "evidence_assessment": "unverified"})
             raise live_http_error(exc) from exc
 
         if not isinstance(raw_payload, dict):
@@ -3207,7 +3237,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Owned SFT checkpoint has no independent semantic reviewer. Do not combine
     # a guaranteed procedural constraint with a contradictory unreviewed draft.
     from .scoped_answer import bounded_owned_answer
-    if custom_only() and not computed_reply:
+    if custom_only() and not computed_reply and not exact_source_scope:
         scoped_answer = bounded_owned_answer(req.user_message,
             timeline=plan.understanding.timeline,budget=plan.understanding.budget)
     if scoped_answer:
@@ -3235,7 +3265,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # invalid DOI or a rejected line (which would hide the original violation
     # from the final verifier). Bounded repair can still fix the original text.
     raw_source_issues = publication_attribution_issues(reply_text, evidence)
-    if not raw_source_issues and plan.response_mode != "collaborative_clarification" and (
+    if not exact_source_scope and not raw_source_issues and plan.response_mode != "collaborative_clarification" and (
         (plan.include_literature_table and legacy_papers)
         or plan.include_dataset_sources
         or plan.include_timeline
@@ -3308,6 +3338,13 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         context=("" if plan.understanding.conversation_state.stale_context_discarded else
                  memory_block + "\nRECENT MESSAGES:\n" + json.dumps(history_dicts, ensure_ascii=False)),
     )
+    # Only project the literal source phrase for a scoped exact-value ask.
+    # A source phrase can be verified as a quotation, but not as semantic
+    # evidence for an arbitrary requested metric/population/condition.
+    if exact_source_scope:
+        assert supplied_scope is not None
+        verified_reply = (project_source_numeric_reply(verified_reply, supplied_scope)
+                          if v_report.passed else source_check_fallback())
     verified_reply = _normalize_student_markdown(verified_reply)
     omitted_dataset_links = 0
     if ds_pkg is not None and ds_pkg.retrieval_executed:
@@ -3319,6 +3356,9 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Preserve verified evidence DOIs only (never invent evidence_refs).
     warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
     review_warnings = []
+    if exact_source_scope:
+        warnings = []  # the generated draft was withheld; do not surface its assertions
+        review_warnings.append("Only a literal source quotation or scoped abstention was returned; the requested numerical result was not independently verified.")
     if unrouted_math:
         warning = "This request includes a calculation outside the verified calculator format. Any numerical calculation in the model reply is unverified; provide explicit inputs to the calculator separately."
         review_warnings.append(warning)
@@ -3355,13 +3395,13 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Put integrity warnings first so generator-supplied warnings cannot hide them.
     warnings = review_warnings + warnings
     final_payload: dict[str, Any] = {
-        "status": "ok" if computed_reply or integrity_draft_replaced or scoped_answer else (raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok"),
+        "status": "needs_input" if exact_source_scope else "ok" if computed_reply or integrity_draft_replaced or scoped_answer else (raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok"),
         "evidence_refs": list(evidence.allowed_dois),
         "warnings": [str(w) for w in warnings[:6]],
-        "confidence": 0.5 if (scoped_answer or computed_reply or integrity_draft_replaced or unrouted_math or not v_report.passed) else (
+        "confidence": 0.5 if (exact_source_scope or scoped_answer or computed_reply or integrity_draft_replaced or unrouted_math or not v_report.passed) else (
             float(raw_payload.get("confidence", 0.6))
             if isinstance(raw_payload.get("confidence"), (int, float)) else 0.6),
-        "output": {"reply": verified_reply},
+        "output": {"reply": verified_reply, **({"evidence_assessment": "quote_only_or_unverified"} if exact_source_scope else {})},
     }
 
     # Safe, non-sensitive telemetry (no private reasoning traces).
@@ -3390,7 +3430,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
 
     if ai_mode() == "live":
         _current_live_meta()["answer_source"] = (
-            scoped_answer.source if scoped_answer else "deterministic_comparison" if computed_reply else
+            "bounded_source_quote_projection" if exact_source_scope else scoped_answer.source if scoped_answer else "deterministic_comparison" if computed_reply else
             "deterministic_integrity_plan" if integrity_draft_replaced else
             "model_draft_with_group_anchor" if group_anchor_added else "model_draft_verified_pipeline"
         )

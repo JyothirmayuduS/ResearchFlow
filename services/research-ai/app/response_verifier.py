@@ -25,6 +25,7 @@ from .reasoning_scope import phantom_source_reference, inconsistent_gap
 from .retrieval_intelligence import EvidencePackage
 from .published_response import citation_dois, publication_attribution_issues, safe_catalog_reply
 from .scientific_verifier import run_scientific_reasoning_checks
+from .source_claim_scope import source_check_fallback
 from .semantic_planner import ExecutionPlan
 from .technical_reasoning import run_technical_reasoning_checks
 
@@ -655,6 +656,22 @@ def verify_and_repair(
                     report = recheck
         except Exception:  # noqa: BLE001
             pass
+
+    # Causal and supplied-source integrity errors are release-blocking
+    # independently of whether live catalog retrieval was enabled. A warning
+    # attached to the unchanged false claim is not a safe answer.
+    critical_codes = {i.code for i in report.issues}
+    if "invalid_causal_conclusion" in critical_codes or "unbound_supplied_source_result" in critical_codes:
+        report.passed = False
+        report.sanitized = True
+        if report.model_check_used:
+            report.model_review_status = "stale_after_edit"
+        if "unbound_supplied_source_result" in critical_codes:
+            return source_check_fallback(), report
+        if "invalid_causal_conclusion" in critical_codes:
+            return ("I withheld the draft because it asserted a causal conclusion without sufficient supporting evidence. "
+                    "Association alone does not establish causation. If the study uses a causal identification strategy, "
+                    "inspect its assumptions, comparison design and limitations before drawing that conclusion."), report
 
     # For published-only live retrieval, removing a bad DOI string is not
     # enough: the surrounding model prose may still assert a fabricated result.

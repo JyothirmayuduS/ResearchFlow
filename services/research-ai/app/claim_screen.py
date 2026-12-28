@@ -20,7 +20,7 @@ _CAUSAL = re.compile(
     r"implies?|shows?)\b[^.!?;\n]{0,75}?\bcaus(?:e[sd]?|ation|ality|al(?:\s+effect)?)\b",
     re.I,
 )
-_OBSERVATIONAL = re.compile(r"\b(?:correlation|association|observational|correlational)\b", re.I)
+_OBSERVATIONAL = re.compile(r"\b(?:correlation|association|observational|correlational|cross[- ]sectional|single[- ](?:case|site|company|institution))\b", re.I)
 _GUARANTEE = re.compile(
     r"\b(?:guarantee[sd]?|ensure[sd]?|certainly|definitely|without (?:any )?risk)\b"
     r"[^.!?;\n]{0,100}?\b(?:deploy(?:ment)?|run|accuracy|precision|finish|complete|"
@@ -52,12 +52,34 @@ def _affirmed_matches(text: str, pattern: re.Pattern):
 
 def causal_overclaim(reply: str, question: str = "") -> bool:
     """Flag explicit observational-to-causal assertions, not negated claims."""
+    from .source_claim_scope import extract_source_question, is_causal_support_question, has_identification_context
+    scoped = extract_source_question(question)
+    explicit = (scoped is not None and scoped.kind == "causal_support") or is_causal_support_question(question)
+    if explicit and re.search(r"^\s*(?:\*{1,2})?(?:yes|supported|true)\b", _clean(reply), re.I):
+        return True
     if not _OBSERVATIONAL.search(reply + "\n" + question):
         return False
-    for _, prefix in _affirmed_matches(reply, _CAUSAL):
-        # Require observational context in the local clause or supplied question.
-        if _OBSERVATIONAL.search(prefix) or _OBSERVATIONAL.search(question):
-            return True
+    for match, prefix in _affirmed_matches(reply, _CAUSAL):
+        # Do not let an observational comparison question taint an unrelated
+        # description of a randomized or causally identified study. Require
+        # local observational context or a bounded association-sufficiency ask.
+        if not (_OBSERVATIONAL.search(prefix) or explicit):
+            continue
+        tail = _CLAUSE_BREAK.split(_clean(reply)[match.end():], maxsplit=1)[0]
+        clause = prefix + match.group() + tail
+        if (has_identification_context(clause)
+                and re.search(r"\b(?:under|assuming|provided|if|with\s+valid|with\s+justified|randomi[sz]ed)\b",clause,re.I)
+                and not re.search(r"\b(?:correlation|association)\s+(?:alone|by\s+itself)\b",clause,re.I)):
+            continue
+        return True
+    # Explicit inference connectors are another common formulation: the
+    # association is X, therefore Y causes Z. Scope to the same clause and
+    # avoid treating hypothetical or negated consequences as affirmed facts.
+    for clause in re.split(r"[.!?;\n]", _clean(reply)):
+        if _OBSERVATIONAL.search(clause) and re.search(r"\b(?:therefore|thus|hence|consequently|so)\b[^.!?;\n]{0,100}\bcaus(?:es?|ed)\b", clause, re.I):
+            conclusion = re.split(r"\b(?:therefore|thus|hence|consequently|so)\b", clause, flags=re.I)[-1]
+            if not re.search(r"\b(?:may|might|could|possibly|hypothesis|not|never|cannot|uncertain)\b|n't\b", conclusion, re.I):
+                return True
     return False
 
 

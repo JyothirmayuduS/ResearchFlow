@@ -33,9 +33,16 @@ _ATTRIBUTED = re.compile(
 # Proposed experimental targets are not claims about an existing study.
 _REPORTED_HEADING = re.compile(
     r"^\s*(?:[-*+]\s+|#{1,6}\s+|\d+[.)]\s+)?\*{0,2}"
-    r"(?:published|reported|actual|verified|established|prior(?:\s+research)?)"
-    r"\s+(?:findings?|results?|evidence|observations?|methods?)\s*\*{0,2}\s*:?\s*\*{0,2}",
+    r"(?:(?:published|reported|actual|verified|established|documented|prior(?:\s+research)?)"
+    r"\s+(?:findings?|results?|evidence|observations?|methods?)\b(?:\s+or\s+(?:findings?|methods?|results?)\b)?"
+    r"|(?:selected|referenced|assumed)\s+(?:prior\s+)?(?:study|paper)|prior\s+(?:study|paper))\s*\*{0,2}\s*:?\s*\*{0,2}",
     re.I,
+)
+_SOURCE_DECLARATION = re.compile(
+    r"^\s*(?:[-*+]\s+|#{1,6}\s+)?(?:\*{0,2})?"
+    r"(?:from|drawing\s+on|according\s+to|based\s+on|as\s+shown\s+in)\s+"
+    r"(?:the\s+)?(?:(?:published|scientific|peer[- ]reviewed|prior|existing|previous)\s+)?"
+    r"(?:literature|studies|research|work|papers|publications)\b", re.I
 )
 _EVIDENCE_UNAVAILABLE = re.compile(
     r"^\s*(?:no\s+(?:verified|confirmed|relevant|published|source-backed)\b|none\b|"
@@ -396,7 +403,7 @@ def publication_attribution_issues(text: str, evidence: EvidencePackage) -> list
         heading = _REPORTED_HEADING.match(line)
         claim = line[heading.end():].strip(" -*:") if heading else ""
         section_claim = line.strip(" -*:") if reported_section and not heading else ""
-        attr = bool(_ATTRIBUTED.search(line)) or bool(heading and claim and not _EVIDENCE_UNAVAILABLE.match(claim))
+        attr = bool(_ATTRIBUTED.search(line) or _SOURCE_DECLARATION.search(line)) or bool(heading and claim and not _EVIDENCE_UNAVAILABLE.match(claim))
         attr = attr or bool(section_claim and not _EVIDENCE_UNAVAILABLE.match(section_claim))
         for cite in _CITATION_AUTHOR.finditer(line):
             surname, year = (cite.group(1), cite.group(2)) if cite.group(1) else (cite.group(3), cite.group(4))

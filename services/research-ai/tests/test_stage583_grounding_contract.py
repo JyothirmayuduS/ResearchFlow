@@ -155,9 +155,9 @@ class EvidenceWorkflowTests(unittest.TestCase):
              "baseline":"Compare repeated shoreline surveys","candidate":"Test a simple sediment-aware regression",
              "metric":"Mean absolute error on shoreline change","validation":"Hold out a separate survey period",
              "feasibility":"Use an 8 GB laptop if suitable data are available"}}
-        with patch.dict(os.environ,CFG,clear=True),patch("app.provider._retrieve_evidence_for_plan",return_value=self.evidence) as retrieval,patch("app.provider._call_routed_json",return_value=(raw,"groq","test")) as gen:
+        with patch.dict(os.environ,CFG,clear=True),patch("app.provider._retrieve_evidence_for_plan",return_value=self.evidence) as retrieval,patch("app.provider._call_routed_json",side_effect=[(payload(spans[0].id),"groq","test"),(raw,"groq","test")]) as gen:
             out=run_chat(ChatRequest(raw_idea="",user_message=self.q))
-        retrieval.assert_called_once();gen.assert_called_once()
+        retrieval.assert_called_once();self.assertEqual(gen.call_count,2)
         self.assertEqual(out.evidence_refs,[self.paper.doi]);self.assertTrue(out.output["workflow_contract_complete"])
         self.assertIn(spans[0].text,out.output["reply"]);self.assertIn("not a published result",out.output["reply"])
         self.assertNotIn("99%",out.output["reply"])

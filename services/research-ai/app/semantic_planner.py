@@ -28,6 +28,9 @@ from pydantic import BaseModel, Field
 
 from .research_intent import ResearchIntent, parse_research_intent
 from .reasoning_scope import direct_diagnostic
+from .publication_request_scope import (
+    publication_evidence_requested, bounded_workflow_request, external_search_forbidden,
+)
 from .topic_scope import TOPIC_RESET, active_topic_history
 
 UniversalMode = Literal["on", "shadow", "off"]
@@ -440,6 +443,20 @@ def extract_substantive_concepts(
     cleaned = _RESOURCE_DURATION.sub(" ", cleaned)
     cleaned = _ZERO_BUDGET.sub(" ", cleaned)
     cleaned = _DURATION.sub(" ", cleaned)
+    if bounded_workflow_request(text):
+        cleaned = re.sub(
+            r"\b(?:using|drawing\s+on|informed\s+by|grounded\s+in|based\s+on)\s+"
+            r"(?:the\s+)?(?:(?:peer[- ]reviewed|published|prior|previous|existing|scholarly|scientific)\s+)+"
+            r"(?:research|work|evidence|literature|stud(?:y|ies)|papers?|articles?)\b",
+            " ", cleaned, flags=re.I)
+        cleaned = re.sub(
+            r"\b(?:identify|describe|summarize|explain|state|report|quote|extract|select|show|give|name|cite|present)"
+            r"\s+(?:(?:a|an|one|the|single|documented|reported|published|actual|verified)\s+){0,4}"
+            r"(?:finding|result|method|observation|technique|approach|measurement|conclusion|protocol|outcome)\b",
+            " ", cleaned, flags=re.I)
+        cleaned = re.sub(
+            r"\b(?:design|propose|outline|suggest|plan)\s+(?:(?:a|an|one|the|low[- ]cost|small|feasible|follow[- ]up)\s+){0,4}"
+            r"(?:experiment|pilot|study|validation|protocol|evaluation)\b", " ", cleaned, flags=re.I)
 
     # Match ASCII scientific tokens (including pH, PM2.5, CO2, Fe2O3, etc.) and Unicode words.
     tokens = re.findall(r"[A-Za-z][A-Za-z0-9.+/-]{1,}|[\u00C0-\u024F\u0400-\u1FFF\u3040-\u9FFF\uAC00-\uD7AF]{2,}", cleaned)
@@ -866,10 +883,15 @@ def build_deterministic_plan(
             resolved_budget = b_match.group(0).strip()
 
     wants_timeline = ("timeline" in sections) or bool(_ROADMAP_RE.search(msg))
-    wants_literature = "literature" in sections and domain_specified and not broad_exploration
+    # Source dependence is separate from generic "paper" mentions, and an
+    # explicit request must not disappear only because the phrasing is novel.
+    bounded_source_workflow = bounded_workflow_request(msg)
+    wants_literature = ("literature" in sections or publication_evidence_requested(msg)) and domain_specified and not broad_exploration
+    if external_search_forbidden(msg):
+        wants_literature = False
     wants_methods = "methods" in sections
     wants_evaluation = "evaluation" in sections
-    wants_implement = "implement" in sections
+    wants_implement = "implement" in sections or bounded_source_workflow
     wants_novelty = "novelty" in sections
     wants_explain = "explain" in sections and not wants_literature
     wants_compare = "compare" in sections
@@ -987,6 +1009,9 @@ def build_deterministic_plan(
             )
         )
     )
+
+    if external_search_forbidden(msg):
+        run_retrieval = False
 
     # A user-supplied result diagnostic does not become a literature task
     # simply because evaluation words or multiple scientific tokens appear.
@@ -1182,7 +1207,7 @@ def build_deterministic_plan(
         ),
         evidence_strictness=evidence_strictness,
         include_literature_table=run_retrieval and wants_literature,
-        include_dataset_sources=wants_datasets and domain_specified and not broad_exploration,
+        include_dataset_sources=wants_datasets and domain_specified and not broad_exploration and not external_search_forbidden(msg),
         include_experiment_protocol=wants_implement and domain_specified and not broad_exploration,
         include_novelty_assessment=wants_novelty,
         include_timeline=wants_timeline,
@@ -1486,7 +1511,9 @@ def plan_request(
         resolved_entities=resolved_entities,
         resolved_operation=resolved_operation,
     )
-    if llm_call is None or fallback.direct_diagnostic:
+    if (llm_call is None or fallback.direct_diagnostic
+            or bounded_workflow_request(user_message)
+            or external_search_forbidden(user_message)):
         return fallback
     # Pure greetings don't need a separate planner LLM call.
     if fallback.response_mode == "conversational" and _PURE_CONVERSATIONAL_RE.match(user_message or ""):

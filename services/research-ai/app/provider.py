@@ -3165,23 +3165,49 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # A compact evidence-plus-experiment task can use a two-part typed
     # projection. Never display the model's free-form published claims.
     from .evidence_workflow import (
-        eligible_workflow, candidate_spans, workflow_prompts, render_workflow,
+        eligible_workflow, candidate_spans, workflow_selection_prompts,
+        selected_workflow_span, workflow_plan_prompts, workflow_payload, render_workflow,
     )
     if eligible_workflow(plan, req.user_message) and ai_mode() == "live":
         spans = candidate_spans(evidence, plan)
-        sys_p, usr_p, schema_h = workflow_prompts(req.user_message, plan, spans)
-        try:
-            raw_workflow, proc_provider, proc_model = _call_routed_json(
-                plan.model_tier, sys_p, usr_p, schema_h)
-        except LiveProviderError as exc:
-            raise live_http_error(exc) from exc
+        selected = None
+        raw_proposal = None
+        provider_label, model_label = "researchflow-local", "not_used"
+        warnings = [
+            "The quoted source passage is literal catalog text; its scientific interpretation and the proposed experiment were not independently verified."
+        ]
+        # Independent source selection uses the adapter's trained reply-string
+        # contract. No model-generated paper claim is emitted as evidence.
+        if spans:
+            sys_p, usr_p, schema_h = workflow_selection_prompts(req.user_message, plan, spans)
+            try:
+                raw_selection, proc_provider, proc_model = _call_routed_json(
+                    plan.model_tier, sys_p, usr_p, schema_h)
+                provider_label, model_label = PROVIDER_SPECS[proc_provider].label, proc_model
+                selected = selected_workflow_span(raw_selection, spans)
+            except LiveProviderError as exc:
+                if request_stopped(exc):
+                    raise live_http_error(exc) from exc
+                warnings.append("Evidence selection was unavailable; no finding is certified.")
+        # Preserve the source even if the separately generated plan fails.
+        rem_workflow = remaining_budget_sec()
+        if rem_workflow is None or rem_workflow >= 10.0:
+            sys_p, usr_p, schema_h = workflow_plan_prompts(req.user_message, plan, selected)
+            try:
+                raw_proposal, proc_provider, proc_model = _call_routed_json(
+                    plan.model_tier, sys_p, usr_p, schema_h)
+                provider_label, model_label = PROVIDER_SPECS[proc_provider].label, proc_model
+            except LiveProviderError as exc:
+                if request_stopped(exc):
+                    raise live_http_error(exc) from exc
+                warnings.append("The proposed follow-up could not be completed within the available model service.")
+        raw_workflow = workflow_payload(selected, raw_proposal)
         projected, refs, complete = render_workflow(raw_workflow, req.user_message, spans)
-        _set_live_meta(provider=PROVIDER_SPECS[proc_provider].label, model=proc_model,
+        _set_live_meta(provider=provider_label, model=model_label,
                        orchestration="bounded:evidence_workflow")
         _current_live_meta()["answer_source"] = "bounded_evidence_workflow_projection"
         return ChatOutput(status="ok" if complete else "needs_input", evidence_refs=refs,
-                          confidence=0.5,
-                          warnings=["The quoted source passage is literal catalog text; its scientific interpretation and the proposed experiment were not independently verified."],
+                          confidence=0.5, warnings=warnings,
                           output={"reply": projected, "evidence_assessment": "candidate_quote_only" if refs else "unverified",
                                   "workflow_contract_complete": complete})
     legacy_papers = _evidence_to_legacy_papers(evidence) if (plan.include_literature_table and evidence.papers) else []

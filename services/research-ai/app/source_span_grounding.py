@@ -102,7 +102,8 @@ def selection_prompts(scope: SuppliedSourceQuestion, spans: tuple[SourceSpan,...
         "infer an omitted result. If not established, use NONE. Do not use memory, external "
         "sources, or make a causal or novelty claim. " + _SELECTION_SCHEMA
     )
-    user = json.dumps({"question": scope.question, "passages": [
+    user = json.dumps({"task": "Which passage ID answers the question? Return the ID, not the answer value.", "allowed_ids": ["NONE", *(x.id for x in spans)],
+        "question": scope.question, "passages": [
         {"id": x.id, "text": x.text} for x in spans
     ]}, ensure_ascii=False)
     return system,user,_SELECTION_SCHEMA

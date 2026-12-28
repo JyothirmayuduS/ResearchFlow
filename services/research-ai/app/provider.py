@@ -2995,10 +2995,11 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # involving identification assumptions, or a negated question here.
     from .source_claim_scope import (extract_source_question, is_causal_support_question,
                                      causal_assessment_reply, project_source_numeric_reply,
-                                     source_check_fallback)
+                                     source_check_fallback, assess_natural_study_design)
     supplied_scope = extract_source_question(req.user_message)
+    natural_design = assess_natural_study_design(req.user_message)
     causal_scope = ((supplied_scope is not None and supplied_scope.kind == "causal_support")
-                    or is_causal_support_question(req.user_message))
+                    or is_causal_support_question(req.user_message) or natural_design is not None)
     if causal_scope:
         if ai_mode() == "live":
             _set_live_meta(provider="researchflow-local", model="not_used",
@@ -3006,7 +3007,8 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
             _current_live_meta()["answer_source"] = "bounded_causal_sufficiency"
         return ChatOutput(status="ok", evidence_refs=[], confidence=0.5,
             warnings=["This assesses the stated design or association only; no source or causal assumptions were independently verified."],
-            output={"reply": causal_assessment_reply(), "evidence_assessment": "not_justified_from_stated_design"})
+            output={"reply": natural_design.reply if natural_design else causal_assessment_reply(), "evidence_assessment": "not_justified_from_stated_design",
+                    **({"study_design": natural_design.design} if natural_design else {})})
     exact_source_scope = supplied_scope is not None and supplied_scope.kind == "exact_numeric"
     # Index the COMPLETE persisted conversation before slicing the recent window
     # so older candidate lists, decisions, and constraints are never silently lost.

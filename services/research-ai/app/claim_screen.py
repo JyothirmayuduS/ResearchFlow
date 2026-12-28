@@ -52,12 +52,12 @@ def _affirmed_matches(text: str, pattern: re.Pattern):
 
 def causal_overclaim(reply: str, question: str = "") -> bool:
     """Flag explicit observational-to-causal assertions, not negated claims."""
-    from .source_claim_scope import extract_source_question, is_causal_support_question, has_identification_context
+    from .source_claim_scope import extract_source_question, is_causal_support_question, has_identification_context, assess_natural_study_design
     scoped = extract_source_question(question)
-    explicit = (scoped is not None and scoped.kind == "causal_support") or is_causal_support_question(question)
+    explicit = (scoped is not None and scoped.kind == "causal_support") or is_causal_support_question(question) or assess_natural_study_design(question) is not None
     if explicit and re.search(r"^\s*(?:\*{1,2})?(?:yes|supported|true)\b", _clean(reply), re.I):
         return True
-    if not _OBSERVATIONAL.search(reply + "\n" + question):
+    if not explicit and not _OBSERVATIONAL.search(reply + "\n" + question):
         return False
     for match, prefix in _affirmed_matches(reply, _CAUSAL):
         # Do not let an observational comparison question taint an unrelated

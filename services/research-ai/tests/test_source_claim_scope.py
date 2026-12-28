@@ -13,7 +13,7 @@ from app.retrieval_intelligence import EvidencePackage
 from app.response_verifier import verify_and_repair
 from app.source_claim_scope import (
     extract_source_question, is_causal_support_question, numeric_source_draft_issue,
-    project_source_numeric_reply, source_check_fallback,
+    project_source_numeric_reply, source_check_fallback, assess_natural_study_design,
 )
 
 # Independent invented examples, not training examples or the frozen paper benchmark.
@@ -99,6 +99,41 @@ class FreshCausalContractTests(unittest.TestCase):
                      'A correlation was observed; a causal effect remains a hypothesis.',
                      'There is a correlation, therefore it might be worth testing whether one variable causes the other.'):
             self.assertFalse(causal_overclaim(safe,q),safe)
+
+    def test_natural_prepost_and_association_examples(self):
+        # Different invented examples and wording from the frozen benchmarks.
+        positives=(
+            ('A one-group before-after design on library users recorded increased visits. Can I conclude that the layout caused the increase?', 'uncontrolled_pre_post'),
+            ('We measured discharge time before and after the new scheduling process. There was no comparison group. Does this establish causation?', 'uncontrolled_pre_post'),
+            ('Sensor drift decreased afterward; there was no concurrent control group. Could we infer that calibration caused the change? Suggest a validation improvement.', 'uncontrolled_pre_post'),
+            ('A non-randomized one-group pre-post study recorded less machine downtime. Did this establish a causal effect?', 'uncontrolled_pre_post'),
+            ('A cross-sectional housing survey linked window area to perceived comfort. May I conclude that the windows caused comfort? Explain the limitation and propose one test.', 'association_only'),
+            ('An observational comparison reports an association between repair training and work quality. Does this prove causation? Give a practical validation step.', 'association_only'),
+        )
+        with patch.dict(os.environ,CFG,clear=True),patch('app.provider._call_routed_json') as gen,patch('app.provider._retrieve_evidence_for_plan') as retrieval:
+            for q,kind in positives:
+                with self.subTest(q=q):
+                    out=run_chat(ChatRequest(raw_idea='',user_message=q))
+                    self.assertEqual(out.output['study_design'],kind)
+                    self.assertIn('does not by itself establish',out.output['reply'])
+                    self.assertIn('feasible validation improvement',out.output['reply'])
+            gen.assert_not_called();retrieval.assert_not_called()
+
+    def test_natural_design_controls_preserve_primary_request(self):
+        negatives=(
+            'We randomized 40 participants into control and treatment groups. Does this establish causation?',
+            'The observational study uses a valid instrumental variable. May we conclude a causal effect?',
+            'No comparison group was used, but an interrupted time series provides repeated measures. Does this establish a causal effect?',
+            'Our before-after study had no comparison group. Does this establish causation? Search for papers and write a literature review.',
+            'We observed an association. Does this prove causation? Draft the complete methodology and calculate sample sizes.',
+            'Write a detailed research paper. We report a correlation. Does this establish causation?',
+            'A cross-sectional survey reported an association. Does this prove that no causal effect exists?',
+            'An uncontrolled before-after study had an improvement. Can we conclude causation? What is the difference in outcomes?',
+            'Can an observational study estimate causal effects under assumptions?',
+            'The controlled before-after comparison showed an effect. Does this establish causation?',
+        )
+        for q in negatives:
+            self.assertIsNone(assess_natural_study_design(q),q)
 
     def test_causal_identification_and_randomized_comparison_not_blocked(self):
         q='Compare observational studies and randomized trials.'

@@ -185,3 +185,73 @@ def source_check_fallback() -> str:
             "A related number is not necessarily the requested measure, condition, or population. "
             "Please provide the exact results passage or table so the value and its measurement context can be checked. "
             "This does not establish that the full paper omitted the result.")
+
+# More natural study-design descriptions: distinguish a causal question from
+# the preceding current-turn premise. These method terms are not domain lists.
+_UNCONTROLLED = re.compile(r"\b(?:without|no|lack(?:s|ing)?(?:\s+of)?|did\s+not\s+(?:use|include)|had\s+no)\s+(?:an?\s+|any\s+)?(?:concurrent\s+|separate\s+|appropriate\s+)?(?:(?:control|comparison|untreated|matched)\s+(?:group|arm|condition|cohort|sample|series)|comparator(?:\s+(?:group|arm|condition|cohort|sample|series))?)\b|\b(?:single[- ]arm|one[- ]group)\s+(?:pre[- ]?post|before[- ]after|study|comparison|design)\b", re.I)
+_TIMING = re.compile(r"\b(?:before[- ]and[- ]after|before[- ]after|pre[- ]?post|pre[- ]intervention|post[- ]intervention|afterward[s]?|after\s+(?:the\s+)?(?:intervention|change|treatment|implementation|program|training|upgrade)|following\s+(?:the\s+)?(?:intervention|change|training|introduction))\b|\bbefore\b[^?]{0,160}\bafter\b",re.I)
+_ADDITIONAL_ID = re.compile(r"\b(?:interrupted\s+time\s+series|synthetic\s+control|multiple[- ]baseline|identification\s+assumption|target\s+trial|negative\s+control)\b",re.I)
+_Q_START = re.compile(r"\b(?:may|can|could|would|does|do|did|is|are)\s+(?:we|i|this|these|the|it|a\s+single|an?\s+association)\b", re.I)
+_VALIDATION_SUFFIX = re.compile(r"\b(?:interpret(?:ation)?|explain|reason(?:ing)?|limitation[s]?|validat(?:e|ion)|comparison|control|test|improv(?:e|ement)|next\s+step|study\s+design)\b",re.I)
+_EXTRA_TASK = re.compile(r"\b(?:search|browse|cite|literature|references|papers?|write\s+(?:a|the)|draft|manuscript|code|implement|calculate|compute|equation|budget|timeline|week[s]?|deployment|compare\s+(?:papers|methods|models)|dataset[s]?|hardware)\b",re.I)
+
+@dataclass(frozen=True)
+class StudyDesignAssessment:
+    design: str
+    reply: str
+
+
+def _positive_identification(text: str) -> bool:
+    # A phrase such as 'non-randomized' or 'not randomized' must not be
+    # mistaken for positive identification. Ambiguous identification wording
+    # remains outside the direct route rather than assumed absent.
+    cleaned = re.sub(r'\b(?:non[- ]|not\s+|no\s+)(?:randomi[sz](?:ed|ation)|random\s+assignment)\b','',text,flags=re.I)
+    return bool(_IDENTIFICATION.search(cleaned) or _ADDITIONAL_ID.search(cleaned))
+
+
+def assess_natural_study_design(message: str) -> StudyDesignAssessment | None:
+    """Handle a single causal sufficiency question with an explicit premise.
+
+    A request for *one* methodological validation improvement can be answered
+    alongside the interpretation; a broader research plan is not silently
+    replaced. This contract is about study design, not domain claims.
+    """
+    text = message.strip()
+    if not (20 <= len(text) <= 2200 and text.count('?') == 1) or _EXCERPT.search(text):
+        return None
+    first, suffix = text.split('?',1)
+    starts = list(_Q_START.finditer(first))
+    if not starts:
+        return None
+    marker = starts[-1]
+    premise, question = first[:marker.start()].strip(), first[marker.start():].strip()+'?'
+    if not premise or len(question) > 450 or not _one_question(question) or _NEGATED_QUESTION.search(question):
+        return None
+    if not (_ASKS_SUPPORT.search(question) and _CAUSAL_TARGET.search(question)):
+        return None
+    # An explicit premise plus a single causal interpretation/validation ask
+    # is safe; arbitrary compound tasks and requests for external evidence are not.
+    suffix = suffix.strip()
+    if suffix and (len(suffix)>240 or not _VALIDATION_SUFFIX.search(suffix) or _EXTRA_TASK.search(suffix) or '?' in suffix):
+        return None
+    if _EXTRA_TASK.search(question) or _positive_identification(premise+' '+question):
+        return None
+    # Do not ignore a substantive earlier request in the premise itself.
+    if re.search(r'(?i)(?:^|[.!;]\s*)(?:please\s+)?(?:search|find|compare|write|design|build|calculate|implement|review|draft|recommend|give|provide)\b',premise):
+        return None
+    comparator_conflict = re.search(r'\b(?:with|compared\s+(?:against|to))\s+(?:a\s+|an\s+|the\s+)?(?:concurrent\s+)?(?:control|comparison)\s+(?:group|arm|cohort)|\bno\s+(?:control|comparison)\s+group\s+(?:was\s+|were\s+)?(?:missing|omitted|excluded)',premise,re.I)
+    if _UNCONTROLLED.search(premise) and _TIMING.search(premise) and not comparator_conflict:
+        return StudyDesignAssessment('uncontrolled_pre_post',
+            "No. A change observed before and after an intervention without a comparison group does not by itself establish that the intervention caused the change. "
+            "Time trends, measurement changes, regression to the mean and other factors could explain the observed difference. "
+            "A feasible validation improvement is to include a comparable concurrent control group and measure the same prespecified outcome before and after in both groups, "
+            "using consistent measurement procedures. Random assignment, where feasible and ethical, can strengthen the design. "
+            "Report uncertainty and remaining limitations rather than treating a difference as proof of causation.")
+    if _OBSERVATIONAL.search(premise) and not re.search(r'\b(?:experimental|intervention\s+arm|control\s+group)\b',premise,re.I):
+        return StudyDesignAssessment('association_only',
+            "No. The association described in the supplied observations does not by itself establish a causal effect. "
+            "Confounding, selection effects and reverse causation are possible alternative explanations. "
+            "A feasible validation improvement is to define an explicit comparison and prespecify the outcome and relevant confounders before collecting or analyzing additional data; "
+            "if a controlled, randomized design is feasible and ethical, use it. Otherwise justify an appropriate observational identification strategy and its assumptions. "
+            "Report the result as an association unless the causal design supports a stronger interpretation.")
+    return None

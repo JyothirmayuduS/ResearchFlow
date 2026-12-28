@@ -705,7 +705,10 @@ def _openalex_search(
         params["filter"] = "has_abstract:true"
     data = _http_get_json(f"{OPENALEX_BASE}/works?{urllib.parse.urlencode(params)}")
     out: list[dict[str, Any]] = []
-    for r in data.get("results") or []:
+    results = data.get("results") if isinstance(data,dict) else None
+    if not isinstance(results,list):
+        raise ValueError("OpenAlex results are not a list")
+    for r in results:
         if not isinstance(r, dict):
             continue
         authors = []
@@ -799,6 +802,8 @@ def _crossref_search(query: str, *, limit: int) -> list[dict[str, Any]]:
     data = _http_get_json(f"{CROSSREF_BASE}/works?{params}", timeout=8.0)
     message = data.get("message") if isinstance(data, dict) else None
     items = (message or {}).get("items") if isinstance(message, dict) else None
+    if not isinstance(items,list):
+        raise ValueError("Crossref items are not a list")
     out: list[dict[str, Any]] = []
     for r in items or []:
         if not isinstance(r, dict):
@@ -866,8 +871,10 @@ def _europepmc_search(query: str, *, limit: int) -> list[dict[str, Any]]:
     data = _http_get_json(f"{EUROPEPMC_BASE}/search?{params}", timeout=8.0)
     result_list = data.get("resultList") if isinstance(data, dict) else None
     results = (result_list or {}).get("result") if isinstance(result_list, dict) else None
+    if not isinstance(results,list):
+        raise ValueError("Europe PMC results are not a list")
     out: list[dict[str, Any]] = []
-    for r in results or []:
+    for r in results:
         if not isinstance(r, dict):
             continue
         title = r.get("title")
@@ -882,10 +889,23 @@ def _europepmc_search(query: str, *, limit: int) -> list[dict[str, Any]]:
             year = None
         doi = r.get("doi")
         abstract = (r.get("abstractText") or "")[:2000]
-        journal_obj = (r.get("journalInfo") or {}).get("journal") or {}
+        info = r.get("journalInfo")
+        info = info if isinstance(info,dict) else {}
+        journal_obj = info.get("journal")
+        journal_obj = journal_obj if isinstance(journal_obj,dict) else {}
         journal_name = r.get("journalTitle") or journal_obj.get("title") or ""
-        types = (r.get("pubTypeList") or {}).get("pubType") or []
-        corrections = (r.get("commentCorrectionList") or {}).get("commentCorrection") or []
+        type_list = r.get("pubTypeList")
+        types = type_list.get("pubType", []) if isinstance(type_list,dict) else []
+        types = types if isinstance(types,list) else []
+        correction_list = r.get("commentCorrectionList")
+        corrections = correction_list.get("commentCorrection", []) if isinstance(correction_list,dict) else []
+        # A malformed optional correction catalog cannot turn an explicit
+        # negative finding into positive review; drop the affected record.
+        if correction_list is not None and (
+            not isinstance(correction_list,dict) or not isinstance(corrections,list)
+        ):
+            continue
+        corrections = corrections if isinstance(corrections,list) else []
         blocked = any(
             re.search(r"retract|withdraw|expression of concern", str(c.get("type") or "").replace("-", " "), re.I)
             for c in corrections if isinstance(c, dict)
@@ -1417,6 +1437,7 @@ def _safe_provider_search(
         ValueError,
         OSError,
         ET.ParseError,
+        AttributeError, TypeError, KeyError, IndexError,
     ) as exc:
         if failures is not None:
             failures.append(f"{provider_name or getattr(fn, '__name__', 'provider')}:{type(exc).__name__}")

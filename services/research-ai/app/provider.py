@@ -2963,9 +2963,14 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     reset_turn()
     # Standalone, explicitly bound calculations must not depend on a model
     # draft, retrieved source text, or stale conversation operands.
-    from .research_math import parse_standalone
+    from .research_math import (
+        parse_standalone, recognize_calculation_request, unsupported_standalone_clarification,
+    )
 
     math_result = parse_standalone(req.user_message)
+    if math_result is None:
+        math_result = unsupported_standalone_clarification(req.user_message)
+    unrouted_math = math_result is None and recognize_calculation_request(req.user_message) is not None
     if math_result is not None:
         if ai_mode() == "live":
             _set_live_meta(
@@ -3314,6 +3319,12 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
     # Preserve verified evidence DOIs only (never invent evidence_refs).
     warnings = list(raw_payload.get("warnings") or []) if isinstance(raw_payload.get("warnings"), list) else []
     review_warnings = []
+    if unrouted_math:
+        warning = "This request includes a calculation outside the verified calculator format. Any numerical calculation in the model reply is unverified; provide explicit inputs to the calculator separately."
+        review_warnings.append(warning)
+        # The warning travels with prose even on clients that do not display
+        # separate warning metadata. Preserve other requested research work.
+        verified_reply = "**Calculation not verified:** " + warning + "\n\n" + verified_reply
     if scoped_answer:
         warnings = []
         review_warnings.append(scoped_answer.warning)
@@ -3347,7 +3358,7 @@ def _run_universal_chat(req: ChatRequest) -> ChatOutput:
         "status": "ok" if computed_reply or integrity_draft_replaced or scoped_answer else (raw_payload.get("status") if raw_payload.get("status") in ("ok", "needs_input", "failed") else "ok"),
         "evidence_refs": list(evidence.allowed_dois),
         "warnings": [str(w) for w in warnings[:6]],
-        "confidence": 0.5 if (scoped_answer or computed_reply or integrity_draft_replaced) else (
+        "confidence": 0.5 if (scoped_answer or computed_reply or integrity_draft_replaced or unrouted_math or not v_report.passed) else (
             float(raw_payload.get("confidence", 0.6))
             if isinstance(raw_payload.get("confidence"), (int, float)) else 0.6),
         "output": {"reply": verified_reply},

@@ -89,6 +89,14 @@ class Tests(unittest.TestCase):
             path.write_text(json.dumps({"artifacts":[{"id":"v01_sft","artifact_sha256":"f"*64,"records":[{"doi":"10.1234/a","title":"a"}],"declared_complete":True}]}))
             rows,proof,blockers=p.history_load(path)
             self.assertEqual(rows[0]["doi"],"10.1234/a");self.assertIn("v01_sft",proof);self.assertIn("missing_artifact:v03_train",blockers)
+    def test_history_title_without_doi_is_still_excluded(self):
+        with tempfile.TemporaryDirectory() as t:
+            path=Path(t)/"history.json"
+            path.write_text(json.dumps({"artifacts":[{"id":"legacy_titles","artifact_sha256":"f"*64,"records":[{"doi":None,"title":record()["title"][0]}],"declared_complete":False}]}))
+            rows,_,blockers=p.history_load(path)
+            self.assertIn("history_doi_missing:legacy_titles",blockers)
+            out,rejected,_=p.choose([accepted()],rows,1,1,"salt",False)
+            self.assertEqual(out,[]);self.assertEqual(rejected[0]["reason"],"historical_family_overlap")
     def test_historic_doi_without_title_is_still_excluded(self):
         with tempfile.TemporaryDirectory() as t:
             path=Path(t)/"history.json"

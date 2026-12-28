@@ -246,10 +246,13 @@ def history_load(path):
             require(title is None or isinstance(title,str),"history_title_invalid")
             if not title or not title.strip(): blockers.append("history_title_missing:"+a["id"])
             title=title or ""
-            d=doi_key(r.get("doi")); require(d is not None,"history_doi_required")
+            d=doi_key(r.get("doi"))
+            require(r.get("doi") is None or d is not None,"history_doi_invalid")
+            require(d is not None or title.strip(),"history_doi_or_title_required")
+            if d is None: blockers.append("history_doi_missing:"+a["id"])
             alias_list=r.get("family_aliases",[])
             require(isinstance(alias_list,list) and all(doi_key(x) for x in alias_list),"history_alias_invalid")
-            rows.append({"doi":d,"title":title,"family_aliases":sorted({d,*[doi_key(x) for x in alias_list]}),"artifact":a["id"]})
+            rows.append({"doi":d,"title":title,"family_aliases":sorted(({d} if d else set())|{doi_key(x) for x in alias_list}),"artifact":a["id"]})
         proof[a["id"]]={"artifact_sha256":a["artifact_sha256"],"inventory_sha256":digest(canonical(records)),
                           "n":len(records),"declared_complete":a.get("declared_complete") is True}
         if a.get("declared_complete") is not True: blockers.append("incomplete_declared_inventory:"+a["id"])

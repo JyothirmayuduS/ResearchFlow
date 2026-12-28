@@ -8,15 +8,16 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 import re
+import html
 from typing import Any
 from urllib.parse import unquote
 
-from .evidence import extract_results
+from .evidence import extract_paper_evidence, extract_results
 from .publication_integrity import doi_value, title_key
 from .retrieval_intelligence import EvidencePackage, EvaluatedPaper
 
-_DOI_RAW = re.compile(r"(?<!\w)10\.\d{4,9}/[^\s<>\"'`]+", re.I)
-_DOI_URL = re.compile(r"(?:https?://)?(?:dx\.)?doi\.org/[^\s<>\"'`]+", re.I)
+_DOI_RAW = re.compile(r"(?<!\w)10\.\d{4,9}/[^\s<>\"'`|]+", re.I)
+_DOI_URL = re.compile(r"(?:https?://)?(?:dx\.)?doi\.org/[^\s<>\"'`|]+", re.I)
 _CITATION_AUTHOR = re.compile(
     r"\b([\w'’\-]+)\s+et\s+al\.?\s*,?\s*\(?((?:19|20)\d{2})\)?"
     r"|\(([A-Z][\w'’\-]+)\s*,\s*((?:19|20)\d{2})\)", re.I
@@ -28,7 +29,7 @@ _ATTRIBUTED = re.compile(
     re.I,
 )
 _METRIC_RESULT = re.compile(
-    r"\b(?:accuracy|n?rmse|mae|mape|precision|recall|f1(?:-score)?|r2)\b"
+    r"\b(?:accuracy|n?rmse|mae|mape|precision|recall|f1(?:[- ]score)?|r(?:2|²|\^2))\b"
     r"\s*(?:\([^)]{0,25}\)\s*)?(?:of\s+|was\s+|is\s+|=\s*|:\s*|at\s+)?[~≈]?[+-]?\d"
     r"|\b\d+(?:\.\d+)?\s*(?:%\s*)?(?:accuracy|n?rmse|mae|mape|precision|recall|f1(?:-score)?)\b",
     re.I,
@@ -80,8 +81,8 @@ def _norm_value(value: Any) -> str:
 
 
 def _norm_unit(value: Any) -> str:
-    unit = " ".join(str(value or "").lower().split())
-    return "%" if unit in ("percent", "%") else unit
+    unit = " ".join(str(value or "").split())
+    return "%" if unit.casefold() in ("percent", "percentage", "%") else unit
 
 
 def _metric_supported(result: Any, source: EvaluatedPaper) -> bool:
@@ -97,7 +98,6 @@ def _metric_supported(result: Any, source: EvaluatedPaper) -> bool:
         # Catch explicit conflicting scope attributes extracted on both sides.
         conflict = any(
             getattr(result, key, "unknown") not in ("", "unknown")
-            and evidence.get(key) not in ("", "unknown", None)
             and title_key(getattr(result, key)) != title_key(evidence.get(key))
             for key in ("dataset", "protocol", "condition")
         )
@@ -105,6 +105,239 @@ def _metric_supported(result: Any, source: EvaluatedPaper) -> bool:
             continue
         return True
     return False
+
+
+_METADATA_WORDS = set("""
+    doi url link source citation reference paper title author authors year venue journal
+    catalog record published publication metadata only verified confirm confirmed
+    inspect review read see consult publisher original full text excerpt abstract
+    unavailable unknown unreported reported not available n a status current
+    bibliographic details check independently resolved license rights retraction
+    direct background methodological relevance et al
+""".split())
+_METRIC_NAMES = {
+    "accuracy": "accuracy", "classification accuracy": "accuracy",
+    "rmse": "RMSE", "nrmse": "nRMSE", "mae": "MAE", "mape": "MAPE",
+    "precision": "precision", "recall": "recall", "f1": "F1", "f1 score": "F1",
+    "f1-score": "F1", "r2": "R2", "r²": "R2", "r^2": "R2",
+    "root mean square error": "RMSE", "mean absolute error": "MAE",
+}
+_NUMBER_TOKEN = re.compile(r"(?<![\w.])[+-]?\d+(?:\.\d+)?(?![\w.])")
+_MISSING = {
+    "", "n a", "na", "unknown", "not known", "not reported", "not available",
+    "not stated", "not applicable", "verify full text", "verify the full text",
+    "metadata only", "no metric extracted", "no result reported",
+    "not reported in abstract", "not reported in the abstract",
+    "not verifiable from abstract", "not verifiable from the abstract",
+}
+
+
+def _plain(value: str) -> str:
+    """Normalize harmless Markdown escaping for comparison; never render it."""
+    return " ".join(html.unescape(value).replace("\\", "").split())
+
+
+def _bibliographic_residual(text: str, source: EvaluatedPaper) -> str:
+    """Remove only catalog metadata and citation wrappers, retaining any claim."""
+    value = _plain(text)
+    value = _DOI_URL.sub("", _DOI_RAW.sub("", value))
+    if source.url:
+        value = value.replace(source.url, "")
+    fields = [source.title, source.title[:80], source.venue or "",
+              *source.authors, str(source.year or "")]
+    if re.search(r"\bet\s+al\b", value, re.I):
+        fields += [a.split()[-1] for a in source.authors if a.split()]
+    for field in sorted({x for x in fields if x}, key=len, reverse=True):
+        if len(field) <= 4 and not field.isdigit():
+            continue
+        value = re.sub(r"(?<!\w)" + re.escape(_plain(field)) + r"(?!\w)", " ", value, flags=re.I)
+    # Remove a list ordinal, not any number within a substantive assertion.
+    value = re.sub(r"^\s*\d+\s*[.)]\s*", "", value)
+    return value
+
+
+def _bibliographic_only(text: str, source: EvaluatedPaper) -> bool:
+    residual = title_key(_bibliographic_residual(text, source))
+    return not residual or set(residual.split()) <= _METADATA_WORDS
+
+
+def _source_title_matches(cell: str, source: EvaluatedPaper) -> bool:
+    wanted = title_key(source.title)
+    short = title_key(source.title[:80])
+    normalized = title_key(_plain(cell))
+    return normalized in {wanted, short} or (
+        bool(wanted and wanted in normalized) and _bibliographic_only(cell, source)
+    )
+
+
+def _exact_excerpt(cell: str, source: EvaluatedPaper) -> bool:
+    # A nontrivial fragment must be literally present in the retained, permitted
+    # abstract after only whitespace normalization. No unbound paraphrase.
+    quoted = _plain(cell).strip(" \"'“”‘’*")
+    return bool(len(quoted) >= 5 and source.abstract and quoted in _plain(source.abstract))
+
+
+def _missing(cell: str) -> bool:
+    return title_key(cell) in _MISSING
+
+
+def _parse_metric_header(header: str) -> tuple[str, str]:
+    """Metric and explicit unit from a dedicated table header, if recognized."""
+    value = _plain(header).strip("*").strip()
+    match = re.match(r"^(.+?)\s*\(([^()]*)\)\s*$", value)
+    label, unit = (match.group(1), match.group(2)) if match else (value, "")
+    if label.endswith("%"):
+        label, unit = label[:-1].strip(), "%"
+    return _METRIC_NAMES.get(label.strip().casefold(), ""), unit.strip()
+
+
+def _table_cells(line: str) -> list[str]:
+    raw = line.strip()
+    if "|" not in raw or raw.count("|") < 2:
+        return []
+    raw = raw[1:] if raw.startswith("|") else raw
+    raw = raw[:-1] if raw.endswith("|") else raw
+    return [x.strip() for x in re.split(r"(?<!\\)\|", raw)]
+
+
+def _table_header(cells: list[str]) -> bool:
+    headers = {title_key(c) for c in cells}
+    source_headers = {"paper", "paper title", "study", "study title", "title", "doi", "reference", "source", "citation"}
+    # Only bibliographic/literature tables, not generic source-code/data tables.
+    return bool(headers & source_headers) and (
+        bool(headers & {"paper","paper title","study title","doi","citation","reference"})
+        or bool(headers & {"metric","result","method","findings","year","authors","venue"})
+        or any(_parse_metric_header(c)[0] for c in cells)
+    )
+
+
+def _metric_cell_supported(metric: str, val: str, unit: str, method: str, source: EvaluatedPaper) -> bool:
+    if _missing(val):
+        return True
+    if not metric:
+        return False
+    value = _plain(val).strip("*").strip()
+    if unit and re.fullmatch(r"[~≈]?[+-]?\d+(?:\.\d+)?", value):
+        value = value + " " + unit
+    label = (method + " achieved ") if not _missing(method) else ""
+    results = extract_results(f"{label}{metric} = {value}")
+    if not results or any(not _metric_supported(r, source) for r in results):
+        return False
+    numbers = {_norm_value(m.group()) for r in results for m in _NUMBER_TOKEN.finditer(str(r.value))}
+    return not ({_norm_value(m.group()) for m in _NUMBER_TOKEN.finditer(value)} - numbers)
+
+
+def _source_table_issues(cells: list[str], header: list[str], sources: list[EvaluatedPaper]) -> set[str]:
+    if cells and all(re.fullmatch(r":?-{2,}:?", c.replace(" ", "")) for c in cells):
+        return set()
+    if len(cells) != len(header):
+        return {"malformed_paper_table_row"}
+    if not sources:
+        return {"paper_table_row_without_source"}
+    if len(sources) != 1:
+        return {"multiple_sources_in_paper_row"}
+    source = sources[0]
+    row = [(title_key(h), h, c) for h,c in zip(header,cells)]
+    errors: set[str] = set()
+    method = next((c for k,_,c in row if k in {"method", "model", "algorithm"}), "")
+    separate_metric = next((c for k,_,c in row if k == "metric"), "")
+    for key, raw_header, cell in row:
+        if key in {"paper", "paper title", "paper year", "study", "study title", "study year", "title", "title year"}:
+            if not _source_title_matches(cell, source):
+                errors.add("source_title_identifier_mismatch")
+        elif key in {"doi", "identifier"}:
+            if source.doi and citation_dois(cell) != {source.doi}:
+                errors.add("source_title_identifier_mismatch")
+            elif not source.doi and not (_missing(cell) or cell == source.url):
+                errors.add("source_title_identifier_mismatch")
+        elif key in {"source", "citation", "reference", "url", "link", "year", "author", "authors", "venue", "journal"}:
+            if not (_missing(cell) or _bibliographic_only(cell, source)):
+                errors.add("source_metadata_mismatch")
+        elif key in {"relevance", "relevance type"}:
+            if title_key(cell) not in {title_key(source.relevance_type), "unknown", "n a"}:
+                errors.add("source_metadata_mismatch")
+        elif key in {"evidence", "evidence status", "publication", "publication status", "license", "license status", "retraction", "retraction status"}:
+            values = {title_key(getattr(source, k, "")) for k in ("evidence_status","publication_status","license_status","retraction_status")}
+            if title_key(cell) not in values and not _missing(cell):
+                errors.add("source_metadata_mismatch")
+        elif source.evidence_status != "abstract_level":
+            # No method/metric/claim/gap allowed for a metadata-only paper.
+            if not _missing(cell):
+                errors.add("claim_from_metadata_only")
+        elif key in {"method", "model", "algorithm"}:
+            if not _missing(cell):
+                methods = [title_key(x) for x in source.extracted_methods]
+                methods += [title_key(x.get("method")) for x in source.extracted_results if x.get("method")]
+                parts = [title_key(x) for x in re.split(r"[,;]",cell) if title_key(x)]
+                if not parts or any(x not in methods for x in parts):
+                    errors.add("source_method_not_supported")
+        elif key == "metric":
+            if not _missing(cell) and not _parse_metric_header(cell)[0]:
+                errors.add("source_metric_not_supported")
+        elif key in {"value","result","result value","metric value"} and separate_metric:
+            metric, unit = _parse_metric_header(separate_metric)
+            if not _metric_cell_supported(metric, cell, unit, method, source):
+                errors.add("source_metric_not_supported")
+        else:
+            metric, unit = _parse_metric_header(raw_header)
+            if metric:
+                if not _metric_cell_supported(metric, cell, unit, method, source):
+                    errors.add("source_metric_not_supported")
+            elif not (_missing(cell) or _exact_excerpt(cell, source)):
+                errors.add("unbound_source_claim")
+    return errors
+
+
+def _narrative_source_issues(line: str, source: EvaluatedPaper) -> set[str]:
+    if _bibliographic_only(line, source):
+        return set()
+    if source.evidence_status != "abstract_level":
+        return {"claim_from_metadata_only"}
+    claim = _bibliographic_residual(line, source).strip(" -*:;()[]")
+    if _exact_excerpt(claim, source):
+        return set()
+    if not _METRIC_RESULT.search(claim):
+        return {"unbound_source_claim"}
+    results = extract_results(claim)
+    if not results or any(not _metric_supported(r, source) for r in results):
+        return {"source_metric_not_supported"}
+    # Narrative inventory can recognize a named model even when its metric
+    # grammar does not bind the producer (e.g. "SVM accuracy = 92.1%").
+    # Do not let an unbound producer claim borrow another model's same number.
+    named = {title_key(m) for m in extract_paper_evidence({"abstract": claim, "title": "", "doi": ""}).methods}
+    if named:
+        expected_methods = {
+            title_key(r.get("method"))
+            for r in source.extracted_results
+            if any(str(r.get("metric") or "").casefold() == x.metric.casefold()
+                   and _norm_value(r.get("value")) == _norm_value(x.value)
+                   and _norm_unit(r.get("unit")) == _norm_unit(x.unit) for x in results)
+        }
+        if not named <= expected_methods:
+            return {"source_method_not_supported"}
+    # A separate semicolon- or sentence-delimited assertion is not supported
+    # by attaching it to a legitimate numeric result.
+    for part in re.split(r";|(?<=[.!?])\s+", claim):
+        part = part.strip(" -:;()[]")
+        if part and not (_METRIC_RESULT.search(part) or _exact_excerpt(part, source) or _bibliographic_only(part, source)):
+            return {"unbound_source_claim"}
+    # Every remaining numeric literal must belong to a recognized supported
+    # metric tuple, not another unverified claim appended to a valid metric.
+    supported_numbers = {
+        _norm_value(m.group())
+        for r in results
+        for m in _NUMBER_TOKEN.finditer(str(r.value))
+    }
+    # Counts of the user's explicitly discussed candidate directions are
+    # conversational framing, not a paper result. Do not treat arbitrary
+    # sample counts, claims about a study or other numeric prose as exempt.
+    quantitative_claim = re.sub(
+        r"\b(?:from|among)\s+(?:your|these)\s+\d+\s+(?:directions|ideas|options|candidates)\b",
+        "", claim, flags=re.I,
+    )
+    if {_norm_value(m.group()) for m in _NUMBER_TOKEN.finditer(quantitative_claim)} - supported_numbers:
+        return {"unbound_source_number"}
+    return set()
 
 
 def publication_attribution_issues(text: str, evidence: EvidencePackage) -> list[str]:
@@ -121,23 +354,26 @@ def publication_attribution_issues(text: str, evidence: EvidencePackage) -> list
     normalized_text = title_key(text)
     if any(len(title_key(t)) >= 25 and title_key(t) in normalized_text for t in evidence.rejected_titles):
         errors.add("rejected_source_reappeared")
-    source_table = False
+    table_header: list[str] = []
     for line in text.splitlines():
+        cells = _table_cells(line)
         if line.lstrip().startswith("#"):
-            source_table = False
-        if line.lstrip().startswith("|") and re.search(r"\b(?:paper|source|citation|doi|reference)\b", line, re.I) and re.search(r"\b(?:metric|result|method|accuracy|rmse|mae|findings)\b",line,re.I):
-            source_table = True
-            continue
+            table_header = []
         if not line.strip():
-            source_table = False
+            continue
+        if cells and not table_header and _table_header(cells):
+            table_header = cells
+            continue
         sources = _sources_on_line(line, evidence)
         ds = citation_dois(line)
-        # Explicit known title and a different DOI on the same line cannot be
-        # attributed safely. Separate multi-paper references into own rows.
         if ds and any(p.doi not in ds for p in sources if p.doi):
             errors.add("source_title_identifier_mismatch")
+        if cells and table_header:
+            errors.update(_source_table_issues(cells, table_header, sources))
+            continue
+        elif not cells:
+            table_header = []
         attr = bool(_ATTRIBUTED.search(line))
-        # Author-year citation without an eligible source on this line is unsafe.
         for cite in _CITATION_AUTHOR.finditer(line):
             surname, year = (cite.group(1), cite.group(2)) if cite.group(1) else (cite.group(3), cite.group(4))
             matching = [
@@ -151,21 +387,12 @@ def publication_attribution_issues(text: str, evidence: EvidencePackage) -> list
             attr = True
         if attr and not sources:
             errors.add("attributed_claim_without_source")
-        if source_table and line.lstrip().startswith("|") and not sources and re.search(r"\d",line):
-            errors.add("paper_table_row_without_source")
-        if attr and sources and all(p.evidence_status != "abstract_level" for p in sources):
-            errors.add("claim_from_metadata_only")
         if not sources:
             continue
-        # Strip citation links so digits inside identifiers are never a result.
-        claim = _DOI_URL.sub("", _DOI_RAW.sub("", line)).replace("|"," ")
-        if not _METRIC_RESULT.search(claim):
-            continue
-        results = extract_results(claim)
         if len(sources) != 1:
-            errors.add("multiple_sources_for_quantitative_claim")
-        elif not results or any(not _metric_supported(r, sources[0]) for r in results):
-            errors.add("source_metric_not_supported")
+            errors.add("multiple_sources_for_claim")
+            continue
+        errors.update(_narrative_source_issues(line, sources[0]))
     return sorted(errors)
 
 

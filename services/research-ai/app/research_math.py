@@ -255,6 +255,18 @@ def _json_constant(_: str) -> None:
     raise ValueError("Nonfinite JSON values are not valid operands.")
 
 
+def parse_contract_json(text: str) -> MathResult:
+    """Parse a dedicated bounded JSON calculation; never invoke a model."""
+    if not isinstance(text, str) or len(text) > MAX_INPUT:
+        return _result("unknown", "invalid", "Calculation JSON exceeds the permitted length.")
+    try:
+        data = json.loads(text, object_pairs_hook=_strict_object,
+                          parse_float=Decimal, parse_constant=_json_constant)
+    except (ValueError, InvalidOperation, RecursionError):
+        return _result("unknown", "invalid", "Provide one valid structured calculation object, without duplicate fields, nonfinite values or extra text.")
+    return calculate(data)
+
+
 def parse_standalone(question: str) -> MathResult | None:
     """Only current-turn complete, bounded forms are eligible to replace chat.
 
@@ -266,12 +278,7 @@ def parse_standalone(question: str) -> MathResult | None:
     q = question.strip()
     prefix = re.match(r"^calculate research math\s*:\s*", q, re.I)
     if prefix:
-        try:
-            data = json.loads(q[prefix.end():], object_pairs_hook=_strict_object,
-                              parse_float=Decimal, parse_constant=_json_constant)
-        except (ValueError, InvalidOperation, RecursionError):
-            return _result("unknown", "invalid", "Provide one valid structured calculation object, without duplicate fields, nonfinite values or extra text.")
-        return calculate(data)
+        return parse_contract_json(q[prefix.end():])
     # No embedded markdown, code blocks or quoted source extracts.
     if any(c in q for c in ('"', "'", "\x60", "\n", "\r", ">", "{", "}")):
         return None
@@ -317,3 +324,73 @@ def parse_standalone(question: str) -> MathResult | None:
         if len(groups) >= 2:
             return calculate({"operation":"pooled_mean", "groups":groups})
     return None
+
+# A recognizer is not an operand parser. Use it only to decline a standalone
+# calculation safely, or attach a warning to a mixed task; never infer values.
+_MATH_TARGETS = (
+    ("relative_change", re.compile(r"\b(?:relative\s+(?:(?:percentage|percent)\s+)?(?:change|increase|decrease)|percent(?:age)?\s+(?:change|increase|decrease))\b", re.I)),
+    ("absolute_difference", re.compile(r"\b(?:absolute\s+(?:rate\s+)?difference|percentage[- ]points?\s+(?:difference|change))\b", re.I)),
+    ("pooled_mean", re.compile(r"\b(?:pooled|weighted)(?:\s+arithmetic)?\s+mean\b", re.I)),
+    ("ci_halfwidth", re.compile(r"\b(?:confidence[- ]interval|CI)\s+half[- ]?width\b|\bmargin of error\b", re.I)),
+)
+_CALC_REQUEST = re.compile(r"\b(?:calculate|computation|compute|find|give|report|what\s+is|what\s+are|how\s+much|can\s+.{0,50}\s+be\s+computed)\b", re.I)
+_MIXED_TASK = re.compile(
+    r"\b(?:paper|papers|published|publication|citations?|DOI|literature|references?|"
+    r"systematic review|research proposal|manuscript|abstract|"
+    r"suggest|recommend|design|implement|write|draft|generate|compare methods|"
+    r"methodology|roadmap|experiment plan|dataset recommendation)\b",
+    re.I,
+)
+_CONCEPT_ONLY = re.compile(r"\b(?:define|definition|difference between|what does|meaning of|how (?:to|do i|should i|can i))\b", re.I)
+
+
+def recognize_calculation_request(question: str) -> str | None:
+    """Identify an explicit request for a supported operation family, not its data.
+
+    Numeric input or explicit missing-data context separates a calculation from a
+    conceptual definition. Mixed research requests remain ordinary chat turns.
+    """
+    if not isinstance(question, str):
+        return None
+    if re.match(r"^\s*calculate research math\s*:", question, re.I):
+        return "structured"
+    if not _CALC_REQUEST.search(question):
+        return None
+    matches = [name for name, pattern in _MATH_TARGETS if pattern.search(question)]
+    if not matches:
+        return None
+    numeric_inputs = re.search(r"(?<!\w)[+-]?\d+(?:\.\d+)?", question)
+    missing_context = re.search(r"\b(?:missing|unknown|not given|not provided|my\s+(?:data|groups?))\b", question, re.I)
+    imperative = re.match(r"^\s*(?:please\s+)?(?:calculate|compute|find|give|report)\b", question, re.I)
+    conceptual = _CONCEPT_ONLY.search(question) or re.search(r"\b(?:formula|definition|example)\b", question, re.I)
+    if not numeric_inputs and ((not missing_context and not imperative) or conceptual):
+        return None
+    if {"relative_change", "absolute_difference"} <= set(matches):
+        return "both_changes"
+    return matches[0] if len(matches) == 1 else "multiple"
+
+
+def unsupported_standalone_clarification(question: str) -> MathResult | None:
+    """Withhold unsupported standalone arithmetic; do not route mixed tasks away."""
+    op = recognize_calculation_request(question)
+    if op is None:
+        return None
+    if op != "structured":
+        if len(question) > 700 or _MIXED_TASK.search(question):
+            return None
+        # Multiple different operation families are compound work, not an
+        # unambiguous calculator-only request.
+        if op == "multiple":
+            return None
+    hints = {
+        "relative_change": "Specify baseline, after, and one common unit (for a percentage rate: Calculate the relative percentage change from <baseline>% to <after>%).",
+        "absolute_difference": "Specify the two rates in percent and that you want the signed difference in percentage points.",
+        "both_changes": "Specify both rates in percent and request the signed difference in percentage points and relative percentage change.",
+        "pooled_mean": "For a sample-size-weighted pooled mean, provide each group's sample count, mean, and matching measurement unit. Arbitrary non-sample weights are not supported by this calculator.",
+        "ci_halfwidth": "Specify a two-sided interval method, confidence level, measurement unit, and either standard error or sample standard deviation with sample size. Student-t also needs the applicable critical value.",
+        "structured": "Provide one valid structured calculation object of at most 4,096 characters.",
+    }
+    return _result(
+        op, "insufficient",
+        "I recognize the calculation, but I could not bind its inputs to the verified calculator's explicit format. I have not computed a numerical answer rather than guess.\n\n" + hints[op],
+    )

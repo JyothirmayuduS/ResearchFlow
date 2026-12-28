@@ -162,7 +162,10 @@ def review_numeric(question: str, reply: str) -> NumericReview:
         expected = optional = {"bonferroni": alpha / int(ks[0])}
         patterns = {"bonferroni": r"(?:Bonferroni(?:-adjusted)?(?: per-test)? threshold|adjusted (?:alpha|threshold))"}
     else:
-        return NumericReview("not_applicable")
+        # Recognized math requests outside the exact calculator parser must not
+        # be misrepresented as inapplicable and therefore implicitly cleared.
+        from .research_math import recognize_calculation_request
+        return NumericReview("unverified" if recognize_calculation_request(question) else "not_applicable")
     result = NumericReview("unverified", expected=expected)
     for key, value in optional.items():
         checked_text = a

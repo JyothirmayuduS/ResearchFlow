@@ -82,7 +82,7 @@ def production_host() -> bool:
     return bool(os.getenv("RENDER", "").strip())
 
 
-def verify_token(authorization: Annotated[str | None, Header()] = None) -> None:
+def verify_service_token(authorization: Annotated[str | None, Header()] = None) -> None:
     expected = configured_service_token()
     if not expected:
         set_failure_category("not_configured")
@@ -100,6 +100,10 @@ def verify_token(authorization: Annotated[str | None, Header()] = None) -> None:
     if not token_ok:
         set_failure_category("auth")
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def verify_token(authorization: Annotated[str | None, Header()] = None) -> None:
+    verify_service_token(authorization)
     if production_host() and ai_mode() == "fixture":
         set_failure_category("not_configured")
         raise HTTPException(
@@ -265,6 +269,47 @@ async def _run_protected(request: Request, request_type: str, runner: Callable[[
     finally:
         watcher.cancel()
         close_request_clients()
+
+
+@app.post("/v1/research-math")
+async def research_math_endpoint(
+    request: Request,
+    _: None = Depends(verify_service_token),
+):
+    """Dedicated deterministic route: never dispatch to a model or search."""
+    from .research_math import MAX_INPUT, parse_contract_json
+
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(status_code=415, detail="JSON calculation required.")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_INPUT:
+            raise HTTPException(status_code=413, detail="Calculation request is too large.")
+        data.extend(chunk)
+    try:
+        text = data.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="Calculation JSON must be UTF-8.") from None
+    result = parse_contract_json(text)
+    mark_backend_completed()
+    clear_failure_category()
+    log_ai_event(
+        request_type="/v1/research-math",
+        success=True,
+        provider="researchflow-local",
+        model="not_used",
+    )
+    return {
+        "source": "deterministic_research_math_v1",
+        "model_used": False,
+        "operation": result.operation,
+        "status": result.status,
+        "reply": result.reply,
+        "warnings": [
+            "Calculated or declined only from the supplied operands. No model or web retrieval was used.",
+            "The calculator does not verify source data, independence, units conversion, or scientific assumptions.",
+        ],
+    }
 
 
 @app.post("/v1/idea/clarify")

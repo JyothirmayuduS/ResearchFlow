@@ -255,6 +255,18 @@ def _json_constant(_: str) -> None:
     raise ValueError("Nonfinite JSON values are not valid operands.")
 
 
+def parse_contract_json(text: str) -> MathResult:
+    """Parse a dedicated bounded JSON calculation; never invoke a model."""
+    if not isinstance(text, str) or len(text) > MAX_INPUT:
+        return _result("unknown", "invalid", "Calculation JSON exceeds the permitted length.")
+    try:
+        data = json.loads(text, object_pairs_hook=_strict_object,
+                          parse_float=Decimal, parse_constant=_json_constant)
+    except (ValueError, InvalidOperation, RecursionError):
+        return _result("unknown", "invalid", "Provide one valid structured calculation object, without duplicate fields, nonfinite values or extra text.")
+    return calculate(data)
+
+
 def parse_standalone(question: str) -> MathResult | None:
     """Only current-turn complete, bounded forms are eligible to replace chat.
 
@@ -266,12 +278,7 @@ def parse_standalone(question: str) -> MathResult | None:
     q = question.strip()
     prefix = re.match(r"^calculate research math\s*:\s*", q, re.I)
     if prefix:
-        try:
-            data = json.loads(q[prefix.end():], object_pairs_hook=_strict_object,
-                              parse_float=Decimal, parse_constant=_json_constant)
-        except (ValueError, InvalidOperation, RecursionError):
-            return _result("unknown", "invalid", "Provide one valid structured calculation object, without duplicate fields, nonfinite values or extra text.")
-        return calculate(data)
+        return parse_contract_json(q[prefix.end():])
     # No embedded markdown, code blocks or quoted source extracts.
     if any(c in q for c in ('"', "'", "\x60", "\n", "\r", ">", "{", "}")):
         return None

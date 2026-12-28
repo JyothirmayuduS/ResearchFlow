@@ -40,6 +40,7 @@ import type {
   ResearchQuestionSet,
 } from "@/lib/types";
 import { LogoMark } from "@/components/logo-mark";
+import { ResearchMathPanel } from "@/components/juice-workspace/research-math-panel";
 
 const emptyState: IdeaActionState = {};
 const THINK_MS_MIN = 350;
@@ -327,6 +328,7 @@ export function JuiceIdeaChatWorkspace({
   const scrollRef = useRef<HTMLElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const calculatorButtonRef = useRef<HTMLButtonElement>(null);
   const pendingWas = useRef(false);
   const sendLockRef = useRef(false);
   const autoBootRef = useRef(false);
@@ -335,6 +337,7 @@ export function JuiceIdeaChatWorkspace({
 
   const [draft, setDraft] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [heldChat, setHeldChat] = useState(chatMessages);
@@ -482,8 +485,8 @@ export function JuiceIdeaChatWorkspace({
   }, [thread.length, showThinking, brief?.id, questionSet?.id]);
 
   useEffect(() => {
-    composerRef.current?.focus();
-  }, [thread.length]);
+    if (!calculatorOpen) composerRef.current?.focus();
+  }, [thread.length, calculatorOpen]);
 
   useEffect(() => {
     const msg =
@@ -848,6 +851,12 @@ export function JuiceIdeaChatWorkspace({
       </main>
 
       <div className="gpt-composer-wrap">
+        {calculatorOpen ? (
+          <ResearchMathPanel projectId={project.id} onClose={() => {
+            setCalculatorOpen(false);
+            requestAnimationFrame(() => calculatorButtonRef.current?.focus());
+          }} />
+        ) : null}
         <form
           className="gpt-composer"
           onSubmit={(e: FormEvent<HTMLFormElement>) => {
@@ -877,6 +886,11 @@ export function JuiceIdeaChatWorkspace({
           />
           <div className="gpt-composer-bar">
             <div className="gpt-composer-tools">
+              <button type="button" ref={calculatorButtonRef} className="gpt-tool-btn"
+                aria-expanded={calculatorOpen} disabled={calculatorOpen}
+                onClick={() => setCalculatorOpen(true)}>
+                Research calculator
+              </button>
               {!isEmpty ? (
                 <button
                   type="button"

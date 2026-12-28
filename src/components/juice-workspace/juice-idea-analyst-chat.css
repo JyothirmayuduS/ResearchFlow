@@ -2123,3 +2123,56 @@
   color: var(--grey-666);
   font-weight: 400;
 }
+
+/* Explicit student-confirmed research calculation, separate from model chat. */
+.juice-workspace .gpt-math-panel {
+  width: 100%;
+  max-width: 768px;
+  max-height: min(60vh, 570px);
+  overflow: auto;
+  margin: 0 auto 12px;
+  padding: 16px;
+  border: 1px solid var(--line-e5e5e5);
+  border-radius: 16px;
+  background: var(--bg-page);
+  color: var(--ink-primary);
+  font-size: 14px;
+}
+.juice-workspace .gpt-math-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.juice-workspace .gpt-math-header h2 { font-size: 16px; font-weight: 650; margin: 0 0 4px; }
+.juice-workspace .gpt-math-header p,
+.juice-workspace .gpt-math-body > p,
+.juice-workspace .gpt-math-footnote { margin: 6px 0 10px; color: var(--grey-666); line-height: 1.5; }
+.juice-workspace .gpt-math-panel fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.juice-workspace .gpt-math-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 10px; }
+.juice-workspace .gpt-math-field { display: flex; flex-direction: column; min-width: 0; gap: 4px; font-size: 13px; }
+.juice-workspace .gpt-math-field > span { font-weight: 550; }
+.juice-workspace .gpt-math-field input,
+.juice-workspace .gpt-math-field select {
+  box-sizing: border-box;
+  min-width: 0; width: 100%; font: inherit; min-height: 38px;
+  background: var(--bg-page); color: var(--ink-primary);
+  border: 1px solid var(--line-e5e5e5); border-radius: 8px; padding: 8px;
+}
+.juice-workspace .gpt-math-field input:focus-visible,
+.juice-workspace .gpt-math-field select:focus-visible,
+.juice-workspace .gpt-math-panel button:focus-visible,
+.juice-workspace .gpt-math-confirm input:focus-visible {
+  outline: 2px solid currentColor; outline-offset: 2px;
+}
+.juice-workspace .gpt-math-body { margin: 12px 0; }
+.juice-workspace .gpt-math-panel fieldset.gpt-math-group { border: 1px solid var(--line-e5e5e5); border-radius: 8px; padding: 10px; margin: 8px 0; }
+.juice-workspace .gpt-math-group legend { padding: 0 4px; font-weight: 550; }
+.juice-workspace .gpt-math-confirm { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0; line-height: 1.5; }
+.juice-workspace .gpt-math-confirm input { flex: 0 0 auto; margin-top: 4px; accent-color: var(--ink-primary); }
+.juice-workspace .gpt-math-footnote { font-size: 12px; }
+.juice-workspace .gpt-math-feedback { margin-top: 12px; padding: 12px; line-height: 1.55; border: 1px solid var(--line-e5e5e5); border-radius: 8px; overflow-wrap: anywhere; }
+.juice-workspace .gpt-math-feedback > p { margin: 8px 0; }
+.juice-workspace .gpt-math-feedback > ul { font-size: 12px; color: var(--grey-666); padding-left: 18px; margin: 10px 0; }
+.juice-workspace .gpt-math-feedback > span { margin-left: 6px; font-size: 12px; }

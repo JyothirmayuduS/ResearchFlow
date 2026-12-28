@@ -299,6 +299,19 @@ _CODE_ASSIST_RE = re.compile(
     re.I,
 )
 
+# In a bounded evidence-plus-proposal request, tool/language mentions often
+# describe available resources, not a request for an executable deliverable.
+# Preserve the ordinary broad code routing outside this narrow intent.
+_EXPLICIT_CODE_OUTPUT_RE = re.compile(
+    r"\b(?:write|generate|provide|give|show|create|implement|build|run|fix|debug|refactor|review|explain)\s+"
+    r"(?:(?:a|an|the|my|some|complete|working|runnable|executable|short|sample|python|r|sql|javascript|colab|jupyter)\s+){0,5}"
+    r"(?:code|scripts?|snippets?|notebooks?|functions?|classes|api|implementation)\b"
+    r"|\b(?:code|script|snippet|notebook|implementation)\s+(?:for|to|using|in)\b"
+    r"|\b(?:debug|traceback|syntax error|runtime error|stack trace|refactor)\b"
+    r"|\b(?:python|pytorch|tensorflow|scikit[- ]learn|sql|javascript|colab|jupyter)\s+(?:code|script|snippet|implementation|notebook)\b",
+    re.I,
+)
+
 _WRITING_ASSIST_RE = re.compile(
     r"\b(?:write|draft|rewrite|polish|edit|paraphrase|proofread)\s+(?:(?:a|an|the|my)\s+)?"
     r"(?:[a-z-]+\s+){0,2}"
@@ -873,7 +886,10 @@ def build_deterministic_plan(
     if broad_exploration or (wants_ideas and not re.search(r"\b(?:prior work|related work|literature|citations?|doi|references?|which papers|existing papers)\b", msg, re.I)):
         sections.discard("literature")
 
-    wants_code = bool(_CODE_ASSIST_RE.search(msg))
+    bounded_source_workflow = bounded_workflow_request(msg)
+    wants_code = bool(_CODE_ASSIST_RE.search(msg)) and (
+        not bounded_source_workflow or bool(_EXPLICIT_CODE_OUTPUT_RE.search(msg))
+    )
     wants_writing = bool(_WRITING_ASSIST_RE.search(msg)) or ("writing" in sections)
     wants_datasets = "datasets" in sections
     resolved_budget = intent.budget
@@ -885,7 +901,6 @@ def build_deterministic_plan(
     wants_timeline = ("timeline" in sections) or bool(_ROADMAP_RE.search(msg))
     # Source dependence is separate from generic "paper" mentions, and an
     # explicit request must not disappear only because the phrasing is novel.
-    bounded_source_workflow = bounded_workflow_request(msg)
     wants_literature = ("literature" in sections or publication_evidence_requested(msg)) and domain_specified and not broad_exploration
     if external_search_forbidden(msg):
         wants_literature = False

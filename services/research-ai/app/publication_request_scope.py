@@ -10,9 +10,10 @@ import re
 
 _PUBLICATION = re.compile(
     r"\b(?:"
-    r"(?:published|peer[- ]reviewed|existing|prior|previous|earlier|documented|established)\s+"
-    r"(?:(?:scientific|academic|empirical|scholarly|research)\s+)?"
-    r"(?:papers?|articles?|stud(?:y|ies)|research|literature|work|findings?|results?|evidence|methods?|reports?)"
+    r"(?:published|peer[- ]reviewed)\s+"
+    r"(?:[a-z][a-z-]*\s+){0,3}?"
+    r"(?:papers?|articles?|stud(?:y|ies)|research|literature|work|findings?|results?|evidence|methods?|reports?|frameworks?|approach(?:es)?|techniques?|designs?|observations?|investigations?|researchers?|methodolog(?:y|ies))"
+    r"|(?:existing|prior|previous|earlier|documented|established)\s+(?:[a-z][a-z-]*\s+){0,3}?(?:papers?|articles?|stud(?:y|ies)|research|literature|work|findings?|results?|evidence|reports?)"
     r"|(?:literature|research|work|stud(?:y|ies)|articles?|papers?)\s+(?:already\s+)?published"
     r"|(?:from|according\s+to|based\s+on|grounded\s+in|drawing\s+on|supported\s+by|informed\s+by)\s+"
     r"(?:the\s+)?(?:(?:scientific|academic|scholarly|research|primary)\s+)?(?:literature|studies|evidence|sources|publications?)"
@@ -34,17 +35,17 @@ _SEARCH_OPTOUT = re.compile(
     r"|\b(?:supplied|provided|given|attached)\s+(?:excerpt|text|source)\s+only\b",
     re.I)
 _FINDING = re.compile(
-    r"\b(?:finding|result|method|observation|technique|approach|measurement|conclusion|experiment|protocol|outcome)s?\b",
+    r"\b(?:finding|result|method|observation|technique|approach|measurement|conclusion|experiment|protocol|outcome|framework|design|evidence|analysis|material)s?\b|\b(?:methodolog(?:y|ies)|observe[ds]?|observing|measure[ds]?|measuring|analy[sz]e[ds]?|analy[sz]ing)\b",
     re.I)
 _EVIDENCE_ACTION = re.compile(
     r"\b(?:what|which|how|identify|describe|summarize|explain|state|report|quote|extract|select|show|give|name|cite|present|establish|tell)\b",
     re.I)
 _PROPOSAL = re.compile(
     r"(?:^|[.!?;,]\s*|\b(?:and|then|also|next|please|finally|could you|can you|can we|could we)\s+)"
-    r"(?:propose|design|plan|suggest|recommend|outline|test|build|develop|evaluate|replicate|extend|"
+    r"(?:propose|design|plan|suggest|recommend|outline|test|build|develop|evaluate|replicate|extend|give|"
     r"how\s+(?:can|could|should|would)\s+(?:i|we))\b", re.I)
 _EXPERIMENT = re.compile(
-    r"\b(?:follow[- ]?up|replicat\w*|extension|experiment\w*|study|validation|baseline|hypothesis|protocol|pilot|evaluation)\b",
+    r"\b(?:follow[- ]?up|replicat\w*|extension|experiment\w*|study|validation|baseline|hypothesis|protocol|pilot|evaluation|comparison|exercise|analysis|synthesis|reproducibility\s+check)\b",
     re.I)
 _MULTIPLE = re.compile(
     r"\b(?:compare\s+(?:the\s+)?(?:papers|studies|articles|publications)|systematic\s+review|meta[- ]analysis|"
@@ -71,6 +72,17 @@ def _prospective_action(message: str) -> bool:
     # a request to design another experiment. A later independent imperative
     # or explicit sequencing cue remains a prospective request.
     for match in _PROPOSAL.finditer(message):
+        verb = re.search(r"\b(?:propose|design|plan|suggest|recommend|outline|test|build|develop|evaluate|replicate|extend|give|how)\b", match.group(), re.I)
+        tail = re.split(r"[.!?;]", message[match.end():], maxsplit=1)[0]
+        if verb and verb.group().casefold() in {"give", "outline", "recommend"}:
+            # These verbs can request a report of existing work. Only treat
+            # the object as prospective when it is an experiment/plan action,
+            # not merely a published paper, study, or existing method.
+            if not re.search(r"\b(?:follow[- ]?up|replicat\w*|extension|experiment\w*|validation|baseline|hypothesis|pilot|evaluation|comparison|exercise|reproducibility\s+check|research\s+plan)\b",tail,re.I):
+                continue
+        # Reporting the design of existing work isn't designing new work.
+        if re.match(r"\s*(?:the|an?)?\s*(?:published|existing|prior|previous|reported|documented)\b",tail,re.I):
+            continue
         prefix = re.split(r"[.!?;]", message[:match.start()])[-1]
         retrospective = re.search(r"\b(?:what|which|how)\b[^.!?;]{0,120}\b(?:did|was|were|has|have)\b", prefix, re.I)
         if retrospective and not (match.group().lstrip()[:1] in ".!?;" or re.search(r"\b(?:then|next|also|finally|how\s+(?:can|could|should|would))\b",match.group(),re.I)):
